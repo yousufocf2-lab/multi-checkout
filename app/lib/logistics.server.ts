@@ -161,10 +161,12 @@ export function shopifyShipStatus(t: OrderTracking, awb?: string | null): TrackR
   return { awb: awb ?? "", status, raw: `Shopify · ${f.status.toLowerCase().replace(/_/g, " ")}`, at: status === "in_transit" ? null : parseDate(f.updatedAt) };
 }
 
-type Watch = { id: string; awb: string | null; courier: string | null; gid: string | null; shipStatus: ShipStatus | null; accountId?: number | null };
+type Watch = { id: string; awb: string | null; courier: string | null; gid: string | null; shipStatus: ShipStatus | null; accountId?: number | null; orderStatus?: string | null };
 
 async function saveStatus(o: Watch, r: TrackResult | null, courier?: string) {
   const now = new Date();
+  // Order cancelled here but the courier still waits to pick it up: it won't be handed over, so it's off the pickup list
+  if (r?.status === "pickup_pending" && o.orderStatus === "cancelled") r = { ...r, status: "cancelled", raw: `${r.raw} · order cancelled`.replace(/^ · /, "") };
   const extra = r ? await deliveryFields(o, r, now) : {};
   if (r?.status && r.status !== o.shipStatus) {
     await db.update(orders).set({ shipStatus: r.status, shipStatusRaw: r.raw.slice(0, 120), shipStatusAt: r.at ?? now, shipCheckedAt: now, ...extra, ...(courier ? { courier } : {}) }).where(eq(orders.id, o.id));
@@ -238,7 +240,7 @@ export async function syncStoreShipments(store: Store, opts: { force?: boolean }
   }
 
   // 2. Live status for shipped orders (push couriers update themselves through the webhook)
-  const watch: Watch[] = await db.select({ id: orders.id, awb: orders.awb, courier: orders.courier, gid: orders.shopifyOrderId, shipStatus: orders.shipStatus, accountId: orders.courierAccountId }).from(orders)
+  const watch: Watch[] = await db.select({ id: orders.id, awb: orders.awb, courier: orders.courier, gid: orders.shopifyOrderId, shipStatus: orders.shipStatus, accountId: orders.courierAccountId, orderStatus: orders.status }).from(orders)
     .where(and(eq(orders.storeId, store.id), isNotNull(orders.awb), isNotNull(orders.courier), gt(orders.createdAt, since),
       PUSH_IDS.length ? notInArray(orders.courier, PUSH_IDS) : undefined,
       or(isNull(orders.shipStatus), notInArray(orders.shipStatus, FINAL),

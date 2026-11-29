@@ -19,11 +19,16 @@ export async function testDelhiveryToken(token: string): Promise<{ ok: true } | 
   }
 }
 
-/** Delhivery Status + StatusType → our status. null = no change (e.g. a reverse pickup in progress). */
-export function mapDelhivery(status: string, type: string): ShipStatus | null {
+/** A shipment cancelled on the Delhivery portal before pickup stays "UD · Not Picked", only its note says so. */
+const SELLER_CANCEL = /\b(seller|client|shipper|vendor|merchant)\s+cancel|cancel+ed\s+by\s+(the\s+)?(seller|client|shipper|vendor|merchant)/i;
+const NOT_PICKED = /manifest|not picked|pickup|ready to ship|^open$|^pending$/;
+
+/** Delhivery Status + StatusType (+ its note) → our status. null = no change (e.g. a reverse pickup in progress). */
+export function mapDelhivery(status: string, type: string, note = ""): ShipStatus | null {
   const s = status.trim().toLowerCase();
   const t = type.trim().toUpperCase();
   if (t === "CN" || s.includes("cancel")) return "cancelled";
+  if (NOT_PICKED.test(s) && SELLER_CANCEL.test(note)) return "cancelled";
   if (t === "DL") {
     if (s === "rto" || s.includes("rto")) return "rto";
     if (s === "dto" || s.includes("dto")) return "returned";
@@ -52,7 +57,10 @@ export async function trackDelhivery(token: string, awbs: string[]): Promise<Tra
     const sh = d.Shipment ?? {};
     const st = sh.Status ?? {};
     const at = st.StatusDateTime ? new Date(st.StatusDateTime) : null;
-    let status = mapDelhivery(st.Status ?? "", st.StatusType ?? "");
+    // Cancelled on the portal before pickup: the note says so (on the status, or on the latest scan)
+    const allScans = (sh.Scans ?? []).map((x) => x.ScanDetail ?? {});
+    const note = st.Instructions || allScans.at(-1)?.Instructions || "";
+    let status = mapDelhivery(st.Status ?? "", st.StatusType ?? "", note);
     // Scan history: each "Dispatched" (UD) scan is one trip out for delivery; a "Pending" scan after it is a failed attempt (NDR)
     const scans = (sh.Scans ?? []).map((x) => x.ScanDetail ?? {}).filter((x) => x.Scan);
     let attempts = 0, lastOfd = -1;
@@ -63,7 +71,7 @@ export async function trackDelhivery(token: string, awbs: string[]): Promise<Tra
       if (after || /pending/i.test(st.Status ?? "")) { status = "ndr"; ndrReason = (after?.Instructions ?? st.Instructions ?? "").slice(0, 160) || null; }
     }
     if (status === "out_for_delivery" && attempts === 0) attempts = 1;
-    return { awb: String(sh.AWB ?? ""), status, raw: [st.StatusType, st.Status].filter(Boolean).join(" · "), at: at && !isNaN(at.getTime()) ? at : null, attempts: scans.length ? attempts : undefined, ndrReason };
+    return { awb: String(sh.AWB ?? ""), status, raw: [st.StatusType, st.Status, status === "cancelled" && SELLER_CANCEL.test(note) ? note : null].filter(Boolean).join(" · "), at: at && !isNaN(at.getTime()) ? at : null, attempts: scans.length ? attempts : undefined, ndrReason };
   }).filter((r) => r.awb);
 }
 
