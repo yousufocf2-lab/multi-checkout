@@ -248,7 +248,8 @@ export async function syncStoreShipments(store: Store, opts: { force?: boolean }
       or(sql`${orders.shipStatus} is distinct from 'delivered'`, gt(orders.shipStatusAt, new Date(Date.now() - DELIVERED_WATCH_DAYS * 86400_000))),
       opts.force ? undefined : or(isNull(orders.shipCheckedAt), lt(orders.shipCheckedAt, new Date(Date.now() - RECHECK_MS)),
         and(sql`${orders.shipStatus} in ('in_transit','out_for_delivery','ndr')`, lt(orders.shipCheckedAt, new Date(Date.now() - RECHECK_ACTIVE_MS))))))
-    .orderBy(asc(orders.shipCheckedAt)).limit(1000);
+    // never-checked first (Postgres puts nulls last by default), then the longest unchecked
+    .orderBy(sql`${orders.shipCheckedAt} asc nulls first`).limit(1000);
 
   const apiAccounts = accounts.filter((a) => courierById(a.courier)?.kind === "api" && PROVIDERS[a.courier] && !a.creds.viaShopify);
   // aggregators first: they can track AWBs of many couriers
