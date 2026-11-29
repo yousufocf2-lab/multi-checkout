@@ -16,7 +16,7 @@ export const loader = () => {
   startAutoShip();
   startCatalogWatcher();
   startSourceFill();
-  setTimeout(() => void verifyPickup(), 20_000);
+  setTimeout(() => void verifyPickup(), 6 * 60_000);
   void ensureFallback().then(() => syncWorker()).catch((e) => console.error("[cloudflare] setup:", e instanceof Error ? e.message : e));
   setTimeout(() => void logFunnelAudit(), 45_000).unref?.();
   setTimeout(() => void recoverOtpStuck(), 60_000).unref?.();
