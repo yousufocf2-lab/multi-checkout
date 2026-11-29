@@ -6,6 +6,8 @@ import PDFDocument from "pdfkit";
 import type { Order } from "~/db.server";
 import type { PackingSlip } from "./couriers/delhivery.server";
 import type { LabelConfig } from "./label-config";
+import bwipjs from "bwip-js/node";
+import { MP_H, MP_W, marketplaceLabel } from "./labels-marketplace.server";
 import { INDIAN_STATES } from "./states";
 
 const ASSETS = path.join(process.cwd(), "assets", "invoice");
@@ -35,7 +37,7 @@ function code128(text: string): string {
   codes.push(sum % 103, 106);
   return codes.map((c) => PATTERNS[c]).join("");
 }
-function barcode(doc: PDFKit.PDFDocument, text: string, x: number, y: number, width: number, height: number) {
+export function barcode(doc: PDFKit.PDFDocument, text: string, x: number, y: number, width: number, height: number) {
   const widths = code128(text).split("").map(Number);
   const modules = widths.reduce((a, b) => a + b, 0) + 20; // quiet zone
   const m = width / modules;
@@ -50,7 +52,7 @@ const rupees = (paise: number) => `₹${Math.round(paise / 100).toLocaleString("
 const stateName = (code: string) => INDIAN_STATES.find((s) => s.code === code)?.name ?? code;
 
 export type LabelOrder = Pick<Order, "id" | "awb" | "shopifyOrderName" | "paymentMethod" | "total" | "amountPaid" | "advance" | "customer" | "items" | "createdAt">;
-export type LabelStore = { name: string; pickupName: string | null; logo: Buffer | null; skus: Map<string, string> };
+export type LabelStore = { id: number; name: string; pickupName: string | null; logo: Buffer | null; skus: Map<string, string>; courierName?: string };
 
 const logoCache = new Map<string, Promise<Buffer | null>>();
 /** The design's logo as bytes (PNG / JPG only), cached. */
@@ -245,11 +247,24 @@ function landscape(c: Ctx, o: LabelOrder, slip: PackingSlip | undefined, batch: 
   text(c, batch, P, H - 15, { size: 5, width: L - 2 * P, color: "#666" });
 }
 
+/** 2D (DataMatrix) code per AWB for the marketplace design. */
+async function dataMatrix(list: LabelOrder[]) {
+  const out = new Map<string, Buffer>();
+  for (const awb of new Set(list.map((o) => o.awb).filter((a): a is string => Boolean(a)))) {
+    try { out.set(awb, await bwipjs.toBuffer({ bcid: "datamatrix", text: awb, scale: 6, paddingwidth: 0, paddingheight: 0 })); } catch { /* skip the 2D code */ }
+  }
+  return out;
+}
+
 /** One PDF of labels in the design's size. */
-export function labelsPdf(list: LabelOrder[], slips: Map<string, PackingSlip>, cfg: LabelConfig, st: LabelStore, batch: string): Promise<Buffer> {
+export async function labelsPdf(list: LabelOrder[], slips: Map<string, PackingSlip>, cfg: LabelConfig, st: LabelStore, batch: string): Promise<Buffer> {
+  const mp = cfg.style === "marketplace";
+  const codes = mp ? await dataMatrix(list) : new Map<string, Buffer>();
   return new Promise((resolve, reject) => {
     const A4: [number, number] = [595.28, 841.89];
-    const page: [number, number] = cfg.size === "4x6" ? [288, 432] : cfg.size === "6x4" ? [432, 288] : A4;
+    // The marketplace design is horizontal: thermal labels print 6×4 whichever thermal size is chosen
+    const page: [number, number] = mp && (cfg.size === "4x6" || cfg.size === "6x4") ? [MP_W, MP_H] : cfg.size === "4x6" ? [288, 432] : cfg.size === "6x4" ? [432, 288] : A4;
+    const [BW, BH] = mp ? [MP_W, MP_H] : [288, 432]; // box drawn on A4
     const doc = new PDFDocument({ size: page, margin: 0, autoFirstPage: false, info: { Title: `Shipping labels ${batch}`, Author: cfg.brandName || st.name } });
     const chunks: Buffer[] = [];
     doc.on("data", (b: Buffer) => chunks.push(b));
@@ -262,17 +277,19 @@ export function labelsPdf(list: LabelOrder[], slips: Map<string, PackingSlip>, c
     const draw = (o: LabelOrder, x: number, y: number, scale: number) => {
       doc.save();
       doc.translate(x, y).scale(scale);
-      (cfg.size === "6x4" ? landscape : portrait)(c, o, o.awb ? slips.get(o.awb) : undefined, `Batch ${batch}`);
+      const slip = o.awb ? slips.get(o.awb) : undefined;
+      if (mp) marketplaceLabel(doc, o, slip, cfg, { id: st.id, name: st.name, pickupName: st.pickupName, skus: st.skus, courierName: st.courierName ?? "Delhivery" }, codes, barcode);
+      else (cfg.size === "6x4" ? landscape : portrait)(c, o, slip, `Batch ${batch}`);
       doc.restore();
     };
     if (cfg.size === "4x6" || cfg.size === "6x4") {
       for (const o of list) { doc.addPage({ size: page, margin: 0 }); draw(o, 0, 0, 1); }
     } else if (cfg.size === "a4") {
-      const s = Math.min((A4[0] - 60) / 288, (A4[1] - 60) / 432);
-      for (const o of list) { doc.addPage({ size: A4, margin: 0 }); draw(o, (A4[0] - 288 * s) / 2, (A4[1] - 432 * s) / 2, s); }
+      const s = Math.min((A4[0] - 60) / BW, (A4[1] - 60) / BH);
+      for (const o of list) { doc.addPage({ size: A4, margin: 0 }); draw(o, (A4[0] - BW * s) / 2, (A4[1] - BH * s) / 2, s); }
     } else {
       // 2 × 2 on A4, with light cut marks
-      const cw = A4[0] / 2, ch = A4[1] / 2, s = Math.min((cw - 16) / 288, (ch - 16) / 432);
+      const cw = A4[0] / 2, ch = A4[1] / 2, s = Math.min((cw - 16) / BW, (ch - 16) / BH);
       list.forEach((o, i) => {
         if (i % 4 === 0) {
           doc.addPage({ size: A4, margin: 0 });
@@ -281,7 +298,7 @@ export function labelsPdf(list: LabelOrder[], slips: Map<string, PackingSlip>, c
           doc.undash().restore();
         }
         const k = i % 4, col = k % 2, row = Math.floor(k / 2);
-        draw(o, col * cw + (cw - 288 * s) / 2, row * ch + (ch - 432 * s) / 2, s);
+        draw(o, col * cw + (cw - BW * s) / 2, row * ch + (ch - BH * s) / 2, s);
       });
     }
     if (!list.length) doc.addPage({ size: page, margin: 0 });

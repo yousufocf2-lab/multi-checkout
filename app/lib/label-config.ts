@@ -1,7 +1,10 @@
 // Shipping label design, chosen per store in Shipping → Label design. Shared by the designer page and the PDF renderer.
 
 export type LabelSize = "4x6" | "6x4" | "a4" | "a4x4";
+/** marketplace: plain, horizontal label like the big marketplaces use (no logo or price); classic: Growpefy's own design */
+export type LabelStyle = "marketplace" | "classic";
 export type LabelConfig = {
+  style: LabelStyle;
   size: LabelSize; // 4x6 thermal portrait, 6x4 thermal landscape, A4 one label per page, A4 four labels per page
   logo: boolean; // print the logo (else the brand name)
   logoUrl: string | null; // PNG / JPG
@@ -26,7 +29,7 @@ export type LabelConfig = {
 };
 
 export const DEFAULT_LABEL: LabelConfig = {
-  size: "4x6", logo: false, logoUrl: null, brandName: "", accent: "#111827",
+  style: "classic", size: "4x6", logo: false, logoUrl: null, brandName: "", accent: "#111827",
   showMobile: true, product: "name", nameChars: 60, showQty: true, showPrice: false, showInvoiceValue: false,
   showOrderBarcode: true, showDate: true, showSortCode: true,
   showPickup: false, pickupAddress: "", showReturn: true, returnAddress: "", showGst: false, gstin: "", note: "",
@@ -49,6 +52,7 @@ export function resolveLabel(raw: unknown): LabelConfig {
   const product = ["name", "sku", "both", "none"].includes(String(r.product)) ? (r.product as LabelConfig["product"]) : d.product;
   const logoUrl = typeof r.logoUrl === "string" && /^https?:\/\/\S+$/.test(r.logoUrl) ? r.logoUrl : null;
   return {
+    style: r.style === "marketplace" ? "marketplace" : "classic",
     size, logo: bool("logo") && Boolean(logoUrl), logoUrl, brandName: str("brandName", 60),
     accent: typeof r.accent === "string" && /^#[0-9a-f]{6}$/i.test(r.accent) ? r.accent : d.accent,
     showMobile: bool("showMobile"), product, nameChars: Math.max(10, Math.min(120, Math.round(Number(r.nameChars) || d.nameChars))),

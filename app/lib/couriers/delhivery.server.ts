@@ -165,7 +165,7 @@ export async function editDelhiveryAddress(token: string, awb: string, a: { name
   }
 }
 
-export type PackingSlip = { awb: string; sortCode: string | null; destination: string | null; sellerName: string | null; sellerAddress: string | null; returnAddress: string | null };
+export type PackingSlip = { awb: string; sortCode: string | null; destination: string | null; sellerName: string | null; sellerAddress: string | null; returnAddress: string | null; returnCity?: string | null; returnState?: string | null; returnPin?: string | null };
 
 let loggedSlipKeys = false;
 /** Label data Delhivery has for booked shipments (routing / sort code, hub). Up to 100 AWBs per call. */
@@ -191,6 +191,9 @@ export async function delhiveryPackingSlips(token: string, awbs: string[]): Prom
           sellerName: str(p.snm ?? p.seller_name ?? p.cl),
           sellerAddress: str(p.sadd ?? p.seller_add ?? p.seller_address),
           returnAddress: str(p.radd ?? p.return_add ?? p.rto_add),
+          returnCity: str(p.rcty ?? p.return_city),
+          returnState: str(p.rst ?? p.return_state),
+          returnPin: str(p.rpin ?? p.return_pin ?? p.rpcod),
         });
       }
       if (!res.ok) console.error("[labels] packing slip", res.status);

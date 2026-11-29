@@ -74,7 +74,7 @@ async function renderOwn(store: Store, list: Row[], batch: string, cfgIn?: Label
     }
   }
   const [logo, skus] = await Promise.all([cfg.logo ? loadLogo(cfg.logoUrl) : Promise.resolve(null), skusFor(list)]);
-  return labelsPdf(list, slips, cfg, { name: store.name, pickupName: acc?.creds.pickupName ?? null, logo, skus }, batch);
+  return labelsPdf(list, slips, cfg, { id: store.id, name: store.name, pickupName: acc?.creds.pickupName ?? null, logo, skus, courierName: "Delhivery" }, batch);
 }
 
 const batchName = (d: Date) => d.toLocaleString("en-IN", { timeZone: "Asia/Kolkata", day: "numeric", month: "short", hour: "numeric", minute: "2-digit", hour12: true });
@@ -118,6 +118,6 @@ export async function previewLabel(store: Store, cfg: LabelConfig) {
     customer: { firstName: "Rahul", lastName: "Sharma", phone: "9876543210", email: "", address1: "Flat 402, Shanti Apartments, MG Road, near City Mall", address2: "", city: "Lucknow", state: "UP", pincode: "226001" },
     items: [{ variantId: "sample", title: "Sample product", variantTitle: "Black", image: null, quantity: 1, pricePaise: 189900, comparePaise: null }],
   };
-  const slips = new Map([[sample.awb!, { awb: sample.awb!, sortCode: "LKO/CHB", destination: "Lucknow_Chinhat_D (Uttar Pradesh)", sellerName: null, sellerAddress: null, returnAddress: null }]]);
+  const slips = new Map([[sample.awb!, { awb: sample.awb!, sortCode: "LKO/CHB", destination: "Lucknow_Chinhat_D (Uttar Pradesh)", sellerName: null, sellerAddress: null, returnAddress: null, returnPin: null }]]);
   return render(store, cfg.size === "a4x4" ? [sample, sample, sample, sample] : [sample], "Preview", cfg, slips);
 }

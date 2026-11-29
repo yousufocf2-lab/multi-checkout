@@ -99,6 +99,37 @@ export default function LabelDesign() {
 
       <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.05fr)]">
         <div className="space-y-4">
+          <Card title="Design">
+            <div className="grid gap-2 sm:grid-cols-2">
+              {([["marketplace", "Marketplace", "Plain horizontal label like marketplace parcels: no logo or price. Recommended."], ["classic", "Classic", "Growpefy's own design with your logo and the COD amount."]] as const).map(([id, title, sub]) => (
+                <button key={id} type="button" onClick={() => setCfg((p) => ({ ...p, style: id, ...(id === "marketplace" && p.size === "4x6" ? { size: "6x4" as const } : {}) }))} aria-pressed={cfg.style === id}
+                  className={`rounded-xl p-3 text-left transition ${cfg.style === id ? "bg-pine-tint shadow-[inset_0_0_0_2px_rgb(var(--brand))]" : "bg-white shadow-[inset_0_0_0_1px_#e3e3e3] hover:bg-paper"}`}>
+                  <span className="block text-[13px] font-semibold">{title}</span><span className="mt-0.5 block text-[11.5px] leading-snug text-ink-soft">{sub}</span>
+                </button>
+              ))}
+            </div>
+          </Card>
+
+          {cfg.style === "marketplace" ? (
+            <>
+              <Card title="Label size">
+                <div className="grid grid-cols-2 gap-2">
+                  {LABEL_SIZES.filter((s) => s.id !== "4x6").map((s) => (
+                    <button key={s.id} type="button" onClick={() => set("size", s.id)} aria-pressed={cfg.size === s.id}
+                      className={`flex items-center gap-3 rounded-xl p-3 text-left transition ${cfg.size === s.id ? "bg-pine-tint shadow-[inset_0_0_0_2px_rgb(var(--brand))]" : "bg-white shadow-[inset_0_0_0_1px_#e3e3e3] hover:bg-paper"}`}>
+                      <SizeIcon id={s.id} on={cfg.size === s.id} />
+                      <span className="min-w-0"><span className="block text-[13px] font-semibold">{s.title}</span><span className="block text-[11.5px] text-ink-soft">{s.sub}</span></span>
+                    </button>
+                  ))}
+                </div>
+                <p className="mt-2 text-[11.5px] text-ink-faint">This design is horizontal: on thermal printers it always prints 6×4 (150×100 mm).</p>
+              </Card>
+              <Card title="Return address">
+                <textarea value={cfg.returnAddress} onChange={(e) => set("returnAddress", e.target.value)} rows={3} maxLength={300} placeholder="Leave empty to use the return address of your Delhivery pickup location" className="input text-[13px]" />
+                <p className="mt-2 text-[11.5px] text-ink-faint">Printed under "If undelivered, return to:" after your store name. Products show their SKU (or name), "Free Size", the colour from the variant (else "Multicolor") and the order number.</p>
+              </Card>
+            </>
+          ) : (<>
           <Card title="Label size">
             <div className="grid grid-cols-2 gap-2">
               {LABEL_SIZES.map((s) => (
@@ -174,6 +205,7 @@ export default function LabelDesign() {
           <Card title="Note at the bottom">
             <input value={cfg.note} onChange={(e) => set("note", e.target.value)} maxLength={120} placeholder="e.g. Handle with care · Fragile" className="input h-9 text-[13px]" />
           </Card>
+          </>)}
         </div>
 
         <div className="lg:sticky lg:top-4 lg:self-start">
