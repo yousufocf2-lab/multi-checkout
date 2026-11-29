@@ -7,6 +7,7 @@ import { recoverIpBlocked, recoverOtpStuck, recoverOtpSystemErrors } from "~/lib
 import { logOtpBlockAudit } from "~/lib/otp-block-audit.server";
 import { fixApexDomains } from "~/lib/domain-fix.server";
 import { startSourceFill } from "~/lib/order-source.server";
+import { startShipmentWatcher } from "~/lib/logistics.server";
 import { verifyPickup } from "~/lib/oneoff-pickup-verify.server";
 
 // Railway's health check (and the server itself) hits this right after every deploy: a good moment to start
@@ -16,6 +17,7 @@ export const loader = () => {
   startAutoShip();
   startCatalogWatcher();
   startSourceFill();
+  startShipmentWatcher(); // shipment statuses (was only started when someone opened the dashboard)
   setTimeout(() => void verifyPickup(), 6 * 60_000);
   void ensureFallback().then(() => syncWorker()).catch((e) => console.error("[cloudflare] setup:", e instanceof Error ? e.message : e));
   setTimeout(() => void logFunnelAudit(), 45_000).unref?.();
