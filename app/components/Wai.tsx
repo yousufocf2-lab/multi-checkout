@@ -226,7 +226,7 @@ export function WaiChat({ storeId, action, storeName, firstName, compact = false
           </button>
         </div>
         <div className="mt-1.5 flex items-center justify-between gap-2 px-1 text-[10.5px] text-ink-faint">
-          <span className="truncate">{editor ? "Wai reads your data and edits only the website draft." : "Wai only reads your store data."} Check important numbers.</span>
+          <span className="truncate">Wai asks before changing anything. Check important numbers.</span>
         </div>
       </div>
     </div>
