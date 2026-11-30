@@ -1,0 +1,1152 @@
+[
+ {
+  "folder": "088_AORUS_Z690I_A_ULTRA_PLUS_D4",
+  "title": "GIGABYTE Z690I AORUS ULTRA PLUS DDR4 Intel Z690 LGA1700 Mini-ITX Motherboard",
+  "vendor": "GIGABYTE",
+  "type": "Motherboard",
+  "cat": "motherboards",
+  "qty": 28,
+  "html": "<div>The GIGABYTE Z690I AORUS ULTRA PLUS DDR4 packs the Intel Z690 chipset into a small Mini-ITX board for LGA1700 processors. It is a good fit for compact gaming and work PCs that still need fast graphics and storage, using affordable DDR4 memory.</div><div><br></div><div>Key Features:</div><div>\u2022 Intel Z690 chipset, LGA1700 socket</div><div>\u2022 Mini-ITX size for small form factor builds</div><div>\u2022 Dual-channel DDR4 memory, 2 DIMM slots</div><div>\u2022 PCIe 5.0 x16 slot for the graphics card</div><div>\u2022 2 x M.2 slots (NVMe PCIe 4.0 x4)</div><div>\u2022 Intel Wi-Fi 6E and Intel 2.5GbE LAN</div>",
+  "usp": [
+   "Intel Z690 chipset, LGA1700 socket",
+   "Mini-ITX size for small form factor builds",
+   "Dual-channel DDR4 memory, 2 DIMM slots",
+   "PCIe 5.0 x16 slot for the graphics card"
+  ],
+  "specs": [
+   {
+    "label": "Chipset",
+    "value": "Intel Z690"
+   },
+   {
+    "label": "Socket",
+    "value": "LGA1700"
+   },
+   {
+    "label": "CPU support",
+    "value": "12th Gen Intel Core processors; 13th and 14th Gen with a supporting BIOS"
+   },
+   {
+    "label": "Form factor",
+    "value": "Mini-ITX"
+   },
+   {
+    "label": "Memory",
+    "value": "2 x DDR4 DIMM, dual channel"
+   },
+   {
+    "label": "Graphics slot",
+    "value": "PCIe 5.0 x16"
+   },
+   {
+    "label": "Storage",
+    "value": "2 x M.2 (NVMe PCIe 4.0 x4)"
+   },
+   {
+    "label": "Network",
+    "value": "Wi-Fi 6E, 2.5GbE LAN"
+   }
+  ],
+  "tags": [
+   "Z690I AORUS ULTRA PLUS DDR4",
+   "Mini-ITX motherboard",
+   "LGA1700 motherboard",
+   "Z690 motherboard",
+   "DDR4 motherboard"
+  ],
+  "photos": [
+   "Z690I_AORUS_ULTRA_PLUS_DDR4_Official_Product.png"
+  ],
+  "seoDescription": "The GIGABYTE Z690I AORUS ULTRA PLUS DDR4 packs the Intel Z690 chipset into a small Mini-ITX board for LGA1700 processors. It is a good fit for compact",
+  "files": [
+   "p00_0.webp"
+  ]
+ },
+ {
+  "folder": "093_AsRock_B450M_HDV",
+  "title": "ASRock B450M-HDV AMD B450 AM4 Micro-ATX Motherboard",
+  "vendor": "ASRock",
+  "type": "Motherboard",
+  "cat": "motherboards",
+  "qty": 6,
+  "html": "<div>The ASRock B450M-HDV is a budget-friendly Micro-ATX motherboard on the AMD B450 chipset for AM4 Ryzen processors. It covers everything a home, office or entry gaming PC needs: DDR4 memory, an M.2 slot for a fast SSD and three display outputs for Ryzen APUs.</div><div><br></div><div>Key Features:</div><div>\u2022 AMD B450 chipset, AM4 socket</div><div>\u2022 Micro-ATX size</div><div>\u2022 2 DDR4 DIMM slots, dual channel</div><div>\u2022 Ultra M.2 slot (PCIe Gen3 x4 and SATA)</div><div>\u2022 4 SATA3 ports</div><div>\u2022 HDMI, DVI-D and D-Sub outputs</div><div>\u2022 Gigabit LAN</div>",
+  "usp": [
+   "AMD B450 chipset, AM4 socket",
+   "Micro-ATX size",
+   "2 DDR4 DIMM slots, dual channel",
+   "Ultra M.2 slot (PCIe Gen3 x4 and SATA)"
+  ],
+  "specs": [
+   {
+    "label": "Chipset",
+    "value": "AMD B450"
+   },
+   {
+    "label": "Socket",
+    "value": "AM4"
+   },
+   {
+    "label": "CPU support",
+    "value": "AMD Ryzen AM4 processors (newer chips may need a BIOS update)"
+   },
+   {
+    "label": "Form factor",
+    "value": "Micro-ATX"
+   },
+   {
+    "label": "Memory",
+    "value": "2 x DDR4 DIMM, dual channel"
+   },
+   {
+    "label": "Graphics slot",
+    "value": "PCIe 3.0 x16"
+   },
+   {
+    "label": "Storage",
+    "value": "1 x M.2 (PCIe Gen3 x4 / SATA), 4 x SATA3"
+   },
+   {
+    "label": "Display outputs",
+    "value": "HDMI, DVI-D, D-Sub"
+   },
+   {
+    "label": "Network",
+    "value": "Gigabit LAN"
+   }
+  ],
+  "tags": [
+   "ASRock B450M-HDV",
+   "B450 motherboard",
+   "AM4 motherboard",
+   "Ryzen motherboard",
+   "Micro-ATX motherboard"
+  ],
+  "photos": [
+   "B450M-HDV-thumbnail.png"
+  ],
+  "seoDescription": "The ASRock B450M-HDV is a budget-friendly Micro-ATX motherboard on the AMD B450 chipset for AM4 Ryzen processors. It covers everything a home, office or",
+  "files": [
+   "p01_0.webp"
+  ]
+ },
+ {
+  "folder": "100_ASUS_PRIME_A320M_K",
+  "title": "ASUS PRIME A320M-K AMD A320 AM4 Micro-ATX Motherboard",
+  "vendor": "ASUS",
+  "type": "Motherboard",
+  "cat": "motherboards",
+  "qty": 3,
+  "html": "<div>The ASUS PRIME A320M-K is a simple, reliable Micro-ATX motherboard for AM4 Ryzen processors. It is a good choice for home and office PCs and budget builds, with DDR4 memory support, an M.2 slot and ASUS 5X Protection III for long-lasting use.</div><div><br></div><div>Key Features:</div><div>\u2022 AMD A320 chipset, AM4 socket</div><div>\u2022 Micro-ATX size</div><div>\u2022 2 DDR4 DIMM slots, up to 3200 MHz (OC)</div><div>\u2022 M.2 slot for NVMe or SATA SSDs</div><div>\u2022 4 SATA 6Gb/s ports</div><div>\u2022 HDMI and VGA outputs</div><div>\u2022 ASUS 5X Protection III</div>",
+  "usp": [
+   "AMD A320 chipset, AM4 socket",
+   "Micro-ATX size",
+   "2 DDR4 DIMM slots, up to 3200 MHz (OC)",
+   "M.2 slot for NVMe or SATA SSDs"
+  ],
+  "specs": [
+   {
+    "label": "Chipset",
+    "value": "AMD A320"
+   },
+   {
+    "label": "Socket",
+    "value": "AM4"
+   },
+   {
+    "label": "CPU support",
+    "value": "AMD Ryzen AM4 processors (newer chips may need a BIOS update)"
+   },
+   {
+    "label": "Form factor",
+    "value": "Micro-ATX"
+   },
+   {
+    "label": "Memory",
+    "value": "2 x DDR4 DIMM, dual channel"
+   },
+   {
+    "label": "Graphics slot",
+    "value": "PCIe 3.0 x16"
+   },
+   {
+    "label": "Storage",
+    "value": "1 x M.2, 4 x SATA 6Gb/s"
+   },
+   {
+    "label": "Display outputs",
+    "value": "HDMI, VGA"
+   },
+   {
+    "label": "Network",
+    "value": "Gigabit LAN"
+   }
+  ],
+  "tags": [
+   "ASUS PRIME A320M-K",
+   "A320 motherboard",
+   "AM4 motherboard",
+   "Ryzen motherboard",
+   "budget motherboard"
+  ],
+  "photos": [
+   "main07.jpg",
+   "main04.jpg",
+   "main06.jpg",
+   "main02.jpg"
+  ],
+  "seoDescription": "The ASUS PRIME A320M-K is a simple, reliable Micro-ATX motherboard for AM4 Ryzen processors. It is a good choice for home and office PCs and budget",
+  "files": [
+   "p02_0.webp",
+   "p02_1.webp",
+   "p02_2.webp",
+   "p02_3.webp"
+  ]
+ },
+ {
+  "folder": "101_ASUS_Prime_B760M_A",
+  "title": "ASUS PRIME B760M-A DDR5 Intel B760 LGA1700 Micro-ATX Motherboard",
+  "vendor": "ASUS",
+  "type": "Motherboard",
+  "cat": "motherboards",
+  "qty": 3,
+  "html": "<div>The ASUS PRIME B760M-A is a well-equipped Micro-ATX motherboard for LGA1700 Intel processors with DDR5 memory. Two PCIe 4.0 M.2 slots, 2.5Gb LAN and heatsinks on the VRM and M.2 make it a solid base for gaming and work PCs.</div><div><br></div><div>Key Features:</div><div>\u2022 Intel B760 chipset, LGA1700 socket</div><div>\u2022 4 DDR5 DIMM slots, dual channel</div><div>\u2022 2 x M.2 slots with PCIe 4.0 x4</div><div>\u2022 PCIe 4.0 x16 slot</div><div>\u2022 Realtek 2.5Gb Ethernet</div><div>\u2022 DisplayPort and 2 x HDMI outputs</div><div>\u2022 VRM and M.2 heatsinks, Aura Sync RGB headers</div>",
+  "usp": [
+   "Intel B760 chipset, LGA1700 socket",
+   "4 DDR5 DIMM slots, dual channel",
+   "2 x M.2 slots with PCIe 4.0 x4",
+   "PCIe 4.0 x16 slot"
+  ],
+  "specs": [
+   {
+    "label": "Chipset",
+    "value": "Intel B760"
+   },
+   {
+    "label": "Socket",
+    "value": "LGA1700"
+   },
+   {
+    "label": "CPU support",
+    "value": "12th Gen Intel Core processors; 13th and 14th Gen with a supporting BIOS"
+   },
+   {
+    "label": "Form factor",
+    "value": "Micro-ATX"
+   },
+   {
+    "label": "Memory",
+    "value": "4 x DDR5 DIMM, dual channel"
+   },
+   {
+    "label": "Graphics slot",
+    "value": "PCIe 4.0 x16"
+   },
+   {
+    "label": "Storage",
+    "value": "2 x M.2 (PCIe 4.0 x4), 4 x SATA 6Gb/s"
+   },
+   {
+    "label": "Display outputs",
+    "value": "DisplayPort, 2 x HDMI"
+   },
+   {
+    "label": "Network",
+    "value": "2.5Gb LAN"
+   }
+  ],
+  "tags": [
+   "ASUS PRIME B760M-A",
+   "B760 motherboard",
+   "LGA1700 motherboard",
+   "DDR5 motherboard",
+   "Micro-ATX motherboard"
+  ],
+  "photos": [
+   "ASUS-PRIME-B760M-A.png"
+  ],
+  "seoDescription": "The ASUS PRIME B760M-A is a well-equipped Micro-ATX motherboard for LGA1700 Intel processors with DDR5 memory. Two PCIe 4.0 M.2 slots, 2.5Gb LAN and",
+  "files": [
+   "p03_0.webp"
+  ]
+ },
+ {
+  "folder": "104_ASUS_Prime_H610M_E_D4",
+  "title": "ASUS PRIME H610M-E D4 Intel H610 LGA1700 DDR4 Micro-ATX Motherboard",
+  "vendor": "ASUS",
+  "type": "Motherboard",
+  "cat": "motherboards",
+  "qty": 3,
+  "html": "<div>The ASUS PRIME H610M-E D4 is an affordable Micro-ATX motherboard for LGA1700 Intel processors that uses DDR4 memory. It suits home, office and entry gaming PCs and lets you use the latest Intel Core chips without paying for DDR5.</div><div><br></div><div>Key Features:</div><div>\u2022 Intel H610 chipset, LGA1700 socket</div><div>\u2022 Micro-ATX size</div><div>\u2022 2 DDR4 DIMM slots, dual channel</div><div>\u2022 M.2 slot for NVMe SSDs</div><div>\u2022 PCIe 4.0 x16 slot</div><div>\u2022 HDMI and DisplayPort outputs</div><div>\u2022 Gigabit LAN</div>",
+  "usp": [
+   "Intel H610 chipset, LGA1700 socket",
+   "Micro-ATX size",
+   "2 DDR4 DIMM slots, dual channel",
+   "M.2 slot for NVMe SSDs"
+  ],
+  "specs": [
+   {
+    "label": "Chipset",
+    "value": "Intel H610"
+   },
+   {
+    "label": "Socket",
+    "value": "LGA1700"
+   },
+   {
+    "label": "CPU support",
+    "value": "12th Gen Intel Core processors; 13th and 14th Gen with a supporting BIOS"
+   },
+   {
+    "label": "Form factor",
+    "value": "Micro-ATX"
+   },
+   {
+    "label": "Memory",
+    "value": "2 x DDR4 DIMM, dual channel"
+   },
+   {
+    "label": "Graphics slot",
+    "value": "PCIe 4.0 x16"
+   },
+   {
+    "label": "Storage",
+    "value": "M.2 NVMe, SATA 6Gb/s"
+   },
+   {
+    "label": "Display outputs",
+    "value": "HDMI, DisplayPort"
+   },
+   {
+    "label": "Network",
+    "value": "Gigabit LAN"
+   }
+  ],
+  "tags": [
+   "ASUS PRIME H610M-E D4",
+   "H610 motherboard",
+   "LGA1700 motherboard",
+   "DDR4 motherboard",
+   "Micro-ATX motherboard"
+  ],
+  "photos": [
+   "ASUS-PRIME-H610M-E-D4.png"
+  ],
+  "seoDescription": "The ASUS PRIME H610M-E D4 is an affordable Micro-ATX motherboard for LGA1700 Intel processors that uses DDR4 memory. It suits home, office and entry",
+  "files": [
+   "p04_0.webp"
+  ]
+ },
+ {
+  "folder": "106_Asus_Pro_WS_X570_ACE",
+  "title": "ASUS Pro WS X570-ACE AMD X570 AM4 ATX Workstation Motherboard",
+  "vendor": "ASUS",
+  "type": "Motherboard",
+  "cat": "motherboards",
+  "qty": 17,
+  "html": "<div>The ASUS Pro WS X570-ACE is an ATX workstation motherboard on the AMD X570 chipset for AM4 Ryzen processors. Built for long hours of heavy work, it offers three PCIe 4.0 x16 slots, up to 128GB of DDR4 with ECC support (depends on the CPU) and fast M.2 and U.2 storage.</div><div><br></div><div>Key Features:</div><div>\u2022 AMD X570 chipset, AM4 socket</div><div>\u2022 ATX workstation board</div><div>\u2022 4 DDR4 DIMM slots, up to 128GB</div><div>\u2022 ECC memory support (depends on the CPU)</div><div>\u2022 3 x PCIe 4.0 x16 slots for multi-GPU or add-in cards</div><div>\u2022 Dual M.2 and U.2 storage</div>",
+  "usp": [
+   "AMD X570 chipset, AM4 socket",
+   "ATX workstation board",
+   "4 DDR4 DIMM slots, up to 128GB",
+   "ECC memory support (depends on the CPU)"
+  ],
+  "specs": [
+   {
+    "label": "Chipset",
+    "value": "AMD X570"
+   },
+   {
+    "label": "Socket",
+    "value": "AM4"
+   },
+   {
+    "label": "CPU support",
+    "value": "AMD Ryzen AM4 processors"
+   },
+   {
+    "label": "Form factor",
+    "value": "ATX"
+   },
+   {
+    "label": "Memory",
+    "value": "4 x DDR4 DIMM, up to 128GB, ECC (CPU dependent)"
+   },
+   {
+    "label": "Expansion",
+    "value": "3 x PCIe 4.0 x16"
+   },
+   {
+    "label": "Storage",
+    "value": "2 x M.2, U.2"
+   }
+  ],
+  "tags": [
+   "ASUS Pro WS X570-ACE",
+   "X570 motherboard",
+   "workstation motherboard",
+   "AM4 motherboard",
+   "ECC motherboard"
+  ],
+  "photos": [
+   "ASUS_Pro_WS_X570-ACE_Official_Main.jpg",
+   "ASUS_Pro_WS_X570-ACE_Gallery_1.jpg",
+   "ASUS_Pro_WS_X570-ACE_Gallery_2.jpg",
+   "ASUS_Pro_WS_X570-ACE_Gallery_3.jpg",
+   "ASUS_Pro_WS_X570-ACE_Gallery_4.jpg",
+   "ASUS_Pro_WS_X570-ACE_Gallery_5.jpg"
+  ],
+  "seoDescription": "The ASUS Pro WS X570-ACE is an ATX workstation motherboard on the AMD X570 chipset for AM4 Ryzen processors. Built for long hours of heavy work, it offers",
+  "files": [
+   "p05_0.webp",
+   "p05_1.webp",
+   "p05_2.webp",
+   "p05_3.webp",
+   "p05_4.webp",
+   "p05_5.webp"
+  ]
+ },
+ {
+  "folder": "109_Asus_Strix_Z490_F_Gaming",
+  "title": "ASUS ROG STRIX Z490-F GAMING Intel Z490 LGA1200 ATX Motherboard",
+  "vendor": "ASUS",
+  "type": "Motherboard",
+  "cat": "motherboards",
+  "qty": 4,
+  "html": "<div>The ASUS ROG STRIX Z490-F GAMING is an ATX gaming motherboard on the Intel Z490 chipset for LGA1200 processors. Strong power delivery, two M.2 slots, Intel 2.5Gb Ethernet and Aura Sync RGB make it a great base for a 10th or 11th Gen Intel gaming PC.</div><div><br></div><div>Key Features:</div><div>\u2022 Intel Z490 chipset, LGA1200 socket</div><div>\u2022 ATX size</div><div>\u2022 4 DDR4 DIMM slots, up to 128GB</div><div>\u2022 2 x M.2 slots with heatsinks</div><div>\u2022 Intel 2.5Gb Ethernet</div><div>\u2022 HDMI and DisplayPort outputs</div><div>\u2022 Aura Sync RGB lighting</div>",
+  "usp": [
+   "Intel Z490 chipset, LGA1200 socket",
+   "ATX size",
+   "4 DDR4 DIMM slots, up to 128GB",
+   "2 x M.2 slots with heatsinks"
+  ],
+  "specs": [
+   {
+    "label": "Chipset",
+    "value": "Intel Z490"
+   },
+   {
+    "label": "Socket",
+    "value": "LGA1200"
+   },
+   {
+    "label": "CPU support",
+    "value": "10th Gen Intel Core; 11th Gen with a supporting BIOS"
+   },
+   {
+    "label": "Form factor",
+    "value": "ATX"
+   },
+   {
+    "label": "Memory",
+    "value": "4 x DDR4 DIMM, up to 128GB"
+   },
+   {
+    "label": "Storage",
+    "value": "2 x M.2, 6 x SATA 6Gb/s"
+   },
+   {
+    "label": "Display outputs",
+    "value": "HDMI, DisplayPort"
+   },
+   {
+    "label": "Network",
+    "value": "Intel 2.5Gb LAN"
+   }
+  ],
+  "tags": [
+   "ASUS ROG STRIX Z490-F GAMING",
+   "Z490 motherboard",
+   "LGA1200 motherboard",
+   "gaming motherboard",
+   "ATX motherboard"
+  ],
+  "photos": [
+   "product-photo.png"
+  ],
+  "seoDescription": "The ASUS ROG STRIX Z490-F GAMING is an ATX gaming motherboard on the Intel Z490 chipset for LGA1200 processors. Strong power delivery, two M.2 slots,",
+  "files": [
+   "p06_0.webp"
+  ]
+ },
+ {
+  "folder": "126_Gigabyte_B450M_DS3H_WIFI",
+  "title": "GIGABYTE B450M DS3H WIFI AMD B450 AM4 Micro-ATX Motherboard",
+  "vendor": "GIGABYTE",
+  "type": "Motherboard",
+  "cat": "motherboards",
+  "qty": 1,
+  "html": "<div>The GIGABYTE B450M DS3H WIFI is a Micro-ATX motherboard for AM4 Ryzen processors with Wi-Fi and Bluetooth built in, so you don't need a separate adapter. Four DDR4 slots and an NVMe M.2 slot make it a flexible choice for home and gaming PCs.</div><div><br></div><div>Key Features:</div><div>\u2022 AMD B450 chipset, AM4 socket</div><div>\u2022 Micro-ATX size</div><div>\u2022 4 DDR4 DIMM slots, dual channel</div><div>\u2022 NVMe PCIe M.2 slot</div><div>\u2022 Built-in Wi-Fi and Bluetooth</div><div>\u2022 HDMI and DVI-D outputs</div><div>\u2022 Gigabit LAN</div>",
+  "usp": [
+   "AMD B450 chipset, AM4 socket",
+   "Micro-ATX size",
+   "4 DDR4 DIMM slots, dual channel",
+   "NVMe PCIe M.2 slot"
+  ],
+  "specs": [
+   {
+    "label": "Chipset",
+    "value": "AMD B450"
+   },
+   {
+    "label": "Socket",
+    "value": "AM4"
+   },
+   {
+    "label": "CPU support",
+    "value": "AMD Ryzen AM4 processors (newer chips may need a BIOS update)"
+   },
+   {
+    "label": "Form factor",
+    "value": "Micro-ATX"
+   },
+   {
+    "label": "Memory",
+    "value": "4 x DDR4 DIMM, dual channel"
+   },
+   {
+    "label": "Storage",
+    "value": "1 x M.2 NVMe, 4 x SATA 6Gb/s"
+   },
+   {
+    "label": "Display outputs",
+    "value": "HDMI, DVI-D"
+   },
+   {
+    "label": "Network",
+    "value": "Wi-Fi, Bluetooth, Gigabit LAN"
+   }
+  ],
+  "tags": [
+   "GIGABYTE B450M DS3H WIFI",
+   "B450 motherboard",
+   "WiFi motherboard",
+   "AM4 motherboard",
+   "Ryzen motherboard"
+  ],
+  "photos": [
+   "manufacturer-product.webp"
+  ],
+  "seoDescription": "The GIGABYTE B450M DS3H WIFI is a Micro-ATX motherboard for AM4 Ryzen processors with Wi-Fi and Bluetooth built in, so you don't need a separate adapter.",
+  "files": [
+   "p07_0.webp"
+  ]
+ },
+ {
+  "folder": "129_Gigabyte_B450M_S2H",
+  "title": "GIGABYTE B450M S2H AMD B450 AM4 Micro-ATX Motherboard",
+  "vendor": "GIGABYTE",
+  "type": "Motherboard",
+  "cat": "motherboards",
+  "qty": 2,
+  "html": "<div>The GIGABYTE B450M S2H is a compact, value Micro-ATX motherboard for AM4 Ryzen processors. It has DDR4 memory support, an M.2 slot for a fast SSD and three display outputs, which makes it a good fit for home, office and Ryzen APU builds.</div><div><br></div><div>Key Features:</div><div>\u2022 AMD B450 chipset, AM4 socket</div><div>\u2022 Micro-ATX size</div><div>\u2022 2 DDR4 DIMM slots, dual channel</div><div>\u2022 M.2 slot for NVMe or SATA SSDs</div><div>\u2022 4 SATA 6Gb/s ports</div><div>\u2022 HDMI, DVI-D and D-Sub outputs</div><div>\u2022 Gigabit LAN</div>",
+  "usp": [
+   "AMD B450 chipset, AM4 socket",
+   "Micro-ATX size",
+   "2 DDR4 DIMM slots, dual channel",
+   "M.2 slot for NVMe or SATA SSDs"
+  ],
+  "specs": [
+   {
+    "label": "Chipset",
+    "value": "AMD B450"
+   },
+   {
+    "label": "Socket",
+    "value": "AM4"
+   },
+   {
+    "label": "CPU support",
+    "value": "AMD Ryzen AM4 processors (newer chips may need a BIOS update)"
+   },
+   {
+    "label": "Form factor",
+    "value": "Micro-ATX"
+   },
+   {
+    "label": "Memory",
+    "value": "2 x DDR4 DIMM, dual channel"
+   },
+   {
+    "label": "Storage",
+    "value": "1 x M.2, 4 x SATA 6Gb/s"
+   },
+   {
+    "label": "Display outputs",
+    "value": "HDMI, DVI-D, D-Sub"
+   },
+   {
+    "label": "Network",
+    "value": "Gigabit LAN"
+   }
+  ],
+  "tags": [
+   "GIGABYTE B450M S2H",
+   "B450 motherboard",
+   "AM4 motherboard",
+   "Ryzen motherboard",
+   "budget motherboard"
+  ],
+  "photos": [
+   "GIGABYTE-B450M-S2H.webp"
+  ],
+  "seoDescription": "The GIGABYTE B450M S2H is a compact, value Micro-ATX motherboard for AM4 Ryzen processors. It has DDR4 memory support, an M.2 slot for a fast SSD and",
+  "files": [
+   "p08_0.webp"
+  ]
+ },
+ {
+  "folder": "147_Gigabyte_B760M_H_DDR4",
+  "title": "GIGABYTE B760M H DDR4 Intel B760 LGA1700 Micro-ATX Motherboard",
+  "vendor": "GIGABYTE",
+  "type": "Motherboard",
+  "cat": "motherboards",
+  "qty": 5,
+  "html": "<div>The GIGABYTE B760M H DDR4 is a Micro-ATX motherboard for LGA1700 Intel processors that keeps costs down with DDR4 memory. A PCIe 4.0 M.2 slot gives you fast SSD speeds, making it a smart base for a modern Intel home or gaming PC.</div><div><br></div><div>Key Features:</div><div>\u2022 Intel B760 chipset, LGA1700 socket</div><div>\u2022 Micro-ATX size</div><div>\u2022 2 DDR4 DIMM slots, dual channel</div><div>\u2022 PCIe 4.0 M.2 slot for NVMe SSDs</div><div>\u2022 PCIe x16 slot for the graphics card</div><div>\u2022 Display outputs for Intel processor graphics</div><div>\u2022 Gigabit LAN</div>",
+  "usp": [
+   "Intel B760 chipset, LGA1700 socket",
+   "Micro-ATX size",
+   "2 DDR4 DIMM slots, dual channel",
+   "PCIe 4.0 M.2 slot for NVMe SSDs"
+  ],
+  "specs": [
+   {
+    "label": "Chipset",
+    "value": "Intel B760"
+   },
+   {
+    "label": "Socket",
+    "value": "LGA1700"
+   },
+   {
+    "label": "CPU support",
+    "value": "12th Gen Intel Core processors; 13th and 14th Gen with a supporting BIOS"
+   },
+   {
+    "label": "Form factor",
+    "value": "Micro-ATX"
+   },
+   {
+    "label": "Memory",
+    "value": "2 x DDR4 DIMM, dual channel"
+   },
+   {
+    "label": "Storage",
+    "value": "M.2 PCIe 4.0, SATA 6Gb/s"
+   },
+   {
+    "label": "Network",
+    "value": "Gigabit LAN"
+   }
+  ],
+  "tags": [
+   "GIGABYTE B760M H DDR4",
+   "B760 motherboard",
+   "LGA1700 motherboard",
+   "DDR4 motherboard",
+   "Micro-ATX motherboard"
+  ],
+  "photos": [
+   "product-photo.webp"
+  ],
+  "seoDescription": "The GIGABYTE B760M H DDR4 is a Micro-ATX motherboard for LGA1700 Intel processors that keeps costs down with DDR4 memory. A PCIe 4.0 M.2 slot gives you",
+  "files": [
+   "p09_0.webp"
+  ]
+ },
+ {
+  "folder": "156_Gigabyte_H310M_S2_2_0",
+  "title": "GIGABYTE H310M S2 2.0 Intel H310 LGA1151 Micro-ATX Motherboard",
+  "vendor": "GIGABYTE",
+  "type": "Motherboard",
+  "cat": "motherboards",
+  "qty": 3,
+  "html": "<div>The GIGABYTE H310M S2 2.0 is a basic Micro-ATX motherboard for 8th and 9th Gen Intel Core processors on the LGA1151 socket. It is an easy way to repair or upgrade an older Intel office or home PC.</div><div><br></div><div>Key Features:</div><div>\u2022 Intel H310 chipset, LGA1151 socket</div><div>\u2022 For 8th and 9th Gen Intel Core processors</div><div>\u2022 Micro-ATX size</div><div>\u2022 2 DDR4 DIMM slots, dual channel</div><div>\u2022 PCIe x16 slot for a graphics card</div><div>\u2022 SATA 6Gb/s ports</div><div>\u2022 Gigabit LAN</div>",
+  "usp": [
+   "Intel H310 chipset, LGA1151 socket",
+   "For 8th and 9th Gen Intel Core processors",
+   "Micro-ATX size",
+   "2 DDR4 DIMM slots, dual channel"
+  ],
+  "specs": [
+   {
+    "label": "Chipset",
+    "value": "Intel H310"
+   },
+   {
+    "label": "Socket",
+    "value": "LGA1151 (300 series)"
+   },
+   {
+    "label": "CPU support",
+    "value": "8th and 9th Gen Intel Core processors"
+   },
+   {
+    "label": "Form factor",
+    "value": "Micro-ATX"
+   },
+   {
+    "label": "Memory",
+    "value": "2 x DDR4 DIMM, dual channel"
+   },
+   {
+    "label": "Storage",
+    "value": "SATA 6Gb/s"
+   },
+   {
+    "label": "Network",
+    "value": "Gigabit LAN"
+   }
+  ],
+  "tags": [
+   "GIGABYTE H310M S2 2.0",
+   "H310 motherboard",
+   "LGA1151 motherboard",
+   "9th gen motherboard",
+   "office PC motherboard"
+  ],
+  "photos": [
+   "GIGABYTE-H310M-S2-2.0.webp"
+  ],
+  "seoDescription": "The GIGABYTE H310M S2 2.0 is a basic Micro-ATX motherboard for 8th and 9th Gen Intel Core processors on the LGA1151 socket. It is an easy way to repair or",
+  "files": [
+   "p10_0.webp"
+  ]
+ },
+ {
+  "folder": "157_Gigabyte_H610_MK_DDR4",
+  "title": "GIGABYTE H610M K DDR4 Intel H610 LGA1700 Micro-ATX Motherboard",
+  "vendor": "GIGABYTE",
+  "type": "Motherboard",
+  "cat": "motherboards",
+  "qty": 22,
+  "html": "<div>The GIGABYTE H610M K DDR4 is a value Micro-ATX motherboard for LGA1700 Intel processors with DDR4 memory. It has an NVMe PCIe 3.0 x4 M.2 slot and Gigabit LAN, and is a dependable choice for home, office and entry gaming builds.</div><div><br></div><div>Key Features:</div><div>\u2022 Intel H610 chipset, LGA1700 socket</div><div>\u2022 Supports 12th, 13th and 14th Gen Intel Core processors</div><div>\u2022 Micro-ATX size</div><div>\u2022 2 DDR4 DIMM slots, dual channel</div><div>\u2022 NVMe PCIe 3.0 x4 M.2 slot</div><div>\u2022 Gigabit LAN</div>",
+  "usp": [
+   "Intel H610 chipset, LGA1700 socket",
+   "Supports 12th, 13th and 14th Gen Intel Core processors",
+   "Micro-ATX size",
+   "2 DDR4 DIMM slots, dual channel"
+  ],
+  "specs": [
+   {
+    "label": "Chipset",
+    "value": "Intel H610"
+   },
+   {
+    "label": "Socket",
+    "value": "LGA1700"
+   },
+   {
+    "label": "CPU support",
+    "value": "12th, 13th and 14th Gen Intel Core processors"
+   },
+   {
+    "label": "Form factor",
+    "value": "Micro-ATX"
+   },
+   {
+    "label": "Memory",
+    "value": "2 x DDR4 DIMM, dual channel"
+   },
+   {
+    "label": "Storage",
+    "value": "1 x M.2 NVMe PCIe 3.0 x4, SATA 6Gb/s"
+   },
+   {
+    "label": "Network",
+    "value": "Gigabit LAN"
+   }
+  ],
+  "tags": [
+   "GIGABYTE H610M K DDR4",
+   "H610 motherboard",
+   "LGA1700 motherboard",
+   "DDR4 motherboard",
+   "Micro-ATX motherboard"
+  ],
+  "photos": [
+   "H610M_K_DDR4_Official_Product.webp"
+  ],
+  "seoDescription": "The GIGABYTE H610M K DDR4 is a value Micro-ATX motherboard for LGA1700 Intel processors with DDR4 memory. It has an NVMe PCIe 3.0 x4 M.2 slot and Gigabit",
+  "files": [
+   "p11_0.webp"
+  ]
+ },
+ {
+  "folder": "163_Gigabyte_Z590_D",
+  "title": "GIGABYTE Z590 D Intel Z590 LGA1200 ATX Motherboard",
+  "vendor": "GIGABYTE",
+  "type": "Motherboard",
+  "cat": "motherboards",
+  "qty": 10,
+  "html": "<div>The GIGABYTE Z590 D is an ATX motherboard on the Intel Z590 chipset for 10th and 11th Gen Intel Core processors. It supports overclocking on K-series chips, offers several M.2 slots for NVMe SSDs and has 2.5GbE LAN.</div><div><br></div><div>Key Features:</div><div>\u2022 Intel Z590 chipset, LGA1200 socket</div><div>\u2022 For 10th and 11th Gen Intel Core processors</div><div>\u2022 ATX size</div><div>\u2022 4 DDR4 DIMM slots, dual channel</div><div>\u2022 Multiple M.2 slots for NVMe SSDs</div><div>\u2022 2.5GbE LAN</div>",
+  "usp": [
+   "Intel Z590 chipset, LGA1200 socket",
+   "For 10th and 11th Gen Intel Core processors",
+   "ATX size",
+   "4 DDR4 DIMM slots, dual channel"
+  ],
+  "specs": [
+   {
+    "label": "Chipset",
+    "value": "Intel Z590"
+   },
+   {
+    "label": "Socket",
+    "value": "LGA1200"
+   },
+   {
+    "label": "CPU support",
+    "value": "10th and 11th Gen Intel Core processors"
+   },
+   {
+    "label": "Form factor",
+    "value": "ATX"
+   },
+   {
+    "label": "Memory",
+    "value": "4 x DDR4 DIMM, dual channel"
+   },
+   {
+    "label": "Storage",
+    "value": "Multiple M.2 NVMe, SATA 6Gb/s"
+   },
+   {
+    "label": "Network",
+    "value": "2.5GbE LAN"
+   }
+  ],
+  "tags": [
+   "GIGABYTE Z590 D",
+   "Z590 motherboard",
+   "LGA1200 motherboard",
+   "11th gen motherboard",
+   "ATX motherboard"
+  ],
+  "photos": [
+   "manufacturer-product.webp"
+  ],
+  "seoDescription": "The GIGABYTE Z590 D is an ATX motherboard on the Intel Z590 chipset for 10th and 11th Gen Intel Core processors. It supports overclocking on K-series",
+  "files": [
+   "p12_0.webp"
+  ]
+ },
+ {
+  "folder": "167_Gigabyte_Z690_UD_AX_DDR4",
+  "title": "GIGABYTE Z690 UD AX DDR4 Intel Z690 LGA1700 ATX Motherboard",
+  "vendor": "GIGABYTE",
+  "type": "Motherboard",
+  "cat": "motherboards",
+  "qty": 6,
+  "html": "<div>The GIGABYTE Z690 UD AX DDR4 is an ATX motherboard on the Intel Z690 chipset for LGA1700 processors, with built-in Wi-Fi 6 and DDR4 memory. It supports overclocking on K-series chips and has multiple M.2 slots, a strong base for a 12th to 14th Gen Intel gaming PC.</div><div><br></div><div>Key Features:</div><div>\u2022 Intel Z690 chipset, LGA1700 socket</div><div>\u2022 ATX size</div><div>\u2022 4 DDR4 DIMM slots, dual channel</div><div>\u2022 Multiple M.2 slots for NVMe SSDs</div><div>\u2022 Built-in Wi-Fi 6 and Bluetooth</div><div>\u2022 2.5GbE LAN</div>",
+  "usp": [
+   "Intel Z690 chipset, LGA1700 socket",
+   "ATX size",
+   "4 DDR4 DIMM slots, dual channel",
+   "Multiple M.2 slots for NVMe SSDs"
+  ],
+  "specs": [
+   {
+    "label": "Chipset",
+    "value": "Intel Z690"
+   },
+   {
+    "label": "Socket",
+    "value": "LGA1700"
+   },
+   {
+    "label": "CPU support",
+    "value": "12th Gen Intel Core processors; 13th and 14th Gen with a supporting BIOS"
+   },
+   {
+    "label": "Form factor",
+    "value": "ATX"
+   },
+   {
+    "label": "Memory",
+    "value": "4 x DDR4 DIMM, dual channel"
+   },
+   {
+    "label": "Storage",
+    "value": "Multiple M.2 NVMe, SATA 6Gb/s"
+   },
+   {
+    "label": "Network",
+    "value": "Wi-Fi 6, Bluetooth, 2.5GbE LAN"
+   }
+  ],
+  "tags": [
+   "GIGABYTE Z690 UD AX DDR4",
+   "Z690 motherboard",
+   "LGA1700 motherboard",
+   "WiFi motherboard",
+   "DDR4 motherboard"
+  ],
+  "photos": [
+   "manufacturer-product.webp"
+  ],
+  "seoDescription": "The GIGABYTE Z690 UD AX DDR4 is an ATX motherboard on the Intel Z690 chipset for LGA1700 processors, with built-in Wi-Fi 6 and DDR4 memory. It supports",
+  "files": [
+   "p13_0.webp"
+  ]
+ },
+ {
+  "folder": "171_Gigabyte_Z790_UD_DDR5",
+  "title": "GIGABYTE Z790 UD DDR5 Intel Z790 LGA1700 ATX Motherboard",
+  "vendor": "GIGABYTE",
+  "type": "Motherboard",
+  "cat": "motherboards",
+  "qty": 4,
+  "html": "<div>The GIGABYTE Z790 UD is an ATX motherboard on the Intel Z790 chipset for LGA1700 processors with DDR5 memory. It supports overclocking on K-series chips, has multiple M.2 slots and 2.5GbE LAN, and suits high-performance 12th to 14th Gen Intel gaming PCs.</div><div><br></div><div>Key Features:</div><div>\u2022 Intel Z790 chipset, LGA1700 socket</div><div>\u2022 ATX size</div><div>\u2022 4 DDR5 DIMM slots, dual channel</div><div>\u2022 Multiple M.2 slots for NVMe SSDs</div><div>\u2022 2.5GbE LAN</div><div>\u2022 Overclocking support for K-series processors</div>",
+  "usp": [
+   "Intel Z790 chipset, LGA1700 socket",
+   "ATX size",
+   "4 DDR5 DIMM slots, dual channel",
+   "Multiple M.2 slots for NVMe SSDs"
+  ],
+  "specs": [
+   {
+    "label": "Chipset",
+    "value": "Intel Z790"
+   },
+   {
+    "label": "Socket",
+    "value": "LGA1700"
+   },
+   {
+    "label": "CPU support",
+    "value": "12th, 13th and 14th Gen Intel Core processors"
+   },
+   {
+    "label": "Form factor",
+    "value": "ATX"
+   },
+   {
+    "label": "Memory",
+    "value": "4 x DDR5 DIMM, dual channel"
+   },
+   {
+    "label": "Storage",
+    "value": "Multiple M.2 NVMe, SATA 6Gb/s"
+   },
+   {
+    "label": "Network",
+    "value": "2.5GbE LAN"
+   }
+  ],
+  "tags": [
+   "GIGABYTE Z790 UD",
+   "Z790 motherboard",
+   "LGA1700 motherboard",
+   "DDR5 motherboard",
+   "ATX motherboard"
+  ],
+  "photos": [
+   "GIGABYTE-Z790-UD.webp"
+  ],
+  "seoDescription": "The GIGABYTE Z790 UD is an ATX motherboard on the Intel Z790 chipset for LGA1700 processors with DDR5 memory. It supports overclocking on K-series chips,",
+  "files": [
+   "p14_0.webp"
+  ]
+ },
+ {
+  "folder": "179_MSI_B760M_Bomber_WiFi",
+  "title": "MSI B760M BOMBER WIFI DDR5 Intel B760 LGA1700 Micro-ATX Motherboard",
+  "vendor": "MSI",
+  "type": "Motherboard",
+  "cat": "motherboards",
+  "qty": 4,
+  "html": "<div>The MSI B760M BOMBER WIFI is a Micro-ATX motherboard for 12th, 13th and 14th Gen Intel Core processors with DDR5 memory. It comes with Wi-Fi 6E, Bluetooth 5.3 and 2.5G LAN, a PCIe 4.0 M.2 slot with a heatsink and Steel Armor on the graphics slot.</div><div><br></div><div>Key Features:</div><div>\u2022 Intel B760 chipset, LGA1700 socket</div><div>\u2022 Supports 12th, 13th and 14th Gen Intel Core processors</div><div>\u2022 Dual-channel DDR5 memory</div><div>\u2022 Lightning Gen4 x4 M.2 slot with M.2 Shield Frozr</div><div>\u2022 Wi-Fi 6E and Bluetooth 5.3</div><div>\u2022 Realtek 2.5G LAN</div><div>\u2022 PCIe Steel Armor, EZ Debug LED</div>",
+  "usp": [
+   "Intel B760 chipset, LGA1700 socket",
+   "Supports 12th, 13th and 14th Gen Intel Core processors",
+   "Dual-channel DDR5 memory",
+   "Lightning Gen4 x4 M.2 slot with M.2 Shield Frozr"
+  ],
+  "specs": [
+   {
+    "label": "Chipset",
+    "value": "Intel B760"
+   },
+   {
+    "label": "Socket",
+    "value": "LGA1700"
+   },
+   {
+    "label": "CPU support",
+    "value": "12th, 13th and 14th Gen Intel Core processors"
+   },
+   {
+    "label": "Form factor",
+    "value": "Micro-ATX"
+   },
+   {
+    "label": "Memory",
+    "value": "DDR5, dual channel"
+   },
+   {
+    "label": "Storage",
+    "value": "M.2 PCIe 4.0 x4, SATA 6Gb/s"
+   },
+   {
+    "label": "Network",
+    "value": "Wi-Fi 6E, Bluetooth 5.3, 2.5G LAN"
+   },
+   {
+    "label": "USB",
+    "value": "6 x USB 3.2 Gen 1, 6 x USB 2.0"
+   }
+  ],
+  "tags": [
+   "MSI B760M BOMBER WIFI",
+   "B760 motherboard",
+   "LGA1700 motherboard",
+   "DDR5 motherboard",
+   "WiFi motherboard"
+  ],
+  "photos": [
+   "gallery-01.webp",
+   "gallery-02.webp",
+   "gallery-03.webp",
+   "gallery-04.webp",
+   "gallery-05.webp"
+  ],
+  "seoDescription": "The MSI B760M BOMBER WIFI is a Micro-ATX motherboard for 12th, 13th and 14th Gen Intel Core processors with DDR5 memory. It comes with Wi-Fi 6E, Bluetooth",
+  "files": [
+   "p15_0.webp",
+   "p15_1.webp",
+   "p15_2.webp",
+   "p15_3.webp",
+   "p15_4.webp"
+  ]
+ },
+ {
+  "folder": "189_Prime_B450M_K_II",
+  "title": "ASUS PRIME B450M-K II AMD B450 AM4 Micro-ATX Motherboard",
+  "vendor": "ASUS",
+  "type": "Motherboard",
+  "cat": "motherboards",
+  "qty": 4,
+  "html": "<div>The ASUS PRIME B450M-K II is a Micro-ATX motherboard on the AMD B450 chipset for AM4 Ryzen processors. It supports DDR4 memory, has an M.2 slot for a fast SSD and HDMI, DVI-D and VGA outputs, a dependable pick for home, office and gaming builds.</div><div><br></div><div>Key Features:</div><div>\u2022 AMD B450 chipset, AM4 socket</div><div>\u2022 Micro-ATX size</div><div>\u2022 2 DDR4 DIMM slots, dual channel</div><div>\u2022 M.2 slot for NVMe SSDs</div><div>\u2022 HDMI, DVI-D and VGA outputs</div><div>\u2022 Gigabit LAN</div><div>\u2022 ASUS 5X Protection III</div>",
+  "usp": [
+   "AMD B450 chipset, AM4 socket",
+   "Micro-ATX size",
+   "2 DDR4 DIMM slots, dual channel",
+   "M.2 slot for NVMe SSDs"
+  ],
+  "specs": [
+   {
+    "label": "Chipset",
+    "value": "AMD B450"
+   },
+   {
+    "label": "Socket",
+    "value": "AM4"
+   },
+   {
+    "label": "CPU support",
+    "value": "AMD Ryzen AM4 processors (newer chips may need a BIOS update)"
+   },
+   {
+    "label": "Form factor",
+    "value": "Micro-ATX"
+   },
+   {
+    "label": "Memory",
+    "value": "2 x DDR4 DIMM, dual channel"
+   },
+   {
+    "label": "Storage",
+    "value": "1 x M.2, SATA 6Gb/s"
+   },
+   {
+    "label": "Display outputs",
+    "value": "HDMI, DVI-D, VGA"
+   },
+   {
+    "label": "Network",
+    "value": "Gigabit LAN"
+   }
+  ],
+  "tags": [
+   "ASUS PRIME B450M-K II",
+   "B450 motherboard",
+   "AM4 motherboard",
+   "Ryzen motherboard",
+   "Micro-ATX motherboard"
+  ],
+  "photos": [
+   "ASUS-PRIME-B450M-K-II.png"
+  ],
+  "seoDescription": "The ASUS PRIME B450M-K II is a Micro-ATX motherboard on the AMD B450 chipset for AM4 Ryzen processors. It supports DDR4 memory, has an M.2 slot for a fast",
+  "files": [
+   "p16_0.webp"
+  ]
+ },
+ {
+  "folder": "209_AMD_RYZEN_5_5500",
+  "title": "AMD Ryzen 5 5500 6-Core 12-Thread AM4 Desktop Processor",
+  "vendor": "AMD",
+  "type": "Processor",
+  "cat": "processors",
+  "qty": 8,
+  "html": "<div>The AMD Ryzen 5 5500 is a 6-core, 12-thread desktop processor for the AM4 socket, built on the Zen 3 architecture. It boosts up to 4.2 GHz and is a great value pick for 1080p gaming and everyday work. It has no built-in graphics, so it needs a graphics card.</div><div><br></div><div>Key Features:</div><div>\u2022 6 cores and 12 threads</div><div>\u2022 Up to 4.2 GHz boost clock, 3.6 GHz base</div><div>\u2022 16MB L3 cache</div><div>\u2022 AM4 socket, works with A320, B450, B550 and X570 boards (BIOS update may be needed)</div><div>\u2022 65W TDP</div><div>\u2022 Unlocked for overclocking</div><div>\u2022 Needs a separate graphics card (no integrated graphics)</div>",
+  "usp": [
+   "6 cores and 12 threads",
+   "Up to 4.2 GHz boost clock, 3.6 GHz base",
+   "16MB L3 cache",
+   "AM4 socket, works with A320, B450, B550 and X570 boards (BIOS update may be needed)"
+  ],
+  "specs": [
+   {
+    "label": "Cores / threads",
+    "value": "6 / 12"
+   },
+   {
+    "label": "Base clock",
+    "value": "3.6 GHz"
+   },
+   {
+    "label": "Boost clock",
+    "value": "Up to 4.2 GHz"
+   },
+   {
+    "label": "L3 cache",
+    "value": "16MB"
+   },
+   {
+    "label": "Socket",
+    "value": "AM4"
+   },
+   {
+    "label": "TDP",
+    "value": "65W"
+   },
+   {
+    "label": "Memory support",
+    "value": "DDR4-3200, dual channel"
+   },
+   {
+    "label": "PCIe",
+    "value": "PCIe 3.0"
+   },
+   {
+    "label": "Integrated graphics",
+    "value": "No, graphics card needed"
+   }
+  ],
+  "tags": [
+   "AMD Ryzen 5 5500",
+   "Ryzen 5 processor",
+   "AM4 processor",
+   "6 core processor",
+   "gaming CPU"
+  ],
+  "photos": [
+   "product-photo.webp"
+  ],
+  "seoDescription": "The AMD Ryzen 5 5500 is a 6-core, 12-thread desktop processor for the AM4 socket, built on the Zen 3 architecture. It boosts up to 4.2 GHz and is a great",
+  "files": [
+   "p17_0.webp"
+  ]
+ }
+]
