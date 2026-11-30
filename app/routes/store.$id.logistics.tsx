@@ -588,7 +588,7 @@ function PwOrText({ type, ...rest }: React.InputHTMLAttributes<HTMLInputElement>
 }
 
 const STATUS_DOT: Record<string, string> = { pickup_pending: "bg-slate-400", in_transit: "bg-sky-500", out_for_delivery: "bg-indigo-500", ndr: "bg-orange-500", delivered: "bg-emerald-500", rto_transit: "bg-amber-500", rto: "bg-red-500", returned: "bg-fuchsia-500", cancelled: "bg-slate-400" };
-const FILTER_LABEL: Record<string, string> = { all: "All", pickup_pending: "Ready for pickup", in_transit: "In transit", out_for_delivery: "Out for delivery", ndr: "NDR", delivered: "Delivered", rto_transit: "RTO in transit", rto: "RTO", returned: "Returned" };
+const FILTER_LABEL: Record<string, string> = { all: "All", pickup_pending: "Ready for pickup", in_transit: "In transit", out_for_delivery: "Out for delivery", ndr: "NDR", delivered: "Delivered", rto_transit: "RTO in transit", rto: "RTO", returned: "Returned", cancelled: "Cancelled" };
 const PER = [10, 20, 30, 50, 100];
 const when = (iso: string | null) => (iso ? new Date(iso).toLocaleString("en-IN", { timeZone: "Asia/Kolkata", day: "numeric", month: "short", hour: "numeric", minute: "2-digit" }) : "—");
 

@@ -22,13 +22,16 @@ export async function testDelhiveryToken(token: string): Promise<{ ok: true } | 
 /** A shipment cancelled on the Delhivery portal before pickup stays "UD · Not Picked", only its note says so. */
 const SELLER_CANCEL = /\b(seller|client|shipper|vendor|merchant)\s+cancel|cancel+ed\s+by\s+(the\s+)?(seller|client|shipper|vendor|merchant)/i;
 const NOT_PICKED = /manifest|not picked|pickup|ready to ship|^open$|^pending$/;
+/** Delhivery cancels the AWB when its pickup boy didn't get the parcel (portal: "Cancelled"); the API only says this. */
+const NOT_RECEIVED = /not received from (the )?(client|seller|shipper|vendor|merchant)/i;
+const CANCEL_NOTE = (note: string) => SELLER_CANCEL.test(note) || NOT_RECEIVED.test(note);
 
 /** Delhivery Status + StatusType (+ its note) → our status. null = no change (e.g. a reverse pickup in progress). */
 export function mapDelhivery(status: string, type: string, note = ""): ShipStatus | null {
   const s = status.trim().toLowerCase();
   const t = type.trim().toUpperCase();
   if (t === "CN" || s.includes("cancel")) return "cancelled";
-  if (NOT_PICKED.test(s) && SELLER_CANCEL.test(note)) return "cancelled";
+  if (NOT_PICKED.test(s) && CANCEL_NOTE(note)) return "cancelled";
   if (t === "DL") {
     if (s === "rto" || s.includes("rto")) return "rto";
     if (s === "dto" || s.includes("dto")) return "returned";
@@ -71,7 +74,7 @@ export async function trackDelhivery(token: string, awbs: string[]): Promise<Tra
       if (after || /pending/i.test(st.Status ?? "")) { status = "ndr"; ndrReason = (after?.Instructions ?? st.Instructions ?? "").slice(0, 160) || null; }
     }
     if (status === "out_for_delivery" && attempts === 0) attempts = 1;
-    return { awb: String(sh.AWB ?? ""), status, raw: [st.StatusType, st.Status, status === "cancelled" && SELLER_CANCEL.test(note) ? note : null].filter(Boolean).join(" · "), at: at && !isNaN(at.getTime()) ? at : null, attempts: scans.length ? attempts : undefined, ndrReason };
+    return { awb: String(sh.AWB ?? ""), status, raw: [st.StatusType, st.Status, status === "cancelled" && CANCEL_NOTE(note) ? note : null].filter(Boolean).join(" · "), at: at && !isNaN(at.getTime()) ? at : null, attempts: scans.length ? attempts : undefined, ndrReason };
   }).filter((r) => r.awb);
 }
 
