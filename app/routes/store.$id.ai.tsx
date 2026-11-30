@@ -30,8 +30,8 @@ export async function action({ request, params }: ActionFunctionArgs) {
   } catch (e) {
     const msg = e instanceof Error ? e.message : String(e);
     console.error(`[ai] store ${store.id}:`, msg);
-    const limit = /quota|rate|exhausted|429/i.test(msg);
-    return json({ ok: false as const, error: limit ? "The free AI limit is used up for now. Please try again in a minute." : "The AI couldn't answer right now. Please try again in a minute." }, { status: 502 });
+    const limit = /quota|rate|exhausted|429|high demand|busy|overloaded/i.test(msg);
+    return json({ ok: false as const, error: limit ? "Wai is busy right now (too many requests on the free AI). Please try again in a minute." : "The AI couldn't answer right now. Please try again in a minute." }, { status: 502 });
   }
 }
 

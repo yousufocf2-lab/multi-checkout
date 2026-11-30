@@ -15,7 +15,10 @@ import { loadOverview } from "./stats.server";
 
 const API = "https://api.anthropic.com/v1/messages";
 export const aiModel = () => process.env.AI_MODEL || "claude-haiku-5-5";
-const geminiModel = () => process.env.GEMINI_MODEL || "gemini-3.5-flash";
+// Free-tier models in order; when one is busy (high demand / rate limit) the next one answers.
+const geminiModels = () => [...new Set([process.env.GEMINI_MODEL || "gemini-3.5-flash", "gemini-2.5-flash", "gemini-2.5-flash-lite"])];
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+class Busy extends Error {}
 export function aiProvider(): "gemini" | "anthropic" | null {
   const p = (process.env.AI_PROVIDER ?? "").toLowerCase();
   if (p === "gemini" && process.env.GEMINI_API_KEY) return "gemini";
@@ -295,8 +298,8 @@ function gSchema(x: unknown): unknown {
 }
 const G_TOOLS = [{ functionDeclarations: TOOLS.map((t) => ({ name: t.name, description: t.description, parameters: gSchema(t.input_schema) })) }];
 
-async function callGemini(store: Store, contents: GContent[]) {
-  const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${geminiModel()}:generateContent`, {
+async function callGemini(store: Store, contents: GContent[], model: string) {
+  const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
     method: "POST",
     headers: { "x-goog-api-key": process.env.GEMINI_API_KEY ?? "", "content-type": "application/json" },
     body: JSON.stringify({
@@ -306,8 +309,29 @@ async function callGemini(store: Store, contents: GContent[]) {
     signal: AbortSignal.timeout(60_000),
   });
   const j = (await res.json().catch(() => ({}))) as { candidates?: { content?: GContent; finishReason?: string }[]; usageMetadata?: { promptTokenCount?: number; candidatesTokenCount?: number }; error?: { message?: string; status?: string } };
-  if (!res.ok) throw new Error(j.error?.message ?? `Gemini error ${res.status}`);
+  if (!res.ok) {
+    const msg = j.error?.message ?? `Gemini error ${res.status}`;
+    if (res.status === 503 || res.status === 429 || res.status === 500 || /high demand|overloaded|UNAVAILABLE|RESOURCE_EXHAUSTED/i.test(`${msg} ${j.error?.status ?? ""}`)) throw new Busy(`${model}: ${msg}`);
+    throw new Error(msg);
+  }
   return j;
+}
+
+/** First call of a question: tries each model (one quick retry each) until one answers; the rest of the question stays on it. */
+async function firstGemini(store: Store, contents: GContent[]) {
+  let last: unknown;
+  for (const model of geminiModels()) {
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try { return { model, r: await callGemini(store, contents, model) }; }
+      catch (e) {
+        last = e;
+        if (!(e instanceof Busy)) throw e;
+        console.warn(`[ai] ${e.message}`);
+        if (attempt === 0) await sleep(1200);
+      }
+    }
+  }
+  throw last instanceof Error ? last : new Error("All AI models are busy");
 }
 
 async function askGemini(store: Store, history: ChatTurn[], question: string) {
@@ -318,15 +342,21 @@ async function askGemini(store: Store, history: ChatTurn[], question: string) {
   while (contents.length && contents[0].role !== "user") contents.shift();
   const used: string[] = [];
   let tokensIn = 0, tokensOut = 0;
+  let model = "";
   for (let step = 0; step < MAX_STEPS; step++) {
-    const r = await callGemini(store, contents);
+    let r: Awaited<ReturnType<typeof callGemini>>;
+    if (!model) ({ model, r } = await firstGemini(store, contents));
+    else {
+      try { r = await callGemini(store, contents, model); }
+      catch (e) { if (!(e instanceof Busy)) throw e; await sleep(1500); r = await callGemini(store, contents, model); }
+    }
     tokensIn += r.usageMetadata?.promptTokenCount ?? 0; tokensOut += r.usageMetadata?.candidatesTokenCount ?? 0;
     const content = r.candidates?.[0]?.content;
     const parts = content?.parts ?? [];
     const calls = parts.filter((p) => p.functionCall);
     if (!calls.length) {
       const text = parts.filter((p) => p.text && !p.thought).map((p) => p.text).join("\n").trim();
-      console.log(`[ai] gemini store ${store.id}: ${tokensIn} in / ${tokensOut} out tokens, tools: ${used.join(",") || "none"}`);
+      console.log(`[ai] ${model} store ${store.id}: ${tokensIn} in / ${tokensOut} out tokens, tools: ${used.join(",") || "none"}`);
       return { text: text || "Sorry, I couldn't work that out. Try asking another way.", tools: used };
     }
     // Send the model's turn back exactly as it came (Gemini needs its thought signatures)
