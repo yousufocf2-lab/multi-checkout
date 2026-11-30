@@ -21,7 +21,11 @@ export async function action({ request, params }: ActionFunctionArgs) {
     const design = can(viewer, "online_store") && store.platform === "growpefy";
     const nav: { path?: string; label?: string } = {};
     const own = store.platform === "growpefy";
-    const r = await askStoreAI(store, history, question, { design, nav, products: own && can(viewer, "products"), offers: can(viewer, "offers") });
+    const by = viewer.role === "admin" ? (viewer.staff?.name ?? "Growpefy admin") : (viewer.member?.name ?? viewer.name ?? "Owner");
+    const r = await askStoreAI(store, history, question, {
+      design, nav, by, products: own && can(viewer, "products"), offers: can(viewer, "offers"),
+      orders: can(viewer, "orders"), ndr: can(viewer, "rto") || can(viewer, "orders"), settings: can(viewer, "settings"),
+    });
     return json({ ok: true as const, text: r.text, designChanged: r.tools.includes("update_website_draft"), created: r.tools.some((t) => t === "create_product" || t === "create_coupon"), navigate: nav.path ?? null, navigateLabel: nav.label ?? null });
   } catch (e) {
     const msg = e instanceof Error ? e.message : String(e);
