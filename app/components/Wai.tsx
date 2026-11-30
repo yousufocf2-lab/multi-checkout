@@ -7,7 +7,7 @@ import { Icon, type IconName } from "~/components/Icons";
 import { MiniMarkdown } from "~/components/MiniMarkdown";
 import { Spinner } from "~/components/ui";
 
-type Turn = { role: "user" | "assistant"; text: string; error?: boolean; design?: boolean; link?: { to: string; label: string } };
+type Turn = { role: "user" | "assistant"; text: string; error?: boolean; design?: boolean; link?: { to: string; label: string }; files?: string[] };
 type Reply = { ok: true; text: string; designChanged?: boolean; navigate?: string | null; navigateLabel?: string | null } | { ok: false; error: string };
 
 export const WAI_GREEN = "#05524a";
@@ -65,6 +65,20 @@ export function WaiChat({ storeId, action, storeName, firstName, compact = false
   const [chatId, setChatId] = useState<string>("");
   const [chats, setChats] = useState<Chat[]>([]);
   const [showList, setShowList] = useState(false);
+  const [files, setFiles] = useState<File[]>([]);
+  const [fileErr, setFileErr] = useState<string | null>(null);
+  const picker = useRef<HTMLInputElement>(null);
+  const addFiles = (list: FileList | File[] | null) => {
+    if (!list) return;
+    const next = [...files];
+    for (const f of Array.from(list)) {
+      if (f.type.startsWith("video/") || /\.(mp4|mov|avi|mkv|webm|m4v|3gp|wmv|flv)$/i.test(f.name)) { setFileErr("Videos can't be sent."); continue; }
+      if (f.size > 15 * 1024 * 1024) { setFileErr(`${f.name} is over 15 MB.`); continue; }
+      if (next.length >= 6) { setFileErr("Up to 6 files at a time."); break; }
+      next.push(f);
+    }
+    setFiles(next);
+  };
   const [text, setText] = useState("");
   const box = useRef<HTMLTextAreaElement>(null);
   const end = useRef<HTMLDivElement>(null);
@@ -97,10 +111,11 @@ export function WaiChat({ storeId, action, storeName, firstName, compact = false
 
   const send = (q: string) => {
     const question = q.trim();
-    if (!question || busy) return;
-    const history = turns.filter((t) => !t.error).map(({ role, text }) => ({ role, text }));
-    setTurns((t) => [...t, { role: "user", text: question }]);
-    setText("");
+    if ((!question && !files.length) || busy) return;
+    const sending = files;
+    const history = turns.filter((t) => !t.error).map(({ role, text, files: fs }) => ({ role, text: fs?.length ? `${text}\n[Attached earlier: ${fs.join(", ")}]` : text }));
+    setTurns((t) => [...t, { role: "user", text: question || "(files)", ...(sending.length ? { files: sending.map((f) => f.name) } : {}) }]);
+    setText(""); setFiles([]); setFileErr(null);
     setBusy(true);
     const askedIn = chatRef.current;
     const reply = (r: Turn) => {
@@ -109,7 +124,13 @@ export function WaiChat({ storeId, action, storeName, firstName, compact = false
     };
     // In the editor: save what's on screen first, so Wai works on the latest draft
     Promise.resolve(beforeSend?.()).catch(() => {})
-      .then(() => fetch(action, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ question, history }), signal: AbortSignal.timeout(100_000) }))
+      .then(() => {
+        if (!sending.length) return fetch(action, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ question, history }), signal: AbortSignal.timeout(100_000) });
+        const fd = new FormData();
+        fd.set("question", question); fd.set("history", JSON.stringify(history));
+        for (const f of sending) fd.append("files", f, f.name);
+        return fetch(action, { method: "POST", body: fd, signal: AbortSignal.timeout(150_000) });
+      })
       .then(async (res) => {
         const r = (await res.json().catch(() => null)) as Reply | null;
         if (r?.ok) {
@@ -177,7 +198,10 @@ export function WaiChat({ storeId, action, storeName, firstName, compact = false
           <div className="space-y-4 pt-3">
             {turns.map((t, i) => t.role === "user" ? (
               <div key={i} className="flex justify-end">
-                <div className="max-w-[85%] whitespace-pre-wrap rounded-2xl rounded-br-md bg-[#05524a] px-3.5 py-2 text-[13.5px] text-white">{t.text}</div>
+                <div className="max-w-[85%] rounded-2xl rounded-br-md bg-[#05524a] px-3.5 py-2 text-[13.5px] text-white">
+                  {t.files?.length ? <div className="mb-1 flex flex-wrap gap-1">{t.files.map((n) => <span key={n} className="inline-flex max-w-[200px] items-center gap-1 truncate rounded-md bg-white/15 px-1.5 py-0.5 text-[11.5px]"><Icon name="files" className="h-3 w-3 shrink-0" />{n}</span>)}</div> : null}
+                  {t.text !== "(files)" && <span className="whitespace-pre-wrap">{t.text}</span>}
+                </div>
               </div>
             ) : (
               <div key={i} className="flex gap-2.5">
@@ -215,12 +239,31 @@ export function WaiChat({ storeId, action, storeName, firstName, compact = false
       </div>
 
       <div className={`shrink-0 ${compact ? "border-t border-rule px-3 pb-3 pt-2.5" : "pt-2"}`}>
-        <div className="flex items-end gap-2 rounded-2xl border border-rule bg-surface px-2 py-1 shadow-sm transition focus-within:border-[#05524a]/40 focus-within:ring-4 focus-within:ring-[#05524a]/10">
+        {(files.length > 0 || fileErr) && (
+          <div className="mb-1.5 flex flex-wrap items-center gap-1.5 px-1">
+            {files.map((f, i) => (
+              <span key={`${f.name}${i}`} className="inline-flex max-w-[220px] items-center gap-1.5 rounded-lg border border-rule bg-paper px-2 py-1 text-[11.5px]">
+                <Icon name="files" className="h-3.5 w-3.5 shrink-0 text-[#05524a]" /><span className="truncate">{f.name}</span>
+                <span className="shrink-0 text-ink-faint">{f.size > 1048576 ? `${(f.size / 1048576).toFixed(1)} MB` : `${Math.max(1, Math.round(f.size / 1024))} KB`}</span>
+                <button type="button" aria-label={`Remove ${f.name}`} onClick={() => setFiles((x) => x.filter((_, j) => j !== i))} className="shrink-0 text-ink-faint hover:text-bad">×</button>
+              </span>
+            ))}
+            {fileErr && <span className="text-[11.5px] text-bad">{fileErr}</span>}
+          </div>
+        )}
+        <div onDragOver={(e) => e.preventDefault()} onDrop={(e) => { e.preventDefault(); addFiles(e.dataTransfer.files); }}
+          className="flex items-end gap-1 rounded-2xl border border-rule bg-surface px-1.5 py-1 shadow-sm transition focus-within:border-[#05524a]/40 focus-within:ring-4 focus-within:ring-[#05524a]/10">
+          <input ref={picker} type="file" multiple className="hidden" onChange={(e) => { addFiles(e.target.files); e.target.value = ""; }} />
+          <button type="button" onClick={() => picker.current?.click()} title="Attach photos or files (no videos)" aria-label="Attach files"
+            className="mb-1 grid h-9 w-9 shrink-0 place-items-center rounded-xl text-ink-soft transition hover:bg-paper hover:text-[#05524a]">
+            <svg viewBox="0 0 20 20" className="h-[18px] w-[18px]" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round"><path d="M16.5 9.5l-6.4 6.4a4 4 0 01-5.7-5.7l6.8-6.8a2.7 2.7 0 013.8 3.8l-6.7 6.7a1.3 1.3 0 01-1.9-1.9l6.1-6.1" /></svg>
+          </button>
           <textarea ref={box} value={text} rows={1} autoFocus placeholder="Ask Wai…" maxLength={2000}
             onChange={(e) => setText(e.target.value)}
+            onPaste={(e) => { if (e.clipboardData.files.length) { e.preventDefault(); addFiles(e.clipboardData.files); } }}
             onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); send(text); } }}
             className="no-focus-outline max-h-40 min-h-[40px] flex-1 resize-none border-0 bg-transparent px-2 py-2 text-[13.5px] shadow-none outline-none ring-0 placeholder:text-ink-faint focus:border-0 focus:shadow-none focus:outline-none focus:ring-0" />
-          <button type="button" onClick={() => send(text)} disabled={busy || !text.trim()} aria-label="Ask Wai"
+          <button type="button" onClick={() => send(text)} disabled={busy || (!text.trim() && !files.length)} aria-label="Ask Wai"
             className="mb-1 grid h-9 w-9 shrink-0 place-items-center rounded-xl bg-[#05524a] text-white transition hover:opacity-90 disabled:bg-paper-sunk disabled:text-ink-faint">
             {busy ? <Spinner /> : <Icon name="send" className="h-4 w-4" />}
           </button>

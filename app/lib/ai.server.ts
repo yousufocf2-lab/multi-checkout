@@ -16,6 +16,7 @@ import { DESIGN_TOOLS, designOverview, updateDesignDraft } from "./ai-design.ser
 import { NAV_TOOL, openPage } from "./ai-nav.server";
 import { ACTION_TOOLS, createCoupon, createProduct, storeImages } from "./ai-actions.server";
 import { REPORT_TOOLS, runReport } from "./ai-reports.server";
+import type { AiPart } from "./ai-files.server";
 import { STORE_TOOLS, cancelOrder, couponsList, ndrReattempt, paymentSettings, productsList, updateCoupon, updatePaymentSettings, updateProduct } from "./ai-store.server";
 
 const API = "https://api.anthropic.com/v1/messages";
@@ -226,7 +227,7 @@ async function findOrders(store: Store, i: ToolInput, hideNames = false) {
   };
 }
 
-export type Opts = { design?: boolean; products?: boolean; offers?: boolean; orders?: boolean; ndr?: boolean; settings?: boolean; by?: string; nav?: { path?: string; label?: string } };
+export type Opts = { files?: AiPart[]; design?: boolean; products?: boolean; offers?: boolean; orders?: boolean; ndr?: boolean; settings?: boolean; by?: string; nav?: { path?: string; label?: string } };
 async function listOrders(store: Store, i: ToolInput, hideNames = false) {
   const w = win(i);
   const by = String(i.dateBy ?? "placed");
@@ -312,6 +313,7 @@ function systemPrompt(store: Store, opts: Opts = {}) {
   const today = todayIST();
   return `You are Wai, the AI assistant inside Growpefy, the dashboard for the online store "${store.name}" (India). If asked who you are, say you are Wai, this store's assistant in Growpefy.
 Today is ${today} (India time, Asia/Kolkata). Weeks start on Monday. Money is in Indian rupees (₹).
+The user can attach files (photos, PDFs, Excel, CSV, Word, PowerPoint, text, ZIP). Read them carefully and use them: e.g. a price list to update products, a product photo to create a product (use the saved photo URL), a design reference for the website. Uploaded photos can be used anywhere store photos are allowed.
 Write Hindi / Hinglish in Latin letters only (no Devanagari). You are male. In Hindi / Hinglish always speak as a man: "main bata sakta hoon", "maine dekha", "main karunga", "mujhe mila" — never feminine forms like "sakti", "karungi", "dekhi".
 Answer questions about this store's orders, sales, shipping, RTO, products, customers' locations and where orders came from, using the tools. Never guess numbers: call a tool and use only what it returns. Try the tools before saying something isn't possible; combine several calls if needed. If the tools truly can't answer, say so plainly in one line. "Ab tak" / "till now" means from the store's first order to today (use a wide range like the last 365 days).
 Which date counts: "aaj kitne delivered / RTO / ship / cancel hue" means things that HAPPENED in that period, so use list_orders with dateBy = delivered / rto / shipped / cancelled / ndr. "Aaj ke orders ka status" means orders PLACED in that period (dateBy = placed). sales_overview, shipping_overview, orders_by_source, product_performance and orders_by_location group orders by the date they were placed.
@@ -369,6 +371,21 @@ async function callClaude(store: Store, messages: Msg[], opts: Opts = {}) {
 }
 
 /** One question: runs the tool loop and returns the final answer. History is plain text turns from earlier in the chat. */
+/** The question with the files the user attached: photos and PDFs as they are, other files as text. */
+function questionWithFiles(question: string, files: AiPart[]): Block[] {
+  const blocks: unknown[] = [];
+  for (const f of files) {
+    if (f.type === "image") {
+      blocks.push({ type: "image", source: { type: "base64", media_type: f.mediaType, data: f.data } });
+      blocks.push({ type: "text", text: `(Photo "${f.name}"${f.url ? ` — saved to this store, URL usable for products / website: ${f.url}` : ""})` });
+    } else if (f.type === "pdf") {
+      blocks.push({ type: "document", source: { type: "base64", media_type: "application/pdf", data: f.data }, title: f.name.slice(0, 100) });
+    } else blocks.push({ type: "text", text: `File "${f.name}":\n${f.text}` });
+  }
+  blocks.push({ type: "text", text: question.slice(0, 2000) || "Look at the attached file(s)." });
+  return blocks as Block[];
+}
+
 const trimHistory = (h: ChatTurn[]) => h.slice(-8).filter((t) => t.text.trim()).map((t) => ({ role: t.role, text: t.text.slice(0, 1500) }));
 const RESULT_MAX = 12_000;
 
@@ -377,7 +394,7 @@ export async function askStoreAI(store: Store, history: ChatTurn[], question: st
   if (aiProvider() === "gemini") return askGemini(store, history, question, opts);
   const messages: Msg[] = [
     ...trimHistory(history).map((t) => ({ role: t.role, content: t.text })),
-    { role: "user", content: question.slice(0, 2000) },
+    { role: "user", content: opts.files?.length ? questionWithFiles(question, opts.files) : question.slice(0, 2000) },
   ];
   // The API needs the first message to be from the user
   while (messages.length && messages[0].role !== "user") messages.shift();
@@ -471,7 +488,8 @@ async function firstGemini(store: Store, contents: GContent[], opts: Opts = {}) 
   throw last instanceof Error ? last : new Error("All AI models are busy");
 }
 
-async function askGemini(store: Store, history: ChatTurn[], question: string, opts: Opts = {}) {
+async function askGemini(store: Store, history: ChatTurn[], questionIn: string, opts: Opts = {}) {
+  const question = `${(opts.files ?? []).filter((f) => f.type === "text").map((f) => `File "${f.name}":\n${(f as { text: string }).text}`).join("\n\n")}\n\n${questionIn}`.trim();
   const contents: GContent[] = [
     ...trimHistory(history).map((t): GContent => ({ role: t.role === "assistant" ? "model" : "user", parts: [{ text: t.text }] })),
     { role: "user", parts: [{ text: question.slice(0, 2000) }] },
