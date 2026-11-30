@@ -19,6 +19,7 @@ export const aiModel = () => process.env.AI_MODEL || "claude-haiku-5-5";
 const geminiModels = () => [...new Set([process.env.GEMINI_MODEL || "gemini-3.5-flash", "gemini-2.5-flash", "gemini-2.5-flash-lite"])];
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 class Busy extends Error {}
+const CALL_MS = 22_000;
 export function aiProvider(): "gemini" | "anthropic" | null {
   const p = (process.env.AI_PROVIDER ?? "").toLowerCase();
   if (p === "gemini" && process.env.GEMINI_API_KEY) return "gemini";
@@ -304,9 +305,17 @@ async function callGemini(store: Store, contents: GContent[], model: string) {
     headers: { "x-goog-api-key": process.env.GEMINI_API_KEY ?? "", "content-type": "application/json" },
     body: JSON.stringify({
       systemInstruction: { parts: [{ text: systemPrompt(store) }] }, contents, tools: G_TOOLS,
-      generationConfig: { maxOutputTokens: 4000, temperature: 0.2 },
+      generationConfig: {
+        maxOutputTokens: 4000, temperature: 0.2,
+        // Answer fast: little or no "thinking" (the store data does the work)
+        ...(model.startsWith("gemini-2.5-flash-lite") ? {} : { thinkingConfig: model.startsWith("gemini-2.5") ? { thinkingBudget: 0 } : { thinkingLevel: "low" } }),
+      },
     }),
-    signal: AbortSignal.timeout(60_000),
+    signal: AbortSignal.timeout(CALL_MS),
+  }).catch((e: unknown) => {
+    // A model that doesn't answer in time counts as busy, so the next model is tried
+    if (e instanceof Error && /abort|timeout/i.test(`${e.name} ${e.message}`)) throw new Busy(`${model}: no answer in ${CALL_MS / 1000}s`);
+    throw e;
   });
   const j = (await res.json().catch(() => ({}))) as { candidates?: { content?: GContent; finishReason?: string }[]; usageMetadata?: { promptTokenCount?: number; candidatesTokenCount?: number }; error?: { message?: string; status?: string } };
   if (!res.ok) {

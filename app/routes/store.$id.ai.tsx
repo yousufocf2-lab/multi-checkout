@@ -1,9 +1,9 @@
-import type { ActionFunctionArgs, LoaderFunctionArgs } from "@remix-run/node";
+import type { LoaderFunctionArgs } from "@remix-run/node";
 import { json } from "@remix-run/node";
 import { useLoaderData } from "@remix-run/react";
 import { WaiChat, WaiLogo } from "~/components/Wai";
-import { storePath } from "~/lib/store-code";
-import { askStoreAI, aiEnabledFor, type ChatTurn } from "~/lib/ai.server";
+import { storeCode } from "~/lib/store-code";
+import { aiEnabledFor } from "~/lib/ai.server";
 import { can, requireStore, requireViewer } from "~/lib/auth.server";
 
 export async function loader({ request, params }: LoaderFunctionArgs) {
@@ -11,28 +11,6 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
   const store = await requireStore(viewer, params.id);
   const firstName = (viewer.role === "admin" ? viewer.staff?.name ?? viewer.name : viewer.member?.name ?? viewer.name ?? "").split(" ")[0] ?? "";
   return json({ storeId: store.id, storeName: store.name, on: aiEnabledFor(store.id), allowed: can(viewer, "analytics"), firstName });
-}
-
-export async function action({ request, params }: ActionFunctionArgs) {
-  const viewer = await requireViewer(request);
-  const store = await requireStore(viewer, params.id);
-  if (!can(viewer, "analytics")) return json({ ok: false as const, error: "You don't have access to store reports." }, { status: 403 });
-  if (!aiEnabledFor(store.id)) return json({ ok: false as const, error: "Wai isn't turned on for this store yet." }, { status: 400 });
-  const body = (await request.json().catch(() => ({}))) as { question?: string; history?: ChatTurn[] };
-  const question = String(body.question ?? "").trim();
-  if (!question) return json({ ok: false as const, error: "Type a question" }, { status: 400 });
-  const history = (Array.isArray(body.history) ? body.history : [])
-    .filter((t) => (t.role === "user" || t.role === "assistant") && typeof t.text === "string")
-    .map((t) => ({ role: t.role, text: t.text }));
-  try {
-    const r = await askStoreAI(store, history, question);
-    return json({ ok: true as const, text: r.text });
-  } catch (e) {
-    const msg = e instanceof Error ? e.message : String(e);
-    console.error(`[ai] store ${store.id}:`, msg);
-    const limit = /quota|rate|exhausted|429|high demand|busy|overloaded/i.test(msg);
-    return json({ ok: false as const, error: limit ? "Wai is busy right now (too many requests on the free AI). Please try again in a minute." : "The AI couldn't answer right now. Please try again in a minute." }, { status: 502 });
-  }
 }
 
 export default function WaiPage() {
@@ -48,7 +26,7 @@ export default function WaiPage() {
   }
   return (
     <div className="mx-auto h-[calc(100dvh-150px)] min-h-[520px] max-w-3xl">
-      <WaiChat storeId={d.storeId} action={`${storePath(d.storeId)}/ai`} storeName={d.storeName} firstName={d.firstName} />
+      <WaiChat storeId={d.storeId} action={`/api/wai/${storeCode(d.storeId)}`} storeName={d.storeName} firstName={d.firstName} />
     </div>
   );
 }

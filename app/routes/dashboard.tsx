@@ -29,7 +29,7 @@ import { startPaymentRecheck } from "~/lib/gateways/index.server";
 import { pendingConnectCount } from "~/lib/connect.server";
 import { DemoBar, type NextDemo } from "~/components/DemoBar";
 import { FollowUpAlert } from "~/components/FollowUpAlert";
-import { storeIdFromCode, storePath } from "~/lib/store-code";
+import { storeCode, storeIdFromCode, storePath } from "~/lib/store-code";
 import { WaiLauncher } from "~/components/Wai";
 import { startWalletBilling } from "~/lib/wallet-billing.server";
 
@@ -358,7 +358,7 @@ export default function DashboardLayout() {
 
       {palette && <CommandPalette items={searchable} onClose={() => setPalette(false)} />}
       {focus?.ai && may("analytics") && !/\/ai$/.test(location.pathname) && (
-        <WaiLauncher key={focus.id} storeId={focus.id} storeName={focus.name} action={`${storePath(focus.id)}/ai`} page={`${storePath(focus.id)}/ai`} firstName={(viewer.name ?? "").split(" ")[0] || undefined} />
+        <WaiLauncher key={focus.id} storeId={focus.id} storeName={focus.name} action={`/api/wai/${storeCode(focus.id)}`} page={`${storePath(focus.id)}/ai`} firstName={(viewer.name ?? "").split(" ")[0] || undefined} />
       )}
     </div>
   );

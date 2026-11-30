@@ -1,7 +1,6 @@
 // Wai: the store's AI assistant. WaiChat is the conversation (used on the Wai page and in the floating panel);
 // WaiLauncher is the round button at the bottom right that opens a slim panel, which can be minimised or maximised
 // over the main area (the sidebar stays visible). The chat is kept per store for the browser tab session.
-import { useFetcher } from "@remix-run/react";
 import { useEffect, useRef, useState } from "react";
 import { Icon, type IconName } from "~/components/Icons";
 import { MiniMarkdown } from "~/components/MiniMarkdown";
@@ -28,12 +27,11 @@ function load(id: number): Turn[] { try { return JSON.parse(sessionStorage.getIt
 function save(id: number, t: Turn[]) { try { sessionStorage.setItem(key(id), JSON.stringify(t.slice(-40))); window.dispatchEvent(new CustomEvent(EVT, { detail: id })); } catch { /* storage off */ } }
 
 export function WaiChat({ storeId, action, storeName, firstName, compact = false }: { storeId: number; action: string; storeName: string; firstName?: string; compact?: boolean }) {
-  const ask = useFetcher<Reply>();
+  const [busy, setBusy] = useState(false);
   const [turns, setTurnsState] = useState<Turn[]>([]);
   const [text, setText] = useState("");
   const box = useRef<HTMLTextAreaElement>(null);
   const end = useRef<HTMLDivElement>(null);
-  const busy = ask.state !== "idle";
   const setTurns = (f: (t: Turn[]) => Turn[]) => setTurnsState((t) => { const n = f(t); save(storeId, n); return n; });
 
   useEffect(() => {
@@ -42,12 +40,6 @@ export function WaiChat({ storeId, action, storeName, firstName, compact = false
     window.addEventListener(EVT, sync);
     return () => window.removeEventListener(EVT, sync);
   }, [storeId]);
-  useEffect(() => {
-    if (ask.state !== "idle" || !ask.data) return;
-    const r = ask.data;
-    setTurns((t) => (t.at(-1)?.role === "user" ? [...t, r.ok ? { role: "assistant", text: r.text } : { role: "assistant", text: r.error, error: true }] : t));
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [ask.state, ask.data]);
   useEffect(() => { end.current?.scrollIntoView({ behavior: "smooth", block: "end" }); }, [turns.length, busy]);
   useEffect(() => { const t = box.current; if (t) { t.style.height = "auto"; t.style.height = `${Math.min(t.scrollHeight, 160)}px`; } }, [text]);
 
@@ -57,7 +49,16 @@ export function WaiChat({ storeId, action, storeName, firstName, compact = false
     const history = turns.filter((t) => !t.error).map(({ role, text }) => ({ role, text }));
     setTurns((t) => [...t, { role: "user", text: question }]);
     setText("");
-    ask.submit({ question, history }, { method: "post", action, encType: "application/json" });
+    setBusy(true);
+    const reply = (r: Turn) => setTurns((t) => [...t, r]);
+    fetch(action, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ question, history }), signal: AbortSignal.timeout(100_000) })
+      .then(async (res) => {
+        const r = (await res.json().catch(() => null)) as Reply | null;
+        if (r?.ok) reply({ role: "assistant", text: r.text });
+        else reply({ role: "assistant", text: r && !r.ok ? r.error : "Wai couldn't answer right now. Please try again.", error: true });
+      })
+      .catch(() => reply({ role: "assistant", text: "Couldn't reach Wai. Check your internet and try again.", error: true }))
+      .finally(() => setBusy(false));
   };
   const empty = turns.length === 0;
 
