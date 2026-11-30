@@ -62,3 +62,25 @@ export async function openPage(store: Store, input: Record<string, unknown>) {
   if (!p) return { ok: false, error: `Unknown page. Pages: ${Object.keys(PAGES).join(", ")}` };
   return { ok: true, path: p.to(base), label: p.label };
 }
+
+/** "Where am I": the page the user has open when they ask, in words, with the order if it's an order page. */
+export async function describePage(storeId: number, raw: unknown): Promise<string | undefined> {
+  let p: { path?: string; title?: string } = {};
+  try { p = typeof raw === "string" && raw ? (JSON.parse(raw) as typeof p) : {}; } catch { return undefined; }
+  const full = String(p.path ?? "").slice(0, 300);
+  if (!full) return undefined;
+  const [path, query = ""] = full.split("?");
+  const section = path.match(/^\/store\/[^/]+\/([^/?]+)/)?.[1] ?? "";
+  const byPath = Object.entries(PAGES).find(([, v]) => {
+    const to = v.to("/store/x");
+    return section ? to === `/store/x/${section}` : to === path;
+  });
+  let name = byPath?.[1].label ?? (path === "/dashboard" ? "Home / overview" : "");
+  const orderId = path.match(/^\/dashboard\/orders\/([^/]+)$/)?.[1];
+  if (orderId && orderId !== "abandoned") {
+    const [o] = await db.select({ name: orders.shopifyOrderName }).from(orders).where(and(eq(orders.storeId, storeId), eq(orders.id, decodeURIComponent(orderId)))).limit(1);
+    name = `Order page of ${o?.name ?? decodeURIComponent(orderId)}`;
+  }
+  const filters = query ? ` · filters: ${decodeURIComponent(query).slice(0, 160)}` : "";
+  return `${name || p.title || "a dashboard page"} (${path})${filters}${p.title ? ` · browser title: "${p.title}"` : ""}`;
+}

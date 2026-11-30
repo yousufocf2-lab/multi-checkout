@@ -227,7 +227,7 @@ async function findOrders(store: Store, i: ToolInput, hideNames = false) {
   };
 }
 
-export type Opts = { files?: AiPart[]; design?: boolean; products?: boolean; offers?: boolean; orders?: boolean; ndr?: boolean; settings?: boolean; by?: string; nav?: { path?: string; label?: string } };
+export type Opts = { here?: string; files?: AiPart[]; design?: boolean; products?: boolean; offers?: boolean; orders?: boolean; ndr?: boolean; settings?: boolean; by?: string; nav?: { path?: string; label?: string } };
 async function listOrders(store: Store, i: ToolInput, hideNames = false) {
   const w = win(i);
   const by = String(i.dateBy ?? "placed");
@@ -314,6 +314,7 @@ function systemPrompt(store: Store, opts: Opts = {}) {
   return `You are Wai, the AI assistant inside Growpefy, the dashboard for the online store "${store.name}" (India). If asked who you are, say you are Wai, this store's assistant in Growpefy.
 Today is ${today} (India time, Asia/Kolkata). Weeks start on Monday. Money is in Indian rupees (₹).
 The user can attach files (photos, PDFs, Excel, CSV, Word, PowerPoint, text, ZIP). Read them carefully and use them: e.g. a price list to update products, a product photo to create a product (use the saved photo URL), a design reference for the website. Uploaded photos can be used anywhere store photos are allowed.
+Each question may start with "[I'm on: …]" — the dashboard page the user has open right now (for "kis page par hain", "ye order", "is page ka data"). Use it; don't repeat it back unless asked.
 Write Hindi / Hinglish in Latin letters only (no Devanagari). You are male. In Hindi / Hinglish always speak as a man: "main bata sakta hoon", "maine dekha", "main karunga", "mujhe mila" — never feminine forms like "sakti", "karungi", "dekhi".
 Answer questions about this store's orders, sales, shipping, RTO, products, customers' locations and where orders came from, using the tools. Never guess numbers: call a tool and use only what it returns. Try the tools before saying something isn't possible; combine several calls if needed. If the tools truly can't answer, say so plainly in one line. "Ab tak" / "till now" means from the store's first order to today (use a wide range like the last 365 days).
 Which date counts: "aaj kitne delivered / RTO / ship / cancel hue" means things that HAPPENED in that period, so use list_orders with dateBy = delivered / rto / shipped / cancelled / ndr. "Aaj ke orders ka status" means orders PLACED in that period (dateBy = placed). sales_overview, shipping_overview, orders_by_source, product_performance and orders_by_location group orders by the date they were placed.
@@ -389,7 +390,9 @@ function questionWithFiles(question: string, files: AiPart[]): Block[] {
 const trimHistory = (h: ChatTurn[]) => h.slice(-8).filter((t) => t.text.trim()).map((t) => ({ role: t.role, text: t.text.slice(0, 1500) }));
 const RESULT_MAX = 12_000;
 
-export async function askStoreAI(store: Store, history: ChatTurn[], question: string, opts: Opts = {}) {
+export async function askStoreAI(store: Store, history: ChatTurn[], questionIn: string, opts: Opts = {}) {
+  // The page the user is on, as context for "this order" / "is page par"
+  const question = opts.here ? `[I'm on: ${opts.here}]\n${questionIn}` : questionIn;
   if (!aiEnabledFor(store.id)) throw new Error("Wai isn't turned on for this store.");
   if (aiProvider() === "gemini") return askGemini(store, history, question, opts);
   const messages: Msg[] = [

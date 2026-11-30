@@ -1,7 +1,7 @@
 // Wai: the store's AI assistant. WaiChat is the conversation (used on the Wai page and in the floating panel);
 // WaiLauncher is the round button at the bottom right that opens a slim panel, which can be minimised or maximised
 // over the main area (the sidebar stays visible). The chat is kept per store for the browser tab session.
-import { useNavigate } from "@remix-run/react";
+import { useLocation, useNavigate } from "@remix-run/react";
 import { useEffect, useRef, useState } from "react";
 import { Icon, type IconName } from "~/components/Icons";
 import { MiniMarkdown } from "~/components/MiniMarkdown";
@@ -60,6 +60,7 @@ export function WaiTyping() {
 type Hooks = { beforeSend?: () => Promise<void>; onDesignChange?: () => void };
 export function WaiChat({ storeId, action, storeName, firstName, compact = false, editor, beforeSend, onDesignChange }: { storeId: number; action: string; storeName: string; firstName?: string; compact?: boolean; editor?: string } & Hooks) {
   const navigate = useNavigate();
+  const location = useLocation();
   const [busy, setBusy] = useState(false);
   const [turns, setTurnsState] = useState<Turn[]>([]);
   const [chatId, setChatId] = useState<string>("");
@@ -118,6 +119,8 @@ export function WaiChat({ storeId, action, storeName, firstName, compact = false
     setText(""); setFiles([]); setFileErr(null);
     setBusy(true);
     const askedIn = chatRef.current;
+    // Where the user is right now, so "ye order" / "is page" make sense
+    const here = JSON.stringify({ path: `${location.pathname}${location.search}`.slice(0, 300), title: (typeof document !== "undefined" ? document.title : "").slice(0, 120) });
     const reply = (r: Turn) => {
       if (chatRef.current === askedIn) setTurns((t) => [...t, r]);
       else { const c = loadChats(storeId).find((x) => x.id === askedIn); if (c) saveChat(storeId, askedIn, [...c.turns, r]); }
@@ -125,9 +128,9 @@ export function WaiChat({ storeId, action, storeName, firstName, compact = false
     // In the editor: save what's on screen first, so Wai works on the latest draft
     Promise.resolve(beforeSend?.()).catch(() => {})
       .then(() => {
-        if (!sending.length) return fetch(action, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ question, history }), signal: AbortSignal.timeout(100_000) });
+        if (!sending.length) return fetch(action, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ question, history, page: here }), signal: AbortSignal.timeout(100_000) });
         const fd = new FormData();
-        fd.set("question", question); fd.set("history", JSON.stringify(history));
+        fd.set("question", question); fd.set("history", JSON.stringify(history)); fd.set("page", here);
         for (const f of sending) fd.append("files", f, f.name);
         return fetch(action, { method: "POST", body: fd, signal: AbortSignal.timeout(150_000) });
       })
