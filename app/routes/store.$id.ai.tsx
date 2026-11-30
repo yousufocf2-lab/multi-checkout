@@ -30,8 +30,10 @@ export async function action({ request, params }: ActionFunctionArgs) {
     const r = await askStoreAI(store, history, question);
     return json({ ok: true as const, text: r.text });
   } catch (e) {
-    console.error(`[ai] store ${store.id}:`, e instanceof Error ? e.message : e);
-    return json({ ok: false as const, error: "The AI couldn't answer right now. Please try again in a minute." }, { status: 502 });
+    const msg = e instanceof Error ? e.message : String(e);
+    console.error(`[ai] store ${store.id}:`, msg);
+    const limit = /quota|rate|exhausted|429/i.test(msg);
+    return json({ ok: false as const, error: limit ? "The free AI limit is used up for now. Please try again in a minute." : "The AI couldn't answer right now. Please try again in a minute." }, { status: 502 });
   }
 }
 

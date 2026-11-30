@@ -1,5 +1,7 @@
 // Store AI assistant ("Ask AI"): answers questions about one store's numbers using read-only tools.
-// Model: Claude via the Anthropic Messages API (ANTHROPIC_API_KEY; AI_MODEL, default claude-haiku-5-5).
+// Provider (AI_PROVIDER = gemini | anthropic; by default whichever key is set, Gemini first):
+// - Google Gemini (GEMINI_API_KEY; GEMINI_MODEL, default gemini-3.5-flash). On Gemini, customer names are left out of results.
+// - Claude via the Anthropic Messages API (ANTHROPIC_API_KEY; AI_MODEL, default claude-haiku-5-5).
 // Which stores get it: AI_STORES (comma-separated store ids), default "8" (Fusion Prime).
 // Every tool is read-only and scoped to the one store passed in; the model never sees SQL or other stores.
 import { and, eq, gte, ilike, inArray, lt, or, sql } from "drizzle-orm";
@@ -13,8 +15,15 @@ import { loadOverview } from "./stats.server";
 
 const API = "https://api.anthropic.com/v1/messages";
 export const aiModel = () => process.env.AI_MODEL || "claude-haiku-5-5";
+const geminiModel = () => process.env.GEMINI_MODEL || "gemini-3.5-flash";
+export function aiProvider(): "gemini" | "anthropic" | null {
+  const p = (process.env.AI_PROVIDER ?? "").toLowerCase();
+  if (p === "gemini" && process.env.GEMINI_API_KEY) return "gemini";
+  if (p === "anthropic" && process.env.ANTHROPIC_API_KEY) return "anthropic";
+  return process.env.GEMINI_API_KEY ? "gemini" : process.env.ANTHROPIC_API_KEY ? "anthropic" : null;
+}
 export const aiStoreIds = () => (process.env.AI_STORES ?? "8").split(",").map((x) => Number(x.trim())).filter(Boolean);
-export const aiReady = () => Boolean(process.env.ANTHROPIC_API_KEY);
+export const aiReady = () => aiProvider() !== null;
 export const aiEnabledFor = (storeId: number) => aiReady() && aiStoreIds().includes(storeId);
 
 const MAX_STEPS = 8;
@@ -169,7 +178,7 @@ async function ordersByLocation(store: Store, i: ToolInput) {
   return { range: { since: w.since, until: w.until }, groupedBy: st ? `city in ${st}` : "state", rows: rows.map((r) => ({ [st ? "city" : "state"]: r.k || "(blank)", ...rowOut(r) })) };
 }
 
-async function findOrders(store: Store, i: ToolInput) {
+async function findOrders(store: Store, i: ToolInput, hideNames = false) {
   const q = String(i.query ?? "").trim().slice(0, 60);
   if (!q) return { error: "Give an order number, phone, AWB or name." };
   const digits = q.replace(/\D/g, "");
@@ -186,20 +195,20 @@ async function findOrders(store: Store, i: ToolInput) {
     orders: rows.map((r) => ({
       order: r.name || r.id, date: r.at.toISOString().slice(0, 10), amount: Math.round(rs(Number(r.total))), payment: r.pay, status: r.status,
       shipping: r.ship ? SHIP_STATUS_LABELS[r.ship] ?? r.ship : "not shipped", courier: r.courier, awb: r.awb,
-      customer: `${r.customer?.firstName ?? ""} ${r.customer?.lastName ?? ""}`.trim(), city: r.customer?.city ?? "",
+      ...(hideNames ? {} : { customer: `${r.customer?.firstName ?? ""} ${r.customer?.lastName ?? ""}`.trim() }), city: r.customer?.city ?? "",
       items: (r.items ?? []).map((x) => `${x.title}${x.quantity > 1 ? ` x${x.quantity}` : ""}`).join(", "),
     })),
   };
 }
 
-async function runTool(store: Store, name: string, input: ToolInput) {
+async function runTool(store: Store, name: string, input: ToolInput, hideNames = false) {
   switch (name) {
     case "sales_overview": return salesOverview(store, input);
     case "shipping_overview": return shippingOverview(store, input);
     case "orders_by_source": return ordersBySource(store, input);
     case "product_performance": return productPerformance(store, input);
     case "orders_by_location": return ordersByLocation(store, input);
-    case "find_orders": return findOrders(store, input);
+    case "find_orders": return findOrders(store, input, hideNames);
     default: return { error: `Unknown tool ${name}` };
   }
 }
@@ -236,6 +245,7 @@ async function callClaude(store: Store, messages: Msg[]) {
 /** One question: runs the tool loop and returns the final answer. History is plain text turns from earlier in the chat. */
 export async function askStoreAI(store: Store, history: ChatTurn[], question: string) {
   if (!aiEnabledFor(store.id)) throw new Error("AI isn't turned on for this store.");
+  if (aiProvider() === "gemini") return askGemini(store, history, question);
   const messages: Msg[] = [
     ...history.slice(-12).filter((t) => t.text.trim()).map((t) => ({ role: t.role, content: t.text.slice(0, 6000) })),
     { role: "user", content: question.slice(0, 2000) },
@@ -267,6 +277,73 @@ export async function askStoreAI(store: Store, history: ChatTurn[], question: st
       }
     }
     messages.push({ role: "user", content: results });
+  }
+  return { text: "That needed too many steps. Please ask a smaller question.", tools: used };
+}
+
+// ---------- Google Gemini ----------
+type GPart = { text?: string; functionCall?: { name: string; args?: ToolInput; id?: string }; functionResponse?: { name: string; id?: string; response: Record<string, unknown> }; thought?: boolean; thoughtSignature?: string };
+type GContent = { role: "user" | "model"; parts: GPart[] };
+
+// Gemini takes an OpenAPI-style schema with upper-case types
+function gSchema(x: unknown): unknown {
+  if (Array.isArray(x)) return x.map(gSchema);
+  if (!x || typeof x !== "object") return x;
+  const o: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(x)) o[k] = k === "type" && typeof v === "string" ? v.toUpperCase() : gSchema(v);
+  return o;
+}
+const G_TOOLS = [{ functionDeclarations: TOOLS.map((t) => ({ name: t.name, description: t.description, parameters: gSchema(t.input_schema) })) }];
+
+async function callGemini(store: Store, contents: GContent[]) {
+  const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${geminiModel()}:generateContent`, {
+    method: "POST",
+    headers: { "x-goog-api-key": process.env.GEMINI_API_KEY ?? "", "content-type": "application/json" },
+    body: JSON.stringify({
+      systemInstruction: { parts: [{ text: systemPrompt(store) }] }, contents, tools: G_TOOLS,
+      generationConfig: { maxOutputTokens: 4000, temperature: 0.2 },
+    }),
+    signal: AbortSignal.timeout(60_000),
+  });
+  const j = (await res.json().catch(() => ({}))) as { candidates?: { content?: GContent; finishReason?: string }[]; usageMetadata?: { promptTokenCount?: number; candidatesTokenCount?: number }; error?: { message?: string; status?: string } };
+  if (!res.ok) throw new Error(j.error?.message ?? `Gemini error ${res.status}`);
+  return j;
+}
+
+async function askGemini(store: Store, history: ChatTurn[], question: string) {
+  const contents: GContent[] = [
+    ...history.slice(-12).filter((t) => t.text.trim()).map((t): GContent => ({ role: t.role === "assistant" ? "model" : "user", parts: [{ text: t.text.slice(0, 6000) }] })),
+    { role: "user", parts: [{ text: question.slice(0, 2000) }] },
+  ];
+  while (contents.length && contents[0].role !== "user") contents.shift();
+  const used: string[] = [];
+  let tokensIn = 0, tokensOut = 0;
+  for (let step = 0; step < MAX_STEPS; step++) {
+    const r = await callGemini(store, contents);
+    tokensIn += r.usageMetadata?.promptTokenCount ?? 0; tokensOut += r.usageMetadata?.candidatesTokenCount ?? 0;
+    const content = r.candidates?.[0]?.content;
+    const parts = content?.parts ?? [];
+    const calls = parts.filter((p) => p.functionCall);
+    if (!calls.length) {
+      const text = parts.filter((p) => p.text && !p.thought).map((p) => p.text).join("\n").trim();
+      console.log(`[ai] gemini store ${store.id}: ${tokensIn} in / ${tokensOut} out tokens, tools: ${used.join(",") || "none"}`);
+      return { text: text || "Sorry, I couldn't work that out. Try asking another way.", tools: used };
+    }
+    // Send the model's turn back exactly as it came (Gemini needs its thought signatures)
+    contents.push({ role: "model", parts });
+    const results: GPart[] = [];
+    for (const p of calls) {
+      const c = p.functionCall!;
+      used.push(c.name);
+      let response: Record<string, unknown>;
+      try { response = { result: await runTool(store, c.name, c.args ?? {}, true) }; }
+      catch (e) {
+        console.error(`[ai] tool ${c.name} failed:`, e instanceof Error ? e.message : e);
+        response = { error: "This lookup failed. Tell the user it couldn't be fetched right now." };
+      }
+      results.push({ functionResponse: { name: c.name, ...(c.id ? { id: c.id } : {}), response } });
+    }
+    contents.push({ role: "user", parts: results });
   }
   return { text: "That needed too many steps. Please ask a smaller question.", tools: used };
 }
