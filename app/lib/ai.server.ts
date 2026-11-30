@@ -16,10 +16,10 @@ import { loadOverview } from "./stats.server";
 const API = "https://api.anthropic.com/v1/messages";
 export const aiModel = () => process.env.AI_MODEL || "claude-haiku-5-5";
 // Free-tier models in order; when one is busy (high demand / rate limit) the next one answers.
-const geminiModels = () => [...new Set([process.env.GEMINI_MODEL || "gemini-3.5-flash", "gemini-2.5-flash", "gemini-2.5-flash-lite"])];
+const geminiModels = () => [...new Set([process.env.GEMINI_MODEL || "gemini-3.8-flash", "gemini-3.5-flash", "gemini-3.1-flash-lite"].filter(Boolean))];
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 class Busy extends Error {}
-const CALL_MS = 22_000;
+const CALL_MS = 20_000;
 export function aiProvider(): "gemini" | "anthropic" | null {
   const p = (process.env.AI_PROVIDER ?? "").toLowerCase();
   if (p === "gemini" && process.env.GEMINI_API_KEY) return "gemini";
@@ -308,7 +308,7 @@ async function callGemini(store: Store, contents: GContent[], model: string) {
       generationConfig: {
         maxOutputTokens: 4000, temperature: 0.2,
         // Answer fast: little or no "thinking" (the store data does the work)
-        ...(model.startsWith("gemini-2.5-flash-lite") ? {} : { thinkingConfig: model.startsWith("gemini-2.5") ? { thinkingBudget: 0 } : { thinkingLevel: "low" } }),
+        ...(model.includes("lite") ? {} : { thinkingConfig: model.startsWith("gemini-2.5") ? { thinkingBudget: 0 } : { thinkingLevel: "low" } }),
       },
     }),
     signal: AbortSignal.timeout(CALL_MS),
@@ -320,7 +320,8 @@ async function callGemini(store: Store, contents: GContent[], model: string) {
   const j = (await res.json().catch(() => ({}))) as { candidates?: { content?: GContent; finishReason?: string }[]; usageMetadata?: { promptTokenCount?: number; candidatesTokenCount?: number }; error?: { message?: string; status?: string } };
   if (!res.ok) {
     const msg = j.error?.message ?? `Gemini error ${res.status}`;
-    if (res.status === 503 || res.status === 429 || res.status === 500 || /high demand|overloaded|UNAVAILABLE|RESOURCE_EXHAUSTED/i.test(`${msg} ${j.error?.status ?? ""}`)) throw new Busy(`${model}: ${msg}`);
+    // Busy, rate-limited, retired or not on this plan: try the next model
+    if ([404, 429, 500, 503].includes(res.status) || /high demand|overloaded|UNAVAILABLE|RESOURCE_EXHAUSTED|no longer available|not found|not supported|billing|free tier/i.test(`${msg} ${j.error?.status ?? ""}`)) throw new Busy(`${model}: ${msg}`);
     throw new Error(msg);
   }
   return j;
@@ -336,7 +337,8 @@ async function firstGemini(store: Store, contents: GContent[]) {
         last = e;
         if (!(e instanceof Busy)) throw e;
         console.warn(`[ai] ${e.message}`);
-        if (attempt === 0) await sleep(1200);
+        if (/no longer available|not found|not supported|billing|free tier/i.test(e.message)) break; // no point retrying this model
+        if (attempt === 0) await sleep(1000);
       }
     }
   }
