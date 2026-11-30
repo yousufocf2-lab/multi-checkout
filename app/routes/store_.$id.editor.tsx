@@ -6,12 +6,14 @@ import { Link, useLoaderData } from "@remix-run/react";
 import { and, asc, eq } from "drizzle-orm";
 import { createContext, useCallback, useContext, useEffect, useId, useRef, useState } from "react";
 import { catalogCategories, catalogItems, db, storePages, type ThemeData, type ThemeSection, type ThemeTemplate } from "~/db.server";
-import { requireStore, requireViewer } from "~/lib/auth.server";
+import { can, requireStore, requireViewer } from "~/lib/auth.server";
+import { aiEnabledFor } from "~/lib/ai.server";
+import { WaiLauncher } from "~/components/Wai";
 import { catalogAllowed } from "~/lib/catalog.server";
 import { themeManifest, themeOf } from "~/lib/storefront.server";
 import { listMenus } from "~/lib/menus.server";
 import { editorState, publishDraft, saveDraft } from "~/lib/themes.server";
-import { storePath } from "~/lib/store-code";
+import { storeCode, storePath } from "~/lib/store-code";
 import { widgetSettings } from "~/lib/widgets";
 
 export const meta: MetaFunction<typeof loader> = ({ data }) => [{ title: data ? `Storefront Studio · ${data.store.name}` : "Storefront Studio" }, { name: "robots", content: "noindex" }];
@@ -36,6 +38,7 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
   const m = themeManifest(themeOf(st.data));
   return json({
     store: { id: store.id, slug: store.slug, name: store.name },
+    wai: aiEnabledFor(store.id) && can(viewer, "analytics") ? { action: `/api/wai/${storeCode(store.id)}`, page: `${storePath(store.id)}/ai` } : null,
     manifest: { settingsSchema: m.settingsSchema, sections: m.sections, defaults: m.defaults },
     data: st.data, hasDraft: st.hasDraft,
     samples: { product: product[0]?.handle ?? null, collection: categories[0]?.handle ?? "all", page: page[0]?.handle ?? null },
@@ -287,6 +290,20 @@ export default function ThemeEditor() {
     l.order.splice(i, 1); l.order.splice(Math.max(0, Math.min(to > i ? to - 1 : to, l.order.length)), 0, id);
   });
 
+  // Wai changed the draft on the server: load it, keep Undo working, and refresh the preview
+  const waiBefore = useCallback(async () => { if (status === "pending" || status === "error") await save(); }, [status, save]);
+  const waiReload = useCallback(async () => {
+    try {
+      const r = await fetch(`${storePath(L.store.id)}/editor?_data=${DATA_ID}`);
+      const j = (await r.json()) as { data?: ThemeData };
+      if (!j.data) return;
+      undo.current.push(dataRef.current); redo.current = []; lastKey.current = null;
+      dataRef.current = j.data; setData(j.data); setStatus("saved");
+      try { scrollY.current = frame.current?.contentWindow?.scrollY ?? 0; } catch { /* other origin */ }
+      setNonce((n) => n + 1);
+    } catch { /* keep the editor as it is */ }
+  }, [L.store.id]);
+
   const statusText = { saved: "Saved", pending: "Unsaved", saving: "Saving…", error: "Not saved", publishing: "Publishing…", published: "Live" }[status];
   const canPublish = status !== "published" && status !== "publishing";
   const pageLabel = PAGES.find((p) => p.key === page)!.label;
@@ -294,6 +311,11 @@ export default function ThemeEditor() {
 
   return (
     <MenusCtx.Provider value={L.menus}><ProductsCtx.Provider value={L.products}>
+    {L.wai && (
+      <WaiLauncher storeId={L.store.id} storeName={L.store.name} action={L.wai.action} page={L.wai.page}
+        beforeSend={waiBefore} onDesignChange={() => { void waiReload(); }}
+        maxClass="inset-0 lg:inset-auto lg:bottom-3 lg:right-3 lg:top-16 lg:w-[480px] lg:rounded-2xl" />
+    )}
     <div className="ed">
       <style dangerouslySetInnerHTML={{ __html: ED_CSS }} />
       {/* top bar */}

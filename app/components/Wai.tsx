@@ -57,7 +57,8 @@ export function WaiTyping() {
   );
 }
 
-export function WaiChat({ storeId, action, storeName, firstName, compact = false, editor }: { storeId: number; action: string; storeName: string; firstName?: string; compact?: boolean; editor?: string }) {
+type Hooks = { beforeSend?: () => Promise<void>; onDesignChange?: () => void };
+export function WaiChat({ storeId, action, storeName, firstName, compact = false, editor, beforeSend, onDesignChange }: { storeId: number; action: string; storeName: string; firstName?: string; compact?: boolean; editor?: string } & Hooks) {
   const navigate = useNavigate();
   const [busy, setBusy] = useState(false);
   const [turns, setTurnsState] = useState<Turn[]>([]);
@@ -106,12 +107,15 @@ export function WaiChat({ storeId, action, storeName, firstName, compact = false
       if (chatRef.current === askedIn) setTurns((t) => [...t, r]);
       else { const c = loadChats(storeId).find((x) => x.id === askedIn); if (c) saveChat(storeId, askedIn, [...c.turns, r]); }
     };
-    fetch(action, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ question, history }), signal: AbortSignal.timeout(100_000) })
+    // In the editor: save what's on screen first, so Wai works on the latest draft
+    Promise.resolve(beforeSend?.()).catch(() => {})
+      .then(() => fetch(action, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ question, history }), signal: AbortSignal.timeout(100_000) }))
       .then(async (res) => {
         const r = (await res.json().catch(() => null)) as Reply | null;
         if (r?.ok) {
           reply({ role: "assistant", text: r.text, design: Boolean(r.designChanged), ...(r.navigate ? { link: { to: r.navigate, label: r.navigateLabel ?? "Open page" } } : {}) });
           if (r.navigate) navigate(r.navigate);
+          if (r.designChanged) onDesignChange?.();
         }
         else reply({ role: "assistant", text: r && !r.ok ? r.error : "Wai couldn't answer right now. Please try again.", error: true });
       })
@@ -232,7 +236,7 @@ export function WaiChat({ storeId, action, storeName, firstName, compact = false
 type Mode = "closed" | "open" | "min" | "max";
 const MODE_KEY = "gp_wai_mode";
 
-export function WaiLauncher({ storeId, action, page, storeName, firstName, editor }: { storeId: number; action: string; page: string; storeName: string; firstName?: string; editor?: string }) {
+export function WaiLauncher({ storeId, action, page, storeName, firstName, editor, beforeSend, onDesignChange, maxClass }: { storeId: number; action: string; page: string; storeName: string; firstName?: string; editor?: string; maxClass?: string } & Hooks) {
   const [mode, setModeState] = useState<Mode>("closed");
   useEffect(() => { try { const m = sessionStorage.getItem(MODE_KEY) as Mode | null; if (m && m !== "closed") setModeState(m); } catch { /* storage off */ } }, []);
   const setMode = (m: Mode) => { setModeState(m); try { sessionStorage.setItem(MODE_KEY, m); } catch { /* storage off */ } };
@@ -266,7 +270,7 @@ export function WaiLauncher({ storeId, action, page, storeName, firstName, edito
   return (
     <section role="dialog" aria-label="Wai"
       className={`fixed z-40 flex flex-col overflow-hidden border border-rule bg-surface shadow-[0_24px_60px_-16px_rgba(16,24,40,.35)] ${max
-        ? "inset-0 lg:inset-auto lg:bottom-2 lg:left-[252px] lg:right-2 lg:top-2 lg:rounded-2xl"
+        ? (maxClass ?? "inset-0 lg:inset-auto lg:bottom-2 lg:left-[252px] lg:right-2 lg:top-2 lg:rounded-2xl")
         : "inset-x-2 bottom-2 top-16 rounded-2xl sm:inset-x-auto sm:bottom-5 sm:right-5 sm:top-auto sm:h-[min(640px,calc(100dvh-90px))] sm:w-[400px] animate-fadein"}`}>
       <header className="flex h-14 shrink-0 items-center gap-2.5 px-3.5 text-white" style={{ background: `linear-gradient(135deg, ${WAI_GREEN}, #0a6b5f)` }}>
         <WaiLogo className="h-8 w-8 rounded-[10px] ring-1 ring-white/20" />
@@ -287,7 +291,7 @@ export function WaiLauncher({ storeId, action, page, storeName, firstName, edito
         </button>
       </header>
       <div className={`min-h-0 flex-1 bg-surface ${max ? "mx-auto w-full max-w-3xl px-2 sm:px-4" : ""}`}>
-        <WaiChat storeId={storeId} action={action} storeName={storeName} firstName={firstName} compact={!max} editor={editor} />
+        <WaiChat storeId={storeId} action={action} storeName={storeName} firstName={firstName} compact={!max} editor={editor} beforeSend={beforeSend} onDesignChange={onDesignChange} />
       </div>
       {!max && <a href={page} className="sr-only">Open Wai page</a>}
     </section>

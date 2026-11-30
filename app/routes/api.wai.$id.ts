@@ -20,8 +20,9 @@ export async function action({ request, params }: ActionFunctionArgs) {
   try {
     const design = can(viewer, "online_store") && store.platform === "growpefy";
     const nav: { path?: string; label?: string } = {};
-    const r = await askStoreAI(store, history, question, { design, nav });
-    return json({ ok: true as const, text: r.text, designChanged: r.tools.includes("update_website_draft"), navigate: nav.path ?? null, navigateLabel: nav.label ?? null });
+    const own = store.platform === "growpefy";
+    const r = await askStoreAI(store, history, question, { design, nav, products: own && can(viewer, "products"), offers: can(viewer, "offers") });
+    return json({ ok: true as const, text: r.text, designChanged: r.tools.includes("update_website_draft"), created: r.tools.some((t) => t === "create_product" || t === "create_coupon"), navigate: nav.path ?? null, navigateLabel: nav.label ?? null });
   } catch (e) {
     const msg = e instanceof Error ? e.message : String(e);
     console.error(`[ai] store ${store.id}:`, msg);
