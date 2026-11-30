@@ -21,22 +21,71 @@ const SUGGESTIONS: { icon: IconName; text: string }[] = [
   { icon: "search", text: "Order #1234 ka status kya hai?" },
 ];
 
-const key = (id: number) => `gp_wai_chat_${id}`;
+// Chats are kept in this browser (per store): the last 30, newest first.
+type Chat = { id: string; title: string; at: number; turns: Turn[] };
+const listKey = (id: number) => `gp_wai_chats_${id}`;
+const curKey = (id: number) => `gp_wai_current_${id}`;
 const EVT = "gp-wai-chat";
-function load(id: number): Turn[] { try { return JSON.parse(sessionStorage.getItem(key(id)) ?? "[]") as Turn[]; } catch { return []; } }
-function save(id: number, t: Turn[]) { try { sessionStorage.setItem(key(id), JSON.stringify(t.slice(-40))); window.dispatchEvent(new CustomEvent(EVT, { detail: id })); } catch { /* storage off */ } }
+const newId = () => `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
+function loadChats(id: number): Chat[] { try { return JSON.parse(localStorage.getItem(listKey(id)) ?? "[]") as Chat[]; } catch { return []; } }
+function currentId(id: number) { try { return localStorage.getItem(curKey(id)); } catch { return null; } }
+function setCurrent(id: number, chat: string | null) { try { if (chat) localStorage.setItem(curKey(id), chat); else localStorage.removeItem(curKey(id)); } catch { /* storage off */ } }
+function saveChat(id: number, chatId: string, turns: Turn[]) {
+  try {
+    const rest = loadChats(id).filter((c) => c.id !== chatId);
+    const first = turns.find((t) => t.role === "user")?.text ?? "New chat";
+    const list = turns.length ? [{ id: chatId, title: first.slice(0, 70), at: Date.now(), turns: turns.slice(-40) }, ...rest] : rest;
+    localStorage.setItem(listKey(id), JSON.stringify(list.slice(0, 30)));
+    setCurrent(id, chatId);
+    window.dispatchEvent(new CustomEvent(EVT, { detail: id }));
+  } catch { /* storage off */ }
+}
+const ago = (t: number) => {
+  const m = Math.round((Date.now() - t) / 60000);
+  if (m < 1) return "just now"; if (m < 60) return `${m} min ago`;
+  const h = Math.round(m / 60); if (h < 24) return `${h} h ago`;
+  return new Date(t).toLocaleDateString("en-IN", { day: "numeric", month: "short" });
+};
+
+/** Three bouncing dots while Wai works. */
+export function WaiTyping() {
+  return (
+    <span className="inline-flex items-center gap-1 py-2" aria-label="Wai is typing">
+      {[0, 160, 320].map((d) => <span key={d} className="h-2 w-2 animate-[waidot_1.1s_ease-in-out_infinite] rounded-full bg-[#05524a]/70" style={{ animationDelay: `${d}ms` }} />)}
+    </span>
+  );
+}
 
 export function WaiChat({ storeId, action, storeName, firstName, compact = false, editor }: { storeId: number; action: string; storeName: string; firstName?: string; compact?: boolean; editor?: string }) {
   const [busy, setBusy] = useState(false);
   const [turns, setTurnsState] = useState<Turn[]>([]);
+  const [chatId, setChatId] = useState<string>("");
+  const [chats, setChats] = useState<Chat[]>([]);
+  const [showList, setShowList] = useState(false);
   const [text, setText] = useState("");
   const box = useRef<HTMLTextAreaElement>(null);
   const end = useRef<HTMLDivElement>(null);
-  const setTurns = (f: (t: Turn[]) => Turn[]) => setTurnsState((t) => { const n = f(t); save(storeId, n); return n; });
+  const chatRef = useRef("");
+  const setTurns = (f: (t: Turn[]) => Turn[]) => setTurnsState((t) => {
+    const n = f(t);
+    if (!chatRef.current) { chatRef.current = newId(); setChatId(chatRef.current); }
+    saveChat(storeId, chatRef.current, n);
+    return n;
+  });
+  const openChat = (c: Chat | null) => {
+    chatRef.current = c?.id ?? ""; setChatId(chatRef.current); setTurnsState(c?.turns ?? []); setCurrent(storeId, c?.id ?? null); setShowList(false);
+  };
 
   useEffect(() => {
-    setTurnsState(load(storeId));
-    const sync = (e: Event) => { if ((e as CustomEvent).detail === storeId) setTurnsState(load(storeId)); };
+    const refresh = () => {
+      const all = loadChats(storeId);
+      setChats(all);
+      const cur = currentId(storeId);
+      const c = cur ? all.find((x) => x.id === cur) : undefined;
+      chatRef.current = c?.id ?? ""; setChatId(chatRef.current); setTurnsState(c?.turns ?? []);
+    };
+    refresh();
+    const sync = (e: Event) => { if ((e as CustomEvent).detail === storeId) { setChats(loadChats(storeId)); const cur = currentId(storeId); if (cur === chatRef.current) setTurnsState(loadChats(storeId).find((x) => x.id === cur)?.turns ?? []); } };
     window.addEventListener(EVT, sync);
     return () => window.removeEventListener(EVT, sync);
   }, [storeId]);
@@ -50,7 +99,11 @@ export function WaiChat({ storeId, action, storeName, firstName, compact = false
     setTurns((t) => [...t, { role: "user", text: question }]);
     setText("");
     setBusy(true);
-    const reply = (r: Turn) => setTurns((t) => [...t, r]);
+    const askedIn = chatRef.current;
+    const reply = (r: Turn) => {
+      if (chatRef.current === askedIn) setTurns((t) => [...t, r]);
+      else { const c = loadChats(storeId).find((x) => x.id === askedIn); if (c) saveChat(storeId, askedIn, [...c.turns, r]); }
+    };
     fetch(action, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ question, history }), signal: AbortSignal.timeout(100_000) })
       .then(async (res) => {
         const r = (await res.json().catch(() => null)) as Reply | null;
@@ -63,7 +116,39 @@ export function WaiChat({ storeId, action, storeName, firstName, compact = false
   const empty = turns.length === 0;
 
   return (
-    <div className="flex h-full min-h-0 flex-col">
+    <div className="relative flex h-full min-h-0 flex-col">
+      <div className={`flex shrink-0 items-center justify-between gap-2 border-b border-rule ${compact ? "px-3 py-1.5" : "px-1 pb-2"}`}>
+        <button type="button" onClick={() => setShowList((v) => !v)} aria-expanded={showList}
+          className="flex min-w-0 items-center gap-1.5 rounded-lg px-2 py-1.5 text-[12.5px] font-medium text-ink-soft transition hover:bg-paper hover:text-ink">
+          <Icon name="clock" className="h-3.5 w-3.5 shrink-0" />
+          <span className="truncate">{chats.find((c) => c.id === chatId)?.title ?? "Chats"}</span>
+          {chats.length > 0 && <span className="num rounded-full bg-paper-sunk px-1.5 text-[10.5px] text-ink-faint">{chats.length}</span>}
+        </button>
+        <button type="button" onClick={() => openChat(null)} disabled={empty && !chatId}
+          className="flex shrink-0 items-center gap-1 rounded-lg border border-rule px-2.5 py-1.5 text-[12.5px] font-semibold text-[#05524a] transition hover:bg-[#05524a]/5 disabled:opacity-50">
+          <span className="text-[15px] leading-none">+</span>New chat
+        </button>
+      </div>
+      {showList && (
+        <div className="absolute inset-x-0 bottom-0 top-[45px] z-10 flex flex-col bg-surface">
+          <div className="scroll-thin min-h-0 flex-1 overflow-y-auto p-2">
+            {chats.length === 0 && <p className="px-3 py-8 text-center text-[13px] text-ink-faint">No chats yet</p>}
+            {chats.map((c) => (
+              <div key={c.id} className={`group flex items-center gap-1 rounded-xl ${c.id === chatId ? "bg-[#05524a]/10" : "hover:bg-paper"}`}>
+                <button type="button" onClick={() => openChat(c)} className="min-w-0 flex-1 px-3 py-2.5 text-left">
+                  <span className="block truncate text-[13px] font-medium">{c.title}</span>
+                  <span className="block text-[11px] text-ink-faint">{ago(c.at)} · {c.turns.filter((t) => t.role === "user").length} questions</span>
+                </button>
+                <button type="button" title="Delete chat" aria-label="Delete chat"
+                  onClick={() => { try { localStorage.setItem(listKey(storeId), JSON.stringify(loadChats(storeId).filter((x) => x.id !== c.id))); } catch { /* storage off */ } setChats(loadChats(storeId)); if (c.id === chatId) openChat(null); }}
+                  className="mr-1.5 grid h-7 w-7 shrink-0 place-items-center rounded-lg text-ink-faint opacity-0 transition hover:bg-red-50 hover:text-bad group-hover:opacity-100">
+                  <Icon name="trash" className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
       <div className={`scroll-thin min-h-0 flex-1 overflow-y-auto ${compact ? "px-4" : "px-1"} pb-3`}>
         {empty ? (
           <div className={`flex min-h-full flex-col items-center justify-center text-center ${compact ? "py-5" : "py-8"}`}>
@@ -105,9 +190,9 @@ export function WaiChat({ storeId, action, storeName, firstName, compact = false
               </div>
             ))}
             {busy && (
-              <div className="flex gap-2.5">
-                <WaiLogo className="h-7 w-7 animate-pulse" />
-                <p className="flex items-center gap-2 py-1 text-[13px] text-ink-soft"><Spinner />Looking at your data…</p>
+              <div className="flex items-center gap-2.5">
+                <WaiLogo className="h-7 w-7" />
+                <WaiTyping />
               </div>
             )}
             <div ref={end} />
@@ -120,7 +205,7 @@ export function WaiChat({ storeId, action, storeName, firstName, compact = false
           <textarea ref={box} value={text} rows={1} autoFocus placeholder="Ask Wai…" maxLength={2000}
             onChange={(e) => setText(e.target.value)}
             onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); send(text); } }}
-            className="max-h-40 min-h-[40px] flex-1 resize-none bg-transparent px-2 py-2 text-[13.5px] outline-none placeholder:text-ink-faint" />
+            className="no-focus-outline max-h-40 min-h-[40px] flex-1 resize-none border-0 bg-transparent px-2 py-2 text-[13.5px] shadow-none outline-none ring-0 placeholder:text-ink-faint focus:border-0 focus:shadow-none focus:outline-none focus:ring-0" />
           <button type="button" onClick={() => send(text)} disabled={busy || !text.trim()} aria-label="Ask Wai"
             className="mb-1 grid h-9 w-9 shrink-0 place-items-center rounded-xl bg-[#05524a] text-white transition hover:opacity-90 disabled:bg-paper-sunk disabled:text-ink-faint">
             {busy ? <Spinner /> : <Icon name="send" className="h-4 w-4" />}
@@ -128,7 +213,6 @@ export function WaiChat({ storeId, action, storeName, firstName, compact = false
         </div>
         <div className="mt-1.5 flex items-center justify-between gap-2 px-1 text-[10.5px] text-ink-faint">
           <span className="truncate">{editor ? "Wai reads your data and edits only the website draft." : "Wai only reads your store data."} Check important numbers.</span>
-          {!empty && <button type="button" onClick={() => setTurns(() => [])} className="shrink-0 font-medium hover:text-ink">New chat</button>}
         </div>
       </div>
     </div>

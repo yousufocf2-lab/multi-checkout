@@ -271,3 +271,7 @@
 }
 .followup-nudge { animation: followup-nudge 2.6s ease-in-out infinite; }
 .followup-nudge:hover, .followup-nudge:focus-within { animation-play-state: paused; }
+
+/* Wai: typing dots, and text boxes that show focus with their own border instead of the outline */
+@keyframes waidot { 0%, 60%, 100% { transform: translateY(0); opacity: .45; } 30% { transform: translateY(-5px); opacity: 1; } }
+.admin .no-focus-outline:focus, .admin .no-focus-outline:focus-visible, .no-focus-outline:focus-visible { outline: none !important; box-shadow: none !important; border-color: transparent !important; }

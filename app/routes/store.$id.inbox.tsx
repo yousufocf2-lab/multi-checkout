@@ -351,7 +351,7 @@ function Thread({ d, onBack, onInfo, showInfo }: { d: D; onBack: () => void; onI
             <div className="flex items-end gap-2 rounded-2xl border border-rule bg-paper px-2 py-1.5 transition focus-within:border-pine/40 focus-within:bg-surface focus-within:ring-4 focus-within:ring-pine/10">
               <textarea ref={box} value={text} onChange={(e) => setText(e.target.value.slice(0, ownLine ? 4000 : 1000))} rows={1} placeholder="Type a message"
                 onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); submit(); } }}
-                className="max-h-40 min-h-[40px] flex-1 resize-none bg-transparent px-2 py-2 text-[14px] outline-none placeholder:text-ink-faint" />
+                className="no-focus-outline max-h-40 min-h-[40px] flex-1 resize-none border-0 bg-transparent px-2 py-2 text-[14px] outline-none placeholder:text-ink-faint" />
               <button type="button" onClick={submit} disabled={busy || !text.trim()} aria-label="Send"
                 className="mb-0.5 grid h-10 w-10 shrink-0 place-items-center rounded-full bg-[#25D366] text-white shadow-sm transition hover:bg-[#1fb658] disabled:bg-paper-sunk disabled:text-ink-faint">
                 {busy ? <Spinner /> : <Icon name="send" className="h-[18px] w-[18px]" />}

@@ -82,6 +82,22 @@ export const TOOLS = [
     input_schema: { type: "object", properties: { ...RANGE_PROPS, state: { type: "string", description: "Optional state code or name; when given, groups by city inside it." } } },
   },
   {
+    name: "list_orders",
+    description: "Lists orders (count, total amount and up to 50 rows with order number, customer, city, amount, payment, status, shipping status, courier, AWB, dates) for a date range. dateBy picks which date the range applies to: 'placed' (order date, default), 'delivered' (delivered on), 'shipped' (handed to courier), 'cancelled', 'rto' (marked RTO/returned), 'ndr' (delivery failed). Use it for questions like 'aaj kitne delivered hue aur kaun se', 'kal ke RTO orders', 'is hafte ke COD orders'. Optional filters: shipStatus, payment, product, state, city.",
+    input_schema: {
+      type: "object",
+      properties: {
+        ...RANGE_PROPS,
+        dateBy: { type: "string", enum: ["placed", "delivered", "shipped", "cancelled", "rto", "ndr"] },
+        shipStatus: { type: "string", enum: ["pickup_pending", "in_transit", "out_for_delivery", "ndr", "delivered", "rto_transit", "rto", "returned", "cancelled", "not_shipped"] },
+        payment: { type: "string", enum: ["cod", "prepaid"] },
+        product: { type: "string", description: "Part of a product name." },
+        state: { type: "string" }, city: { type: "string" },
+        limit: { type: "number", description: "Rows to return, max 50 (default 25). The count and total always cover all matches." },
+      },
+    },
+  },
+  {
     name: "find_orders",
     description: "Looks up orders by order number, phone number, AWB or customer name. Returns up to 10 with date, amount, payment, order status, shipping status and courier.",
     input_schema: { type: "object", properties: { query: { type: "string" } }, required: ["query"] },
@@ -207,6 +223,50 @@ async function findOrders(store: Store, i: ToolInput, hideNames = false) {
 }
 
 type Opts = { design?: boolean };
+async function listOrders(store: Store, i: ToolInput, hideNames = false) {
+  const w = win(i);
+  const by = String(i.dateBy ?? "placed");
+  const dateCol = {
+    placed: sql`${orders.createdAt}`,
+    delivered: sql`coalesce(${orders.deliveredAt}, case when ${orders.shipStatus} = 'delivered' then ${orders.shipStatusAt} end)`,
+    shipped: sql`${orders.shippedAt}`,
+    cancelled: sql`${orders.cancelledAt}`,
+    rto: sql`case when ${orders.shipStatus} in ('rto','returned','rto_transit') then ${orders.shipStatusAt} end`,
+    ndr: sql`${orders.ndrAt}`,
+  }[by] ?? sql`${orders.createdAt}`;
+  const conds = [
+    eq(orders.storeId, store.id),
+    inArray(orders.status, by === "cancelled" ? ["cancelled"] : by === "placed" ? PLACED : LIVE),
+    sql`${dateCol} >= ${w.from.toISOString()}::timestamptz`, sql`${dateCol} < ${w.to.toISOString()}::timestamptz`,
+  ];
+  const ship = typeof i.shipStatus === "string" ? i.shipStatus : "";
+  if (ship === "not_shipped") conds.push(sql`${orders.shipStatus} is null`);
+  else if (ship) conds.push(eq(orders.shipStatus, ship as ShipStatus));
+  if (i.payment === "cod") conds.push(eq(orders.paymentMethod, "cod"));
+  if (i.payment === "prepaid") conds.push(sql`(${orders.paymentMethod} <> 'cod')`);
+  if (typeof i.product === "string" && i.product.trim()) conds.push(sql`exists (select 1 from jsonb_array_elements(${orders.items}) li where li->>'title' ilike ${`%${i.product.trim().replace(/[%_]/g, "")}%`})`);
+  if (typeof i.state === "string" && i.state.trim()) conds.push(sql`upper(trim(${orders.customer}->>'state')) = upper(${i.state.trim()})`);
+  if (typeof i.city === "string" && i.city.trim()) conds.push(sql`lower(trim(${orders.customer}->>'city')) = lower(${i.city.trim()})`);
+  const where = and(...conds);
+  const limit = Math.max(1, Math.min(50, Number(i.limit) || 25));
+  const [agg] = await db.select({ n: sql<number>`count(*)::int`, total: sql<string>`coalesce(sum(${orderValueSql}), 0)` }).from(orders).where(where);
+  const rows = await db.select({
+    id: orders.id, name: orders.shopifyOrderName, at: orders.createdAt, d: sql<Date | null>`${dateCol}`, total: orderValueSql, pay: orders.paymentMethod, status: orders.status,
+    ship: orders.shipStatus, courier: orders.courier, awb: orders.awb, customer: orders.customer, items: orders.items,
+  }).from(orders).where(where).orderBy(sql`${dateCol} desc`).limit(limit);
+  const ist = (d: Date | string | null) => (d ? new Date(new Date(d).getTime() + 5.5 * 3600_000).toISOString().slice(0, 16).replace("T", " ") : null);
+  return {
+    range: { since: w.since, until: w.until, dateBy: by }, count: agg?.n ?? 0, totalAmount: Math.round(rs(Number(agg?.total ?? 0))),
+    showing: rows.length,
+    orders: rows.map((r) => ({
+      order: r.name || r.id, placed: ist(r.at), ...(by !== "placed" ? { [by]: ist(r.d) } : {}), amount: Math.round(rs(Number(r.total))), payment: r.pay, status: r.status,
+      shipping: r.ship ? SHIP_STATUS_LABELS[r.ship] ?? r.ship : "not shipped", courier: r.courier, awb: r.awb,
+      ...(hideNames ? {} : { customer: `${r.customer?.firstName ?? ""} ${r.customer?.lastName ?? ""}`.trim() }), city: r.customer?.city ?? "",
+      items: (r.items ?? []).map((x) => `${x.title}${x.quantity > 1 ? ` x${x.quantity}` : ""}`).join(", ").slice(0, 160),
+    })),
+  };
+}
+
 async function runTool(store: Store, name: string, input: ToolInput, hideNames = false, opts: Opts = {}) {
   if (opts.design && name === "website_design") return designOverview(store);
   if (opts.design && name === "update_website_draft") return updateDesignDraft(store, input);
@@ -217,6 +277,7 @@ async function runTool(store: Store, name: string, input: ToolInput, hideNames =
     case "product_performance": return productPerformance(store, input);
     case "orders_by_location": return ordersByLocation(store, input);
     case "find_orders": return findOrders(store, input, hideNames);
+    case "list_orders": return listOrders(store, input, hideNames);
     default: return { error: `Unknown tool ${name}` };
   }
 }
@@ -230,7 +291,10 @@ function systemPrompt(store: Store, opts: Opts = {}) {
   const today = todayIST();
   return `You are Wai, the AI assistant inside Growpefy, the dashboard for the online store "${store.name}" (India). If asked who you are, say you are Wai, this store's assistant in Growpefy.
 Today is ${today} (India time, Asia/Kolkata). Weeks start on Monday. Money is in Indian rupees (₹).
-Answer questions about this store's orders, sales, shipping, RTO, products, customers' locations and where orders came from, using the tools. Never guess numbers: call a tool and use only what it returns. If the tools can't answer, say so plainly.
+You are male. In Hindi / Hinglish always speak as a man: "main bata sakta hoon", "maine dekha", "main karunga", "mujhe mila" — never feminine forms like "sakti", "karungi", "dekhi".
+Answer questions about this store's orders, sales, shipping, RTO, products, customers' locations and where orders came from, using the tools. Never guess numbers: call a tool and use only what it returns. Try the tools before saying something isn't possible; combine several calls if needed. If the tools truly can't answer, say so plainly in one line.
+Which date counts: "aaj kitne delivered / RTO / ship / cancel hue" means things that HAPPENED in that period, so use list_orders with dateBy = delivered / rto / shipped / cancelled / ndr. "Aaj ke orders ka status" means orders PLACED in that period (dateBy = placed). sales_overview, shipping_overview, orders_by_source, product_performance and orders_by_location group orders by the date they were placed.
+When asked for a list (order numbers, names), give it as a table. You may also give short, practical advice (RTO, ads, conversion, products) when asked or when the numbers clearly call for it — keep advice separate from the data.
 Work out exact dates yourself ("yesterday", "last 7 days" = today and the 6 days before, "this month" = from the 1st to today, "last month" = the whole previous month) and pass them to the tools.
 Reply in the same language and style as the user (Hinglish if they write Hinglish, English if English). Keep it short and clear: lead with the answer, then the key numbers. Use a small markdown table when comparing several rows. Format money like ₹1,23,456. Mention the date range you used.
 Definitions: "orders" = orders placed including ones cancelled later; revenue counts live (not cancelled) orders only. RTO % = RTO / (delivered + RTO); orders still in transit are not part of it — say so when many are still moving.
