@@ -16,7 +16,7 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
 
 const TITLES: Record<string, { title: string; description: string; icon: IconName; guide?: string; back?: string }> = {
   ads: { title: "Ads", description: "Meta and Google Ads: spend, cost per order and ROAS.", icon: "ads", guide: "ads" },
-  inbox: { title: "WhatsApp inbox", description: "Chats with customers who got a message from your store.", icon: "inbox", guide: "inbox" },
+  inbox: { title: "Inbox", description: "", icon: "inbox" },
   whatsapp: { title: "WhatsApp", description: "Sender verification and automatic messages.", icon: "chat", guide: "whatsapp" },
   payments: { title: "Payments", description: "Payment gateways and the methods customers can choose.", icon: "rupee", guide: "payments" },
   checkout: { title: "Checkout experience", description: "Customer details, payment methods and checkout preferences.", icon: "cart", guide: "checkout" },
@@ -71,7 +71,7 @@ export default function StoreLayout() {
             {t.guide && <LearnMore topic={t.guide} />}
             {section === "promotions" && <DiscountPicker storeId={store.id} />}
             {section === "inbox" && canSettings && (
-              <Link to={`${storePath(store.id)}/whatsapp`} className="btn-secondary"><Icon name="settings" className="h-4 w-4" />WhatsApp settings</Link>
+              <Link to={`${storePath(store.id)}/whatsapp`} title="WhatsApp settings" aria-label="WhatsApp settings" className="grid h-9 w-9 place-items-center rounded-lg border border-rule bg-surface text-ink-soft transition hover:bg-paper hover:text-ink"><Icon name="settings" className="h-[18px] w-[18px]" /></Link>
             )}
             {section === "whatsapp" && (
               <Link to={`${storePath(store.id)}/inbox`} className="btn-secondary"><Icon name="chat" className="h-4 w-4" />Open inbox</Link>

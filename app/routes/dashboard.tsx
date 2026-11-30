@@ -19,6 +19,8 @@ import { selectCookie, selectedStore } from "~/lib/selection.server";
 import { supportBadge } from "~/lib/support.server";
 import { upcomingDemos } from "~/lib/leads.server";
 import { adminUnread } from "~/lib/admin-inbox.server";
+import { unreadCount } from "~/lib/inbox.server";
+import { ownConnected } from "~/lib/wa-own.server";
 import { packOf } from "~/lib/business-types";
 import { listPasskeys } from "~/lib/passkeys.server";
 import { PasskeyPrompt } from "~/components/Passkey";
@@ -78,7 +80,11 @@ export async function loader({ request }: LoaderFunctionArgs) {
   const demos = admin && can(viewer, "leads") ? await upcomingDemos(5).catch(() => []) : [];
   const nextDemo: NextDemo | null = demos[0] ? { ...demos[0], more: demos.length - 1 } : null;
   const team = viewer.role === "admin" ? viewer.staff : viewer.member;
+  // Store's own WhatsApp connected: its inbox moves to the main menu with an unread count
+  const sel = list.find((s) => s.id === selected) ?? (list.length === 1 ? list[0] : null);
+  const inboxUnread = sel && ownConnected(sel.waOwn) && can(viewer, "inbox") ? await unreadCount(sel.id).catch(() => 0) : 0;
   return json({
+    inboxUnread,
     kycPending: needsKyc(viewer),
     dropshipAlerts, waPending, connectPending, support, nextDemo, adminWa, hasPasskey, login: nextDemo ? await loginStamp(request) : "",
     viewer: {
@@ -88,7 +94,7 @@ export async function loader({ request }: LoaderFunctionArgs) {
       isTeam: Boolean(team),
     },
     idleMs: IDLE_MS,
-    stores: list.map((s) => ({ id: s.id, name: s.name, active: s.active, logoUrl: s.logoUrl, domain: s.shopDomain, profitEnabled: s.profitEnabled, storefront: s.storefrontEnabled, platform: s.platform, businessType: s.businessType, usageBilling: s.usageBilling, ownerId: s.ownerId, live: isLive(s) })),
+    stores: list.map((s) => ({ id: s.id, name: s.name, active: s.active, logoUrl: s.logoUrl, domain: s.shopDomain, profitEnabled: s.profitEnabled, storefront: s.storefrontEnabled, platform: s.platform, businessType: s.businessType, usageBilling: s.usageBilling, ownerId: s.ownerId, live: isLive(s), waOwn: ownConnected(s.waOwn) })),
     selected,
   }, { headers });
 }
@@ -108,7 +114,7 @@ type StoreItem = ReturnType<typeof useLoaderData<typeof loader>>["stores"][numbe
 const STORE_TOOL = /^\/dashboard(\/?$|\/orders|\/ads$|\/compare$)|^\/store\//;
 
 export default function DashboardLayout() {
-  const { kycPending, viewer, stores, selected, idleMs, dropshipAlerts, waPending, connectPending, support, nextDemo, login, adminWa, hasPasskey } = useLoaderData<typeof loader>();
+  const { kycPending, viewer, stores, selected, idleMs, dropshipAlerts, waPending, connectPending, support, nextDemo, login, adminWa, hasPasskey, inboxUnread } = useLoaderData<typeof loader>();
   const [open, setOpen] = useState(false);
   const [palette, setPalette] = useState(false);
   const [themeMode, setThemeMode] = useState<"light" | "dark">("light");
@@ -131,6 +137,7 @@ export default function DashboardLayout() {
   const here = location.pathname + location.search;
   const adminHome = "/dashboard/select?store=all&to=%2Fdashboard";
   const own = focus?.platform === "growpefy";
+  const ownWa = Boolean(focus?.waOwn);
   const storefront = Boolean(isAdmin || focus?.storefront);
   const site = storefront && may("settings");
 
@@ -161,6 +168,7 @@ export default function DashboardLayout() {
       { label: "RTO Shield", to: storeHref("rto-shield"), match: /\/rto-shield$|next=rto-shield/, show: true },
       { label: "RTO Suite", to: storeHref("rto"), match: /\/rto$|next=rto\b/, show: true },
     ] },
+    { label: "Inbox", to: storeHref("inbox"), icon: "inbox", match: /\/inbox$|next=inbox/, show: ownWa && may("inbox"), badge: inboxUnread || undefined },
     { label: "Team performance", to: storeHref("team-report"), icon: "users", match: /\/team-report$|next=team-report\b/, show: may("team") || may("analytics") },
     { label: "Analytics", to: storeHref("live"), icon: "chart", match: /\/(live|funnel|diagnostics)$|next=(live|funnel|diagnostics)\b/, show: may("analytics"), children: [
       { label: "Live view", to: storeHref("live"), match: /\/live$|next=live\b/, show: true },
@@ -194,7 +202,7 @@ export default function DashboardLayout() {
     { label: "Delivery setup", to: storeHref("shipping"), icon: "shipping", match: /\/shipping$|next=shipping\b/, show: may("rto") },
     { label: "Locations", to: storeHref("locations"), icon: "box", match: /\/locations$|next=locations\b/, show: may("settings") },
     { label: "WhatsApp", to: storeHref("whatsapp"), icon: "chat", match: /\/whatsapp$|next=whatsapp/, show: may("inbox") || may("settings") },
-    { label: "WhatsApp inbox", to: storeHref("inbox"), icon: "inbox", match: /\/inbox$|next=inbox/, show: may("inbox") },
+    { label: "WhatsApp inbox", to: storeHref("inbox"), icon: "inbox", match: /\/inbox$|next=inbox/, show: !ownWa && may("inbox") },
     { label: "Domains", to: storeHref("website"), icon: "globe", match: /\/website$|next=website/, show: may("settings") },
     { label: "Integrations", to: storeHref("integrations"), icon: "plug", match: /\/integrations$|next=integrations/, show: storefront && may("developer") },
     { label: "Shopify", to: storeHref("shopify"), icon: "plug", match: /\/shopify$|next=shopify\b/, show: may("settings") },

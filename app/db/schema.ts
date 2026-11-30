@@ -133,6 +133,7 @@ export const waConversations = pgTable(
     lastInboundAt: timestamp("last_inbound_at", { withTimezone: true }), // last customer message: opens the 24-hour window
     lastMessageAt: timestamp("last_message_at", { withTimezone: true }).notNull().defaultNow(),
     unread: integer("unread").notNull().default(0),
+    line: text("line").notNull().default("growpefy"), // number the customer last wrote to: growpefy | own (the store's own WhatsApp)
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [uniqueIndex("wa_conv_store_phone_idx").on(t.storeId, t.phone), index("wa_conv_phone_idx").on(t.phone, t.lastMessageAt)],
@@ -333,6 +334,7 @@ export const stores = pgTable("stores", {
   googleFireCod: boolean("google_fire_cod").notNull().default(true),
   // WhatsApp from Growpefy's number (order confirmation, inbox, abandoned cart) only after admin verifies the store
   waVerify: jsonb("wa_verify").$type<WaVerify>().notNull().default({}),
+  waOwn: jsonb("wa_own").$type<WaOwn>().notNull().default({}), // the store's own WhatsApp Business number (Meta Cloud API)
   // Abandoned checkout recovery on WhatsApp: store picks 1-2 messages and when they go
   recovery: jsonb("recovery").$type<RecoverySettings>().notNull().default({}),
   // Open checkout as a popup over the store (full screen on phones); falls back to a page redirect
@@ -421,6 +423,13 @@ export const storeLocations = pgTable(
   (t) => [index("store_locations_store_idx").on(t.storeId)],
 );
 export type StoreLocation = typeof storeLocations.$inferSelect;
+
+/** A store's own WhatsApp Business number on Meta's Cloud API. The token and app secret never go to the browser. */
+export type WaOwn = {
+  phoneNumberId?: string; wabaId?: string; token?: string; appSecret?: string; verifyToken?: string;
+  displayPhone?: string; verifiedName?: string; quality?: string; connectedAt?: string; lastWebhookAt?: string;
+  followupTemplate?: string; followupLang?: string;
+};
 
 export type WaVerifyStatus = "requested" | "submitted" | "approved" | "rejected";
 /** Store verification for WhatsApp messages. No status = not started. */

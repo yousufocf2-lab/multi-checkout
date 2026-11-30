@@ -6,7 +6,10 @@ import { and, asc, count, eq } from "drizzle-orm";
 import { useRef, useState } from "react";
 import { Notice, SubmitButton } from "~/components/ui";
 import { db, storeDocuments, stores } from "~/db.server";
-import { requireStore, requireViewer } from "~/lib/auth.server";
+import { can, requireStore, requireViewer } from "~/lib/auth.server";
+import { storeCode } from "~/lib/store-code";
+import { connectOwn, disconnectOwn, ownConnected, ownHealth, saveOwnFollowup } from "~/lib/wa-own.server";
+import { Icon } from "~/components/Icons";
 import { recoveryStats } from "~/lib/recovery.server";
 import { messaging } from "~/lib/rto.server";
 import { rupees } from "~/lib/wallet";
@@ -27,8 +30,19 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
     messaging(), getWallet(store.id).then(ratesFor), recoveryStats(store.id, monthStart),
   ]);
   const v = store.waVerify ?? {};
+  const w = store.waOwn ?? {};
+  const connected = ownConnected(w);
+  const health = connected ? await ownHealth(w).catch(() => null) : null;
+  const base = (process.env.APP_URL ?? new URL(request.url).origin).replace(/\/+$/, "");
   return json({
-    storeId: store.id, isAdmin: viewer.role === "admin",
+    storeId: store.id, isAdmin: viewer.role === "admin", canSettings: can(viewer, "settings"),
+    own: {
+      connected, phoneNumberId: w.phoneNumberId ?? "", wabaId: w.wabaId ?? "", hasToken: Boolean(w.token), hasSecret: Boolean(w.appSecret),
+      displayPhone: w.displayPhone ?? "", verifiedName: w.verifiedName ?? "", quality: health?.ok ? health.quality : (w.quality ?? ""),
+      healthError: health && !health.ok ? health.error : null, connectedAt: w.connectedAt ?? null, lastWebhookAt: w.lastWebhookAt ?? null,
+      webhookUrl: `${base}/webhooks/wa-own/${storeCode(store.id)}`, verifyToken: w.verifyToken ?? "",
+      followupTemplate: w.followupTemplate ?? "", followupLang: w.followupLang ?? "en",
+    },
     verify: { status: verifyStatus(v), videoUrl: v.videoUrl ?? "", storeNote: v.storeNote ?? "", adminNote: v.adminNote ?? "", submittedAt: v.submittedAt ?? null },
     docs: docs.map((d) => ({ ...d, createdAt: d.createdAt.toISOString() })),
     recovery: resolveRecovery(store.recovery),
@@ -54,6 +68,19 @@ export async function action({ request, params }: ActionFunctionArgs) {
   const fd = await request.formData();
   const intent = String(fd.get("intent") ?? "");
   const res = (ok: string | null, error: string | null = null) => json<Result>({ ok, error, form: intent }, { status: error ? 400 : 200 });
+
+  if (intent.startsWith("own")) {
+    if (!can(viewer, "settings")) return res(null, "You don't have access to change WhatsApp settings");
+    if (intent === "ownConnect") {
+      const r = await connectOwn(store, {
+        phoneNumberId: String(fd.get("phoneNumberId") ?? ""), wabaId: String(fd.get("wabaId") ?? ""),
+        token: String(fd.get("token") ?? ""), appSecret: String(fd.get("appSecret") ?? ""),
+      });
+      return r.ok ? res(`Connected ${r.w.verifiedName || ""} ${r.w.displayPhone || ""}. Your inbox is now in the main menu.`.replace(/\s+/g, " ")) : res(null, r.error);
+    }
+    if (intent === "ownFollowup") { await saveOwnFollowup(store, String(fd.get("template") ?? ""), String(fd.get("lang") ?? "en")); return res("Follow-up template saved"); }
+    if (intent === "ownDisconnect") { await disconnectOwn(store); return res("Your WhatsApp number is disconnected. Chats stay in the inbox."); }
+  }
 
   if (intent === "verify") {
     if (store.waVerify?.status === "approved") return res("Your store is already verified");
@@ -112,6 +139,7 @@ export default function WhatsappPage() {
   const msg = (form: string) => (r?.form === form ? (r.ok ? <Notice tone="success">{r.ok}</Notice> : r.error ? <Notice tone="error">{r.error}</Notice> : null) : null);
   return (
     <div className="max-w-3xl space-y-5">
+      <OwnNumber d={d} msg={msg} />
       <Verification d={d} msg={msg} />
       <Recovery d={d} msg={msg} />
     </div>
@@ -259,5 +287,123 @@ function Recovery({ d, msg }: { d: D; msg: (f: string) => React.ReactNode }) {
       </div>
       <p className="sr-only">{d.recovery.delays.map(fmtDelay).join(", ")}</p>
     </Form>
+  );
+}
+
+const QUALITY: Record<string, [string, string]> = { GREEN: ["High", "bg-emerald-50 text-good"], YELLOW: ["Medium", "bg-amber-50 text-amber-800"], RED: ["Low", "bg-red-50 text-bad"] };
+
+function CopyField({ label, value }: { label: string; value: string }) {
+  const [done, setDone] = useState(false);
+  return (
+    <div>
+      <p className="mb-1 text-xs font-medium text-ink-soft">{label}</p>
+      <div className="flex items-center gap-2 rounded-lg border border-rule bg-paper px-3 py-2">
+        <code className="min-w-0 flex-1 truncate text-[12.5px]">{value}</code>
+        <button type="button" onClick={() => { void navigator.clipboard?.writeText(value); setDone(true); setTimeout(() => setDone(false), 1500); }}
+          className="shrink-0 text-xs font-medium text-pine hover:underline">{done ? "Copied" : "Copy"}</button>
+      </div>
+    </div>
+  );
+}
+
+function OwnNumber({ d, msg }: { d: D; msg: (f: string) => React.ReactNode }) {
+  const o = d.own;
+  const [editing, setEditing] = useState(!o.connected);
+  const q = QUALITY[o.quality ?? ""] ?? null;
+  const since = (iso: string | null) => (iso ? new Date(iso).toLocaleString("en-IN", { day: "numeric", month: "short", hour: "numeric", minute: "2-digit" }) : "");
+  return (
+    <section className="panel overflow-hidden">
+      <div className="flex flex-wrap items-start gap-3 border-b border-rule px-5 py-4">
+        <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl bg-[#25D366] text-white" aria-hidden><Icon name="chat" className="h-5 w-5" /></span>
+        <div className="min-w-0 flex-1">
+          <h2 className="font-semibold">Your own WhatsApp number</h2>
+          <p className="mt-0.5 text-sm text-ink-soft">Connect your WhatsApp Business number. Customers who message it show up in your inbox, and you reply from your own number.</p>
+        </div>
+        {o.connected
+          ? <span className="rounded-full bg-emerald-50 px-2.5 py-1 text-xs font-semibold text-good">Connected</span>
+          : <span className="rounded-full bg-paper-sunk px-2.5 py-1 text-xs font-semibold text-ink-soft">Not connected</span>}
+      </div>
+      <div className="space-y-4 p-5">
+        {msg("ownConnect")}{msg("ownDisconnect")}{msg("ownFollowup")}
+        {o.connected && (
+          <div className="grid gap-3 sm:grid-cols-3">
+            <div className="rounded-xl border border-rule p-3">
+              <p className="text-xs text-ink-faint">Number</p>
+              <p className="num mt-0.5 font-semibold">{o.displayPhone || o.phoneNumberId}</p>
+              {o.verifiedName && <p className="truncate text-xs text-ink-soft">{o.verifiedName}</p>}
+            </div>
+            <div className="rounded-xl border border-rule p-3">
+              <p className="text-xs text-ink-faint">Quality rating</p>
+              {q ? <span className={`mt-1 inline-block rounded-full px-2 py-0.5 text-xs font-semibold ${q[1]}`}>{q[0]}</span> : <p className="mt-0.5 text-sm text-ink-soft">Not rated yet</p>}
+              {o.healthError && <p className="mt-1 text-xs text-bad">{o.healthError}</p>}
+            </div>
+            <div className="rounded-xl border border-rule p-3">
+              <p className="text-xs text-ink-faint">Messages arriving</p>
+              {o.lastWebhookAt
+                ? <p className="mt-0.5 text-sm font-medium text-good">Yes · last {since(o.lastWebhookAt)}</p>
+                : <p className="mt-0.5 text-sm font-medium text-amber-700">Waiting for the first message. Finish step 2 below.</p>}
+            </div>
+          </div>
+        )}
+
+        <details className="group rounded-xl border border-rule" open={!o.lastWebhookAt}>
+          <summary className="flex cursor-pointer list-none items-center justify-between px-4 py-3 text-sm font-semibold">
+            How to connect <Icon name="chevron" className="h-4 w-4 transition group-open:rotate-180" />
+          </summary>
+          <ol className="list-decimal space-y-2 px-4 pb-4 pl-9 text-sm text-ink-soft">
+            <li>In <a href="https://developers.facebook.com/apps" target="_blank" rel="noreferrer" className="font-medium text-pine hover:underline">Meta for Developers</a>, create a Business app and add the <b>WhatsApp</b> product. Add your number under WhatsApp → API Setup.</li>
+            <li>In WhatsApp → Configuration → Webhook, paste the <b>Callback URL</b> and <b>Verify token</b> below, then subscribe to the <b>messages</b> field.</li>
+            <li>In Business Settings → System users, make a permanent token with <b>whatsapp_business_messaging</b> and <b>whatsapp_business_management</b>.</li>
+            <li>Paste the Phone number ID, WhatsApp Business Account ID, token and App secret (App settings → Basic) here and press Connect.</li>
+          </ol>
+          {o.verifyToken
+            ? <div className="grid gap-3 border-t border-rule p-4 sm:grid-cols-2"><CopyField label="Callback URL" value={o.webhookUrl} /><CopyField label="Verify token" value={o.verifyToken} /></div>
+            : <p className="border-t border-rule px-4 py-3 text-xs text-ink-faint">The Callback URL and Verify token appear here after you press Connect once.</p>}
+        </details>
+
+        {d.canSettings && (editing ? (
+          <Form method="post" className="space-y-3" autoComplete="off">
+            <div className="grid gap-3 sm:grid-cols-2">
+              <label className="block"><span className="mb-1 block text-xs font-medium text-ink-soft">Phone number ID</span>
+                <input name="phoneNumberId" defaultValue={o.phoneNumberId} inputMode="numeric" className="input num" placeholder="e.g. 1234567890123" required /></label>
+              <label className="block"><span className="mb-1 block text-xs font-medium text-ink-soft">WhatsApp Business Account ID</span>
+                <input name="wabaId" defaultValue={o.wabaId} inputMode="numeric" className="input num" placeholder="e.g. 1098765432109" required /></label>
+              <label className="block"><span className="mb-1 block text-xs font-medium text-ink-soft">Permanent access token</span>
+                <input name="token" type="password" className="input" placeholder={o.hasToken ? "Saved · leave empty to keep" : "EAAG…"} required={!o.hasToken} /></label>
+              <label className="block"><span className="mb-1 block text-xs font-medium text-ink-soft">App secret</span>
+                <input name="appSecret" type="password" className="input" placeholder={o.hasSecret ? "Saved · leave empty to keep" : "32 letters and numbers"} required={!o.hasSecret} /></label>
+            </div>
+            <p className="text-xs text-ink-faint">The token and app secret are stored encrypted and are never shown again. Meta bills your WhatsApp account directly for messages from your number.</p>
+            <div className="flex gap-2">
+              <SubmitButton intent="ownConnect">{o.connected ? "Save & check" : "Connect"}</SubmitButton>
+              {o.connected && <button type="button" onClick={() => setEditing(false)} className="btn-secondary">Cancel</button>}
+            </div>
+          </Form>
+        ) : (
+          <div className="flex flex-wrap items-center gap-2">
+            <Link to={`/store/${storeCode(d.storeId)}/inbox`} className="btn-primary"><Icon name="inbox" className="h-4 w-4" />Open inbox</Link>
+            <button type="button" onClick={() => setEditing(true)} className="btn-secondary">Change details</button>
+            <Form method="post" onSubmit={(e) => { if (!confirm("Disconnect your WhatsApp number? Chats stay, but new messages stop arriving.")) e.preventDefault(); }}>
+              <input type="hidden" name="intent" value="ownDisconnect" />
+              <button type="submit" className="btn-secondary text-bad">Disconnect</button>
+            </Form>
+          </div>
+        ))}
+
+        {o.connected && d.canSettings && (
+          <Form method="post" className="rounded-xl border border-rule p-4">
+            <p className="text-sm font-semibold">Follow-up template</p>
+            <p className="mt-0.5 text-xs text-ink-soft">After 24 hours WhatsApp only lets you send an approved template. Make one with no variables in WhatsApp Manager (for example: "Hi, we tried to reach you about your order. Please reply to continue.") and enter its name.</p>
+            <div className="mt-3 flex flex-wrap items-end gap-2">
+              <label className="min-w-[200px] flex-1"><span className="mb-1 block text-xs font-medium text-ink-soft">Template name</span>
+                <input name="template" defaultValue={o.followupTemplate} className="input" placeholder="order_followup" /></label>
+              <label className="w-24"><span className="mb-1 block text-xs font-medium text-ink-soft">Language</span>
+                <input name="lang" defaultValue={o.followupLang} className="input" placeholder="en" /></label>
+              <SubmitButton intent="ownFollowup">Save</SubmitButton>
+            </div>
+          </Form>
+        )}
+      </div>
+    </section>
   );
 }

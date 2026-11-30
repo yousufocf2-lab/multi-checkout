@@ -1,13 +1,15 @@
 import type { ActionFunctionArgs, LoaderFunctionArgs } from "@remix-run/node";
 import { json } from "@remix-run/node";
 import { Link, useFetcher, useLoaderData, useRevalidator, useSearchParams } from "@remix-run/react";
-import { and, asc, desc, eq, ilike, or } from "drizzle-orm";
-import { useEffect, useRef, useState } from "react";
-import { EmptyState, Notice, Spinner } from "~/components/ui";
-import { db, waConversations, waMessages } from "~/db.server";
+import { and, asc, desc, eq, ilike, inArray, or, sql } from "drizzle-orm";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { Icon } from "~/components/Icons";
+import { Spinner } from "~/components/ui";
+import { db, orders, waConversations, waMessages } from "~/db.server";
 import { requireStore, requireViewer } from "~/lib/auth.server";
 import { WINDOW_MS, sendFollowup, sendReply, storeConversation, windowOpen } from "~/lib/inbox.server";
 import { messaging, waReady } from "~/lib/rto.server";
+import { ownConnected } from "~/lib/wa-own.server";
 import { rupees } from "~/lib/wallet";
 import { getWallet, ratesFor } from "~/lib/wallet.server";
 
@@ -17,35 +19,56 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
   const url = new URL(request.url);
   const q = (url.searchParams.get("q") ?? "").trim().replace(/[%_]/g, "").slice(0, 40);
   const cid = Number(url.searchParams.get("c")) || null;
+  const own = ownConnected(store.waOwn);
   const [convs, m, rates] = await Promise.all([
     db.select().from(waConversations)
       .where(and(eq(waConversations.storeId, store.id), q ? or(ilike(waConversations.phone, `%${q}%`), ilike(waConversations.name, `%${q}%`)) : undefined))
-      .orderBy(desc(waConversations.lastMessageAt)).limit(100),
+      .orderBy(desc(waConversations.lastMessageAt)).limit(200),
     messaging(), getWallet(store.id).then(ratesFor),
   ]);
-  // Last message of each conversation, for the list
-  const previews = new Map<number, { body: string; direction: string }>();
-  for (const c of convs) {
-    const [last] = await db.select({ body: waMessages.body, direction: waMessages.direction }).from(waMessages).where(eq(waMessages.conversationId, c.id)).orderBy(desc(waMessages.createdAt)).limit(1);
-    if (last) previews.set(c.id, last);
+  // Last message of each conversation, in one query
+  const previews = new Map<number, { body: string; direction: string; status: string | null }>();
+  if (convs.length) {
+    const rows = await db.selectDistinctOn([waMessages.conversationId], { conv: waMessages.conversationId, body: waMessages.body, direction: waMessages.direction, status: waMessages.status })
+      .from(waMessages).where(inArray(waMessages.conversationId, convs.map((c) => c.id)))
+      .orderBy(waMessages.conversationId, desc(waMessages.createdAt));
+    for (const r of rows) previews.set(r.conv, r);
   }
-  let active = null as null | { id: number; name: string; phone: string; lastInboundAt: string | null; open: boolean; closesAt: string | null; messages: { id: number; direction: string; kind: string; body: string; status: string | null; sentBy: string | null; charged: number; at: string }[] };
+
+  let active = null as null | {
+    id: number; name: string; phone: string; line: string; lastInboundAt: string | null; open: boolean; closesAt: string | null; since: string;
+    messages: { id: number; direction: string; kind: string; body: string; status: string | null; sentBy: string | null; charged: number; at: string }[];
+    orders: { id: string; name: string; total: number; at: string; state: string }[];
+  };
   if (cid) {
     const c = await storeConversation(store.id, cid); // only this store's conversations
     if (c) {
-      const msgs = await db.select().from(waMessages).where(eq(waMessages.conversationId, c.id)).orderBy(asc(waMessages.createdAt)).limit(300);
+      const [msgs, ords] = await Promise.all([
+        db.select().from(waMessages).where(eq(waMessages.conversationId, c.id)).orderBy(asc(waMessages.createdAt)).limit(500),
+        db.select({ id: orders.id, name: orders.shopifyOrderName, total: orders.total, at: orders.createdAt, status: orders.status, shippedAt: orders.shippedAt, cancelledAt: orders.cancelledAt })
+          .from(orders)
+          .where(and(eq(orders.storeId, store.id), sql`right(regexp_replace(${orders.customer}->>'phone', '\\D', '', 'g'), 10) = ${c.phone.slice(-10)}`, inArray(orders.status, ["paid", "cod_placed"])))
+          .orderBy(desc(orders.createdAt)).limit(8).catch(() => []),
+      ]);
       if (c.unread) await db.update(waConversations).set({ unread: 0 }).where(eq(waConversations.id, c.id));
       active = {
-        id: c.id, name: c.name, phone: c.phone, lastInboundAt: c.lastInboundAt?.toISOString() ?? null, open: windowOpen(c.lastInboundAt),
+        id: c.id, name: c.name, phone: c.phone, line: c.line, since: c.createdAt.toISOString(),
+        lastInboundAt: c.lastInboundAt?.toISOString() ?? null, open: windowOpen(c.lastInboundAt),
         closesAt: c.lastInboundAt ? new Date(c.lastInboundAt.getTime() + WINDOW_MS).toISOString() : null,
         messages: msgs.map((x) => ({ id: x.id, direction: x.direction, kind: x.kind, body: x.body, status: x.status, sentBy: x.sentBy, charged: x.chargedPaise, at: x.createdAt.toISOString() })),
+        orders: ords.map((o) => ({ id: o.id, name: o.name || `#${o.id.slice(-6).toUpperCase()}`, total: o.total, at: o.at.toISOString(), state: o.cancelledAt ? "Cancelled" : o.shippedAt ? "Shipped" : o.status === "paid" ? "Paid" : "COD" })),
       };
     }
   }
+  const w = store.waOwn ?? {};
   return json({
-    storeId: store.id, ready: waReady(m), followupReady: Boolean(m.waFollowupTemplate),
+    storeId: store.id, ready: waReady(m) || own, own, ownPhone: own ? (w.displayPhone || "") : "",
+    followupReady: Boolean(m.waFollowupTemplate), ownFollowupReady: Boolean(w.followupTemplate),
     price: { reply: rates.waReply ?? 7, followup: rates.waFollowup ?? 150 },
-    conversations: convs.map((c) => ({ id: c.id, name: c.name, phone: c.phone, unread: c.id === active?.id ? 0 : c.unread, at: c.lastMessageAt.toISOString(), open: windowOpen(c.lastInboundAt), replied: Boolean(c.lastInboundAt), preview: previews.get(c.id) ?? null })),
+    conversations: convs.map((c) => ({
+      id: c.id, name: c.name, phone: c.phone, line: c.line, unread: c.id === active?.id ? 0 : c.unread, at: c.lastMessageAt.toISOString(),
+      open: windowOpen(c.lastInboundAt), replied: Boolean(c.lastInboundAt), preview: previews.get(c.id) ?? null,
+    })),
     active,
   });
 }
@@ -60,151 +83,362 @@ export async function action({ request, params }: ActionFunctionArgs) {
   return json(r, { status: r.ok ? 200 : 400 });
 }
 
-const time = (iso: string) => {
+// ---------- helpers ----------
+const IST = { timeZone: "Asia/Kolkata" } as const;
+const dayKey = (iso: string) => new Date(iso).toLocaleDateString("en-CA", IST);
+const clock = (iso: string) => new Date(iso).toLocaleTimeString("en-IN", { ...IST, hour: "numeric", minute: "2-digit" });
+function listTime(iso: string) {
+  const k = dayKey(iso);
+  const today = dayKey(new Date().toISOString());
+  const yest = dayKey(new Date(Date.now() - 86400_000).toISOString());
+  if (k === today) return clock(iso);
+  if (k === yest) return "Yesterday";
   const d = new Date(iso);
-  const today = new Date().toDateString() === d.toDateString();
-  return today ? d.toLocaleTimeString("en-IN", { hour: "numeric", minute: "2-digit" }) : d.toLocaleDateString("en-IN", { day: "numeric", month: "short" });
+  return Date.now() - d.getTime() < 6 * 86400_000 ? d.toLocaleDateString("en-IN", { ...IST, weekday: "short" }) : d.toLocaleDateString("en-IN", { ...IST, day: "numeric", month: "short" });
+}
+function dayLabel(iso: string) {
+  const k = dayKey(iso);
+  if (k === dayKey(new Date().toISOString())) return "Today";
+  if (k === dayKey(new Date(Date.now() - 86400_000).toISOString())) return "Yesterday";
+  return new Date(iso).toLocaleDateString("en-IN", { ...IST, weekday: "long", day: "numeric", month: "long", year: "numeric" });
+}
+const fmtPhone = (p: string) => (p.length === 10 ? `+91 ${p.slice(0, 5)} ${p.slice(5)}` : `+${p}`);
+const AV = ["bg-emerald-100 text-emerald-800", "bg-sky-100 text-sky-800", "bg-violet-100 text-violet-800", "bg-amber-100 text-amber-800", "bg-rose-100 text-rose-800", "bg-teal-100 text-teal-800", "bg-indigo-100 text-indigo-800"];
+const initials = (name: string) => {
+  const parts = name.trim().split(/\s+/).filter((x) => /[a-z]/i.test(x));
+  return parts.length ? (parts[0][0] + (parts[1]?.[0] ?? "")).toUpperCase() : "";
 };
-const masked = (p: string) => `+91 ${p.slice(0, 5)} ${p.slice(5)}`;
+
+function Avatar({ name, id, size = "h-10 w-10 text-[13px]" }: { name: string; id: number; size?: string }) {
+  const ini = initials(name);
+  return (
+    <span className={`relative flex shrink-0 items-center justify-center rounded-full font-semibold ${size} ${AV[id % AV.length]}`}>
+      {ini || <Icon name="user" className="h-1/2 w-1/2" />}
+    </span>
+  );
+}
+
+type D = ReturnType<typeof useLoaderData<typeof loader>>;
+type Filter = "all" | "unread" | "open";
 
 export default function Inbox() {
   const d = useLoaderData<typeof loader>();
   const [params, setParams] = useSearchParams();
   const revalidator = useRevalidator();
+  const [filter, setFilter] = useState<Filter>("all");
+  const [showInfo, setShowInfo] = useState(true);
   // New messages arrive through the webhook: refresh every few seconds while the page is open
   useEffect(() => {
-    const t = setInterval(() => { if (document.visibilityState === "visible" && revalidator.state === "idle") revalidator.revalidate(); }, 8000);
+    const t = setInterval(() => { if (document.visibilityState === "visible" && revalidator.state === "idle") revalidator.revalidate(); }, 6000);
     return () => clearInterval(t);
   }, [revalidator]);
   const open = (id: number) => { const p = new URLSearchParams(params); p.set("c", String(id)); setParams(p, { preventScrollReset: true }); };
+  const counts = useMemo(() => ({
+    all: d.conversations.length,
+    unread: d.conversations.filter((c) => c.unread > 0).length,
+    open: d.conversations.filter((c) => c.open).length,
+  }), [d.conversations]);
+  const list = d.conversations.filter((c) => (filter === "unread" ? c.unread > 0 : filter === "open" ? c.open : true));
+  const cols = d.active && showInfo ? "lg:grid-cols-[340px_minmax(0,1fr)] xl:grid-cols-[340px_minmax(0,1fr)_300px]" : "lg:grid-cols-[340px_minmax(0,1fr)]";
 
   return (
-    <div className="space-y-4">
-      {!d.ready && <Notice tone="warning">WhatsApp isn't set up yet, so no conversations will appear. It's switched on by Growpefy in Messaging settings.</Notice>}
-      <div className="panel grid h-[calc(100vh-220px)] min-h-[520px] overflow-hidden lg:grid-cols-[340px_minmax(0,1fr)]">
-        {/* Conversation list */}
-        <div className={`flex min-h-0 flex-col border-rule lg:border-r ${d.active ? "hidden lg:flex" : "flex"}`}>
-          <div className="border-b border-rule p-3">
-            <input type="search" defaultValue={params.get("q") ?? ""} placeholder="Search name or number" className="input py-2 text-sm"
-              onChange={(e) => { const p = new URLSearchParams(params); if (e.target.value) p.set("q", e.target.value); else p.delete("q"); setParams(p, { replace: true }); }} />
-          </div>
-          <ul className="scroll-thin min-h-0 flex-1 overflow-y-auto">
-            {d.conversations.length === 0 && (
-              <li className="p-6"><EmptyState title="No conversations yet">Chats appear here after customers get an order message on WhatsApp.</EmptyState></li>
-            )}
-            {d.conversations.map((c) => (
-              <li key={c.id}>
-                <button type="button" onClick={() => open(c.id)}
-                  className={`flex w-full items-start gap-3 border-b border-rule px-3.5 py-3 text-left transition hover:bg-paper ${d.active?.id === c.id ? "bg-pine-tint/50" : ""}`}>
-                  <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-emerald-100 text-sm font-semibold text-emerald-800">{(c.name || "#").slice(0, 1).toUpperCase()}</span>
-                  <span className="min-w-0 flex-1">
-                    <span className="flex items-center justify-between gap-2">
-                      <span className="truncate text-sm font-semibold">{c.name || masked(c.phone)}</span>
-                      <span className="shrink-0 text-[11px] text-ink-faint">{time(c.at)}</span>
-                    </span>
-                    <span className="flex items-center justify-between gap-2">
-                      <span className={`truncate text-xs ${c.unread ? "font-medium text-ink" : "text-ink-soft"}`}>{c.preview ? `${c.preview.direction === "out" ? "You: " : ""}${c.preview.body.split("\n")[0]}` : ""}</span>
-                      {c.unread > 0 && <span className="num flex h-5 min-w-5 shrink-0 items-center justify-center rounded-full bg-emerald-600 px-1.5 text-[11px] font-semibold text-white">{c.unread}</span>}
-                    </span>
-                    <span className="mt-0.5 block text-[10px] text-ink-faint">{c.open ? "🟢 Chat open" : c.replied ? "24 h window closed" : "Waiting for customer"}</span>
-                  </span>
-                </button>
-              </li>
-            ))}
-          </ul>
+    <div className="space-y-3">
+      {!d.ready && (
+        <div className="flex items-center gap-3 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900">
+          <Icon name="alert" className="h-4 w-4 shrink-0" />
+          <span className="flex-1">WhatsApp isn't connected yet, so no chats will come in.</span>
+          <Link to="../whatsapp" relative="path" className="font-semibold underline">Connect your number</Link>
         </div>
+      )}
+      <div className={`grid h-[calc(100dvh-150px)] min-h-[560px] overflow-hidden rounded-2xl border border-rule bg-surface shadow-[0_1px_2px_rgba(16,24,40,.04),0_8px_24px_-12px_rgba(16,24,40,.12)] ${cols}`}>
+        {/* ---------- Conversation list ---------- */}
+        <aside className={`min-h-0 flex-col border-rule lg:flex lg:border-r ${d.active ? "hidden" : "flex"}`}>
+          <div className="space-y-3 border-b border-rule px-4 pb-3 pt-4">
+            <div className="flex items-center justify-between">
+              <div>
+                <h2 className="text-[17px] font-semibold tracking-tight">Chats</h2>
+                {d.own && d.ownPhone && <p className="num text-[11.5px] text-ink-faint">On {d.ownPhone}</p>}
+              </div>
+              {counts.unread > 0 && <span className="rounded-full bg-[#25D366]/15 px-2.5 py-1 text-[11px] font-semibold text-emerald-800">{counts.unread} unread</span>}
+            </div>
+            <label className="relative block">
+              <Icon name="search" className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-ink-faint" />
+              <input type="search" defaultValue={params.get("q") ?? ""} placeholder="Search name or number"
+                className="h-10 w-full rounded-xl border border-transparent bg-paper-sunk pl-9 pr-3 text-sm outline-none transition placeholder:text-ink-faint focus:border-pine/40 focus:bg-surface focus:ring-4 focus:ring-pine/10"
+                onChange={(e) => { const p = new URLSearchParams(params); if (e.target.value) p.set("q", e.target.value); else p.delete("q"); setParams(p, { replace: true }); }} />
+            </label>
+            <div className="flex gap-1.5" role="tablist">
+              {([["all", "All"], ["unread", "Unread"], ["open", "Chat open"]] as [Filter, string][]).map(([k, label]) => (
+                <button key={k} type="button" role="tab" aria-selected={filter === k} onClick={() => setFilter(k)}
+                  className={`flex items-center gap-1.5 rounded-full px-3 py-1.5 text-[12.5px] font-medium transition ${filter === k ? "bg-pine text-white" : "bg-paper-sunk text-ink-soft hover:text-ink"}`}>
+                  {label}<span className={`num text-[11px] ${filter === k ? "text-white/75" : "text-ink-faint"}`}>{counts[k]}</span>
+                </button>
+              ))}
+            </div>
+          </div>
+          <ul className="scroll-thin min-h-0 flex-1 overflow-y-auto px-2 py-2">
+            {list.length === 0 && (
+              <li className="flex flex-col items-center px-6 py-16 text-center">
+                <span className="mb-3 grid h-14 w-14 place-items-center rounded-2xl bg-paper-sunk text-ink-faint"><Icon name="chat" className="h-6 w-6" /></span>
+                <p className="text-sm font-semibold">{filter === "all" ? "No conversations yet" : filter === "unread" ? "You're all caught up" : "No open chats"}</p>
+                <p className="mt-1 max-w-[240px] text-xs text-ink-soft">{filter === "all" ? (d.own ? "Messages customers send to your WhatsApp number appear here." : "Chats appear here after customers reply to an order message.") : "Nothing here right now."}</p>
+              </li>
+            )}
+            {list.map((c) => {
+              const on = d.active?.id === c.id;
+              return (
+                <li key={c.id}>
+                  <button type="button" onClick={() => open(c.id)}
+                    className={`group flex w-full items-center gap-3 rounded-xl px-2.5 py-2.5 text-left transition ${on ? "bg-pine-tint" : "hover:bg-paper"}`}>
+                    <span className="relative">
+                      <Avatar name={c.name} id={c.id} size="h-11 w-11 text-sm" />
+                      {c.open && <span className="absolute bottom-0 right-0 h-3 w-3 rounded-full border-2 border-surface bg-[#25D366]" title="Chat open" />}
+                    </span>
+                    <span className="min-w-0 flex-1">
+                      <span className="flex items-baseline justify-between gap-2">
+                        <span className={`truncate text-[14px] ${c.unread ? "font-semibold text-ink" : "font-medium text-ink"}`}>{c.name || fmtPhone(c.phone)}</span>
+                        <span className={`shrink-0 text-[11px] ${c.unread ? "font-semibold text-emerald-700" : "text-ink-faint"}`}>{listTime(c.at)}</span>
+                      </span>
+                      <span className="mt-0.5 flex items-center justify-between gap-2">
+                        <span className={`flex min-w-0 items-center gap-1 truncate text-[12.5px] ${c.unread ? "font-medium text-ink" : "text-ink-soft"}`}>
+                          {c.preview?.direction === "out" && <Ticks s={c.preview.status} />}
+                          <span className="truncate">{c.preview ? c.preview.body.split("\n")[0] : c.replied ? "" : "Waiting for customer"}</span>
+                        </span>
+                        {c.unread > 0
+                          ? <span className="num flex h-5 min-w-5 shrink-0 items-center justify-center rounded-full bg-[#25D366] px-1.5 text-[11px] font-bold text-white">{c.unread}</span>
+                          : d.own && c.line !== "own" ? <span className="shrink-0 rounded bg-paper-sunk px-1.5 py-px text-[10px] font-medium text-ink-faint">Order msg</span> : null}
+                      </span>
+                    </span>
+                  </button>
+                </li>
+              );
+            })}
+          </ul>
+        </aside>
 
-        {/* Thread */}
-        {d.active ? <Thread key={d.active.id} d={d} onBack={() => { const p = new URLSearchParams(params); p.delete("c"); setParams(p); }} /> : (
-          <div className="hidden items-center justify-center bg-[#efeae2] lg:flex">
-            <p className="rounded-lg bg-surface/90 px-4 py-2 text-sm text-ink-soft">Choose a conversation</p>
+        {/* ---------- Thread ---------- */}
+        {d.active ? (
+          <Thread key={d.active.id} d={d} showInfo={showInfo} onInfo={() => setShowInfo((v) => !v)}
+            onBack={() => { const p = new URLSearchParams(params); p.delete("c"); setParams(p); }} />
+        ) : (
+          <div className="hidden flex-col items-center justify-center bg-paper text-center lg:flex">
+            <span className="mb-4 grid h-20 w-20 place-items-center rounded-3xl bg-surface text-[#25D366] shadow-sm ring-1 ring-rule"><Icon name="chat" className="h-9 w-9" /></span>
+            <p className="text-lg font-semibold tracking-tight">Your WhatsApp inbox</p>
+            <p className="mt-1 max-w-sm text-sm text-ink-soft">Pick a conversation on the left to read and reply. New messages show up here automatically.</p>
+            <p className="mt-6 flex items-center gap-1.5 text-[11.5px] text-ink-faint"><Icon name="lock" className="h-3.5 w-3.5" />Only your team can see these chats</p>
           </div>
         )}
+
+        {/* ---------- Customer details ---------- */}
+        {d.active && showInfo && <Details d={d} />}
       </div>
-      <p className="text-xs text-ink-faint">
-        Only customers who got an order message from your store show here. You can reply after the customer messages you:
-        within 24 hours of their last message a reply costs {rupees(d.price.reply)}; after that you can send a follow-up asking them to reply ({rupees(d.price.followup)}). Charged from your wallet.
-      </p>
+      {!d.own && (
+        <p className="px-1 text-[11.5px] text-ink-faint">
+          Replies within 24 hours of the customer's last message cost {rupees(d.price.reply)}; after that, a follow-up costs {rupees(d.price.followup)}. Charged from your wallet.
+          Connect your own WhatsApp number in settings to reply from it.
+        </p>
+      )}
     </div>
   );
 }
 
-type D = ReturnType<typeof useLoaderData<typeof loader>>;
+function useCountdown(closesAt: string | null) {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => { const t = setInterval(() => setNow(Date.now()), 30_000); return () => clearInterval(t); }, []);
+  if (!closesAt) return null;
+  const ms = new Date(closesAt).getTime() - now;
+  if (ms <= 0) return null;
+  const h = Math.floor(ms / 3600_000);
+  const m = Math.floor((ms % 3600_000) / 60_000);
+  return h ? `${h}h ${m}m` : `${m}m`;
+}
 
-function Thread({ d, onBack }: { d: D; onBack: () => void }) {
+function Thread({ d, onBack, onInfo, showInfo }: { d: D; onBack: () => void; onInfo: () => void; showInfo: boolean }) {
   const a = d.active!;
   const send = useFetcher<{ ok: boolean; error?: string }>();
   const [text, setText] = useState("");
+  const box = useRef<HTMLTextAreaElement>(null);
   const end = useRef<HTMLDivElement>(null);
+  const left = useCountdown(a.closesAt);
+  const ownLine = d.own && a.line === "own";
   useEffect(() => { end.current?.scrollIntoView({ block: "end" }); }, [a.messages.length]);
-  useEffect(() => { if (send.state === "idle" && send.data?.ok) setText(""); }, [send.state, send.data]);
+  useEffect(() => { if (send.state === "idle" && send.data?.ok) { setText(""); box.current?.focus(); } }, [send.state, send.data]);
+  useEffect(() => { const t = box.current; if (t) { t.style.height = "auto"; t.style.height = `${Math.min(t.scrollHeight, 160)}px`; } }, [text]);
   const busy = send.state !== "idle";
-  const hoursLeft = a.closesAt ? Math.max(0, Math.round((new Date(a.closesAt).getTime() - Date.now()) / 3600_000)) : 0;
-  const submit = () => { if (text.trim()) send.submit({ intent: "reply", conversation: String(a.id), text }, { method: "post" }); };
+  const submit = () => { if (text.trim() && !busy) send.submit({ intent: "reply", conversation: String(a.id), text }, { method: "post" }); };
+  const pending = busy && send.formData?.get("intent") === "reply" ? String(send.formData.get("text") ?? "") : null;
+
+  // Group messages by day
+  const groups: { day: string; items: typeof a.messages }[] = [];
+  for (const m of a.messages) {
+    const k = dayKey(m.at);
+    if (groups.at(-1)?.day !== k) groups.push({ day: k, items: [] });
+    groups.at(-1)!.items.push(m);
+  }
+  const followOk = ownLine ? d.ownFollowupReady : d.followupReady;
 
   return (
-    <div className="flex min-h-0 flex-col">
-      <header className="flex items-center gap-3 border-b border-rule bg-surface px-4 py-3">
-        <button type="button" onClick={onBack} className="text-ink-soft lg:hidden" aria-label="Back">←</button>
-        <span className="flex h-9 w-9 items-center justify-center rounded-full bg-emerald-100 text-sm font-semibold text-emerald-800">{(a.name || "#").slice(0, 1).toUpperCase()}</span>
+    <section className="flex min-h-0 min-w-0 flex-col">
+      <header className="flex h-[68px] shrink-0 items-center gap-3 border-b border-rule bg-surface px-4">
+        <button type="button" onClick={onBack} className="-ml-1 grid h-9 w-9 place-items-center rounded-lg text-ink-soft hover:bg-paper lg:hidden" aria-label="Back"><Icon name="arrow" className="h-4 w-4 rotate-180" /></button>
+        <Avatar name={a.name} id={a.id} />
         <div className="min-w-0 flex-1">
-          <p className="truncate text-sm font-semibold">{a.name || masked(a.phone)}</p>
-          <p className="num text-xs text-ink-faint">{masked(a.phone)}</p>
+          <p className="truncate text-[15px] font-semibold leading-tight">{a.name || fmtPhone(a.phone)}</p>
+          <p className="mt-0.5 flex items-center gap-1.5 text-[12px] text-ink-faint">
+            {a.open
+              ? <><span className="h-1.5 w-1.5 rounded-full bg-[#25D366]" />Chat open{left ? ` · ${left} left` : ""}</>
+              : a.lastInboundAt ? "24-hour window closed" : "Waiting for the customer to reply"}
+          </p>
         </div>
-        <Link to={`/dashboard/orders?q=${a.phone}`} className="text-xs font-medium text-pine hover:underline">Orders →</Link>
+        <a href={`https://wa.me/${a.phone.length === 10 ? `91${a.phone}` : a.phone}`} target="_blank" rel="noreferrer" title="Open in WhatsApp" aria-label="Open in WhatsApp"
+          className="grid h-9 w-9 place-items-center rounded-lg text-ink-soft transition hover:bg-paper hover:text-ink"><Icon name="external" className="h-[18px] w-[18px]" /></a>
+        <button type="button" onClick={onInfo} title="Customer details" aria-label="Customer details" aria-pressed={showInfo}
+          className={`hidden h-9 w-9 place-items-center rounded-lg transition xl:grid ${showInfo ? "bg-pine-tint text-pine" : "text-ink-soft hover:bg-paper hover:text-ink"}`}><Icon name="user" className="h-[18px] w-[18px]" /></button>
       </header>
 
-      <div className="scroll-thin min-h-0 flex-1 space-y-2 overflow-y-auto bg-[#efeae2] px-4 py-4">
-        {a.messages.map((m) => (
-          <div key={m.id} className={`flex ${m.direction === "out" ? "justify-end" : "justify-start"}`}>
-            <div className={`max-w-[78%] rounded-lg px-3 py-2 text-sm shadow-sm ${m.direction === "out" ? (m.kind === "template" || m.kind === "followup" ? "bg-[#d9fdd3] ring-1 ring-emerald-200" : "bg-[#d9fdd3]") : "bg-white"}`}>
-              {(m.kind === "template" || m.kind === "auto" || m.kind === "followup") && (
-                <p className="mb-0.5 text-[10px] font-semibold uppercase tracking-wide text-emerald-700">{m.kind === "template" ? "Order message" : m.kind === "auto" ? "Automatic reply" : "Follow-up"}</p>
-              )}
-              <p className="whitespace-pre-wrap break-words text-ink">{m.body}</p>
-              <p className="mt-1 flex items-center justify-end gap-1.5 text-[10px] text-ink-faint">
-                {m.direction === "out" && m.sentBy && <span>{m.sentBy} ·</span>}
-                {m.charged > 0 && <span>{rupees(m.charged)} ·</span>}
-                {time(m.at)}
-                {m.direction === "out" && <Ticks s={m.status} />}
-              </p>
+      <div className="scroll-thin min-h-0 flex-1 overflow-y-auto bg-[#f4f1ec] px-4 py-5 sm:px-8"
+        style={{ backgroundImage: "radial-gradient(rgba(0,0,0,.045) 1px, transparent 1px)", backgroundSize: "16px 16px" }}>
+        {groups.map((g) => (
+          <div key={g.day} className="space-y-1">
+            <div className="sticky top-0 z-10 flex justify-center py-2">
+              <span className="rounded-lg bg-white/90 px-3 py-1 text-[11.5px] font-medium text-ink-soft shadow-sm backdrop-blur">{dayLabel(g.items[0].at)}</span>
             </div>
+            {g.items.map((m, i) => {
+              const out = m.direction === "out";
+              const first = i === 0 || g.items[i - 1].direction !== m.direction;
+              const sys = m.kind === "template" || m.kind === "auto" || m.kind === "followup";
+              return (
+                <div key={m.id} className={`flex ${out ? "justify-end" : "justify-start"} ${first ? "pt-2" : ""}`}>
+                  <div className={`relative max-w-[min(78%,560px)] rounded-2xl px-3 pb-1.5 pt-2 text-[14px] leading-[1.45] shadow-[0_1px_.5px_rgba(0,0,0,.13)] ${out ? "bg-[#d9fdd3] text-[#111b21]" : "bg-white text-[#111b21]"} ${first ? (out ? "rounded-tr-md" : "rounded-tl-md") : ""}`}>
+                    {sys && (
+                      <p className="mb-1 flex items-center gap-1 text-[10.5px] font-semibold uppercase tracking-wide text-emerald-700">
+                        <Icon name={m.kind === "followup" ? "refresh" : m.kind === "auto" ? "zap" : "bag"} className="h-3 w-3" />
+                        {m.kind === "template" ? "Order message" : m.kind === "auto" ? "Automatic reply" : "Follow-up"}
+                      </p>
+                    )}
+                    <p className="whitespace-pre-wrap break-words">{m.body}</p>
+                    <p className="mt-0.5 flex items-center justify-end gap-1 text-[10.5px] text-[#667781]">
+                      {out && m.sentBy && <span className="max-w-[140px] truncate">{m.sentBy} ·</span>}
+                      {m.charged > 0 && <span>{rupees(m.charged)} ·</span>}
+                      <span>{clock(m.at)}</span>
+                      {out && <Ticks s={m.status} />}
+                    </p>
+                  </div>
+                </div>
+              );
+            })}
           </div>
         ))}
+        {pending && (
+          <div className="flex justify-end pt-1">
+            <div className="max-w-[min(78%,560px)] rounded-2xl bg-[#d9fdd3]/70 px-3 pb-1.5 pt-2 text-[14px] text-[#111b21] shadow-sm">
+              <p className="whitespace-pre-wrap break-words">{pending}</p>
+              <p className="mt-0.5 flex justify-end text-[10.5px] text-[#667781]"><Icon name="clock" className="h-3 w-3" /></p>
+            </div>
+          </div>
+        )}
         <div ref={end} />
       </div>
 
-      <div className="border-t border-rule bg-surface p-3">
-        {send.data && !send.data.ok && <p className="mb-2 text-xs font-medium text-bad" role="alert">{send.data.error}</p>}
+      <footer className="shrink-0 border-t border-rule bg-surface px-3 py-3 sm:px-4">
+        {send.data && !send.data.ok && !busy && (
+          <p className="mb-2 flex items-center gap-1.5 rounded-lg bg-red-50 px-3 py-2 text-xs font-medium text-bad" role="alert"><Icon name="alert" className="h-3.5 w-3.5" />{send.data.error}</p>
+        )}
         {!a.lastInboundAt ? (
-          <p className="rounded-lg bg-paper px-3 py-2.5 text-center text-xs text-ink-soft">🔒 You can reply once the customer messages you on WhatsApp.</p>
+          <p className="flex items-center justify-center gap-2 rounded-xl bg-paper px-3 py-3 text-center text-[13px] text-ink-soft"><Icon name="lock" className="h-4 w-4" />You can reply once the customer messages you on WhatsApp.</p>
         ) : a.open ? (
           <div>
-            <div className="flex items-end gap-2">
-              <textarea value={text} onChange={(e) => setText(e.target.value.slice(0, 1000))} rows={1} placeholder="Type a reply"
-                onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); submit(); } }}
-                className="input max-h-32 min-h-[44px] flex-1 resize-y py-2.5" />
-              <button type="button" onClick={submit} disabled={busy || !text.trim()} className="btn-primary h-11 shrink-0 px-5">{busy ? <Spinner /> : "Send"}</button>
+            <div className="flex items-end gap-2 rounded-2xl border border-rule bg-paper px-2 py-1.5 transition focus-within:border-pine/40 focus-within:bg-surface focus-within:ring-4 focus-within:ring-pine/10">
+              <textarea ref={box} value={text} onChange={(e) => setText(e.target.value.slice(0, ownLine ? 4000 : 1000))} rows={1} placeholder="Type a message"
+                onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); submit(); } }}
+                className="max-h-40 min-h-[40px] flex-1 resize-none bg-transparent px-2 py-2 text-[14px] outline-none placeholder:text-ink-faint" />
+              <button type="button" onClick={submit} disabled={busy || !text.trim()} aria-label="Send"
+                className="mb-0.5 grid h-10 w-10 shrink-0 place-items-center rounded-full bg-[#25D366] text-white shadow-sm transition hover:bg-[#1fb658] disabled:bg-paper-sunk disabled:text-ink-faint">
+                {busy ? <Spinner /> : <Icon name="send" className="h-[18px] w-[18px]" />}
+              </button>
             </div>
-            <p className="mt-1.5 text-[11px] text-ink-faint">{rupees(d.price.reply)} per reply · chat open for about {hoursLeft} more hour{hoursLeft === 1 ? "" : "s"}</p>
+            <p className="mt-1.5 flex flex-wrap items-center gap-x-2 px-1 text-[11px] text-ink-faint">
+              <span>Enter to send · Shift + Enter for a new line</span>
+              {!ownLine && <span>· {rupees(d.price.reply)} per reply</span>}
+            </p>
           </div>
         ) : (
-          <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg bg-paper px-3 py-2.5">
-            <p className="text-xs text-ink-soft">More than 24 hours since the customer's last message. WhatsApp only allows an approved follow-up now.</p>
-            {d.followupReady
-              ? <button type="button" disabled={busy} onClick={() => send.submit({ intent: "followup", conversation: String(a.id) }, { method: "post" })} className="btn-secondary shrink-0">{busy ? <Spinner /> : `Send follow-up · ${rupees(d.price.followup)}`}</button>
-              : <span className="text-[11px] text-ink-faint">Follow-up isn't set up yet</span>}
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl bg-paper px-3.5 py-3">
+            <p className="flex items-start gap-2 text-[12.5px] text-ink-soft"><Icon name="clock" className="mt-0.5 h-4 w-4 shrink-0" />It's been over 24 hours since the customer's last message. WhatsApp only allows an approved follow-up now.</p>
+            {followOk
+              ? <button type="button" disabled={busy} onClick={() => send.submit({ intent: "followup", conversation: String(a.id) }, { method: "post" })} className="btn-primary shrink-0">{busy ? <Spinner /> : ownLine ? "Send follow-up" : `Send follow-up · ${rupees(d.price.followup)}`}</button>
+              : ownLine ? <Link to="../whatsapp" relative="path" className="shrink-0 text-xs font-semibold text-pine hover:underline">Add a follow-up template</Link>
+                : <span className="text-[11px] text-ink-faint">Follow-up isn't set up yet</span>}
           </div>
         )}
+      </footer>
+    </section>
+  );
+}
+
+function Details({ d }: { d: D }) {
+  const a = d.active!;
+  const [copied, setCopied] = useState(false);
+  const spent = a.orders.filter((o) => o.state !== "Cancelled").reduce((s, o) => s + o.total, 0);
+  const tone: Record<string, string> = { Cancelled: "bg-red-50 text-bad", Shipped: "bg-sky-50 text-sky-800", Paid: "bg-emerald-50 text-good", COD: "bg-amber-50 text-amber-800" };
+  return (
+    <aside className="scroll-thin hidden min-h-0 overflow-y-auto border-l border-rule bg-surface xl:block">
+      <div className="flex flex-col items-center border-b border-rule px-5 pb-5 pt-7 text-center">
+        <Avatar name={a.name} id={a.id} size="h-20 w-20 text-2xl" />
+        <p className="mt-3 text-[16px] font-semibold">{a.name || "Customer"}</p>
+        <button type="button" onClick={() => { void navigator.clipboard?.writeText(fmtPhone(a.phone)); setCopied(true); setTimeout(() => setCopied(false), 1500); }}
+          className="num mt-0.5 flex items-center gap-1.5 text-[13px] text-ink-soft hover:text-ink" title="Copy number">
+          {fmtPhone(a.phone)}<Icon name={copied ? "check" : "copy"} className="h-3.5 w-3.5" />
+        </button>
+        <div className="mt-4 grid w-full grid-cols-2 gap-2">
+          <div className="rounded-xl bg-paper px-3 py-2.5"><p className="num text-[15px] font-semibold">{a.orders.length}{a.orders.length === 8 ? "+" : ""}</p><p className="text-[11px] text-ink-faint">Orders</p></div>
+          <div className="rounded-xl bg-paper px-3 py-2.5"><p className="num text-[15px] font-semibold">{rupees(spent)}</p><p className="text-[11px] text-ink-faint">Spent</p></div>
+        </div>
       </div>
-    </div>
+
+      <dl className="space-y-3 border-b border-rule px-5 py-4 text-[12.5px]">
+        <div className="flex justify-between gap-3"><dt className="text-ink-faint">Chatting on</dt><dd className="font-medium">{d.own && a.line === "own" ? "Your number" : "Order messages"}</dd></div>
+        <div className="flex justify-between gap-3"><dt className="text-ink-faint">Customer since</dt><dd className="font-medium">{new Date(a.since).toLocaleDateString("en-IN", { ...IST, day: "numeric", month: "short", year: "numeric" })}</dd></div>
+        <div className="flex justify-between gap-3"><dt className="text-ink-faint">Last message from them</dt><dd className="font-medium">{a.lastInboundAt ? `${listTime(a.lastInboundAt)}` : "Not yet"}</dd></div>
+      </dl>
+
+      <div className="px-5 py-4">
+        <div className="mb-2 flex items-center justify-between">
+          <p className="text-[12px] font-semibold uppercase tracking-wide text-ink-faint">Orders</p>
+          {a.orders.length > 0 && <Link to={`/dashboard/orders?q=${a.phone.slice(-10)}`} className="text-[12px] font-medium text-pine hover:underline">View all</Link>}
+        </div>
+        {a.orders.length === 0 ? (
+          <p className="rounded-xl bg-paper px-3 py-4 text-center text-[12.5px] text-ink-soft">No orders with this number yet</p>
+        ) : (
+          <ul className="space-y-1.5">
+            {a.orders.map((o) => (
+              <li key={o.id}>
+                <Link to={`/dashboard/orders/${encodeURIComponent(o.id)}`} className="flex items-center gap-3 rounded-xl border border-rule px-3 py-2.5 transition hover:border-rule-strong hover:bg-paper">
+                  <span className="min-w-0 flex-1">
+                    <span className="block truncate text-[13px] font-semibold">{o.name}</span>
+                    <span className="block text-[11px] text-ink-faint">{new Date(o.at).toLocaleDateString("en-IN", { ...IST, day: "numeric", month: "short" })} · <span className="num">{rupees(o.total)}</span></span>
+                  </span>
+                  <span className={`shrink-0 rounded-full px-2 py-0.5 text-[10.5px] font-semibold ${tone[o.state]}`}>{o.state}</span>
+                </Link>
+              </li>
+            ))}
+          </ul>
+        )}
+      </div>
+    </aside>
   );
 }
 
 function Ticks({ s }: { s: string | null }) {
-  if (s === "failed") return <span className="font-semibold text-bad" title="Not delivered">!</span>;
-  if (s === "read") return <span className="text-sky-500" title="Read">✓✓</span>;
-  if (s === "delivered") return <span title="Delivered">✓✓</span>;
-  if (s === "sent") return <span title="Sent">✓</span>;
+  if (s === "failed") return <span className="inline-flex text-bad" title="Not delivered"><Icon name="alert" className="h-3.5 w-3.5" /></span>;
+  const read = s === "read";
+  if (s === "read" || s === "delivered") {
+    return (
+      <svg viewBox="0 0 18 12" className={`h-3 w-[17px] shrink-0 ${read ? "text-[#53bdeb]" : "text-[#8696a0]"}`} fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-label={read ? "Read" : "Delivered"}>
+        <path d="M1.5 6.5l3 3 6-7.5" /><path d="M7.5 9.5l.5.5 6-7.5" />
+      </svg>
+    );
+  }
+  if (s === "sent") return <svg viewBox="0 0 12 12" className="h-3 w-3 shrink-0 text-[#8696a0]" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-label="Sent"><path d="M1.5 6.5l3 3 6-7.5" /></svg>;
   return null;
 }

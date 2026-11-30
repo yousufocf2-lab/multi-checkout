@@ -9,6 +9,7 @@ import { and, desc, eq, sql } from "drizzle-orm";
 import { db, waConversations, waMessages, type Store } from "~/db.server";
 import { messaging, waApproved, waReady } from "./rto.server";
 import { chargeUsage } from "./wallet.server";
+import { ownConnected, postOwn, waTo } from "./wa-own.server";
 import { adminConvByPhone, adminMessageConv, recordAdminInbound, updateAdminStatus } from "./admin-inbox.server";
 
 export const WINDOW_MS = 24 * 3600_000;
@@ -30,7 +31,7 @@ export async function logOutbound(storeId: number, phone: string, m: { kind: str
   return conv;
 }
 
-type InboundMessage = {
+export type InboundMessage = {
   from?: string; id?: string; type?: string;
   context?: { id?: string };
   text?: { body?: string };
@@ -40,7 +41,7 @@ type InboundMessage = {
   audio?: unknown; sticker?: unknown; location?: { name?: string; address?: string };
 };
 
-function inboundBody(msg: InboundMessage) {
+export function inboundBody(msg: InboundMessage) {
   switch (msg.type) {
     case "text": return { kind: "text", body: msg.text?.body ?? "" };
     case "button": return { kind: "button", body: msg.button?.text ?? "" };
@@ -86,7 +87,7 @@ export async function recordInbound(msg: InboundMessage, profileName?: string) {
 
   await db.insert(waMessages).values({ conversationId: conv.id, storeId: conv.storeId, direction: "in", kind, body: body.slice(0, 4000) || "(empty)", waMessageId: msg.id });
   await db.update(waConversations).set({
-    lastInboundAt: new Date(), lastMessageAt: new Date(), unread: sql`${waConversations.unread} + 1`,
+    lastInboundAt: new Date(), lastMessageAt: new Date(), unread: sql`${waConversations.unread} + 1`, line: "growpefy",
     ...(profileName && !conv.name ? { name: profileName.slice(0, 80) } : {}),
   }).where(eq(waConversations.id, conv.id));
   return conv;
@@ -129,11 +130,19 @@ async function postToMeta(body: Record<string, unknown>) {
 export async function sendReply(store: Store, convId: number, text: string, by: string): Promise<SendResult> {
   const conv = await storeConversation(store.id, convId);
   if (!conv) return { ok: false, error: "Conversation not found" };
-  if (!waApproved(store)) return { ok: false, error: NOT_VERIFIED };
-  const body = text.trim().slice(0, 1000);
+  const body = text.trim().slice(0, 4000);
   if (!body) return { ok: false, error: "Type a message" };
   if (!conv.lastInboundAt) return { ok: false, error: "You can reply once the customer messages you." };
   if (!windowOpen(conv.lastInboundAt)) return { ok: false, error: "More than 24 hours since the customer's last message. Send the follow-up instead." };
+  // Customer wrote to the store's own number: reply from it. Meta bills the store directly, no wallet charge.
+  if (conv.line === "own" && ownConnected(store.waOwn)) {
+    const r = await postOwn(store.waOwn, { to: waTo(conv.phone), type: "text", text: { body, preview_url: true } });
+    if (!r.id) return { ok: false, error: r.error ?? "Couldn't send" };
+    await logOutbound(store.id, conv.phone, { kind: "text", body, waMessageId: r.id, sentBy: by });
+    return { ok: true };
+  }
+  if (!waApproved(store)) return { ok: false, error: NOT_VERIFIED };
+  if (body.length > 1000) return { ok: false, error: "Keep the reply under 1000 characters" };
   if (!waReady(await messaging())) return { ok: false, error: "WhatsApp isn't set up yet." };
   const r = await postToMeta({ to: `91${conv.phone}`, type: "text", text: { body, preview_url: false } });
   if (!r.id) return { ok: false, error: r.error ?? "Couldn't send" };
@@ -146,9 +155,17 @@ export async function sendReply(store: Store, convId: number, text: string, by: 
 export async function sendFollowup(store: Store, convId: number, by: string): Promise<SendResult> {
   const conv = await storeConversation(store.id, convId);
   if (!conv) return { ok: false, error: "Conversation not found" };
-  if (!waApproved(store)) return { ok: false, error: NOT_VERIFIED };
   if (!conv.lastInboundAt) return { ok: false, error: "You can message once the customer has replied at least once." };
   if (windowOpen(conv.lastInboundAt)) return { ok: false, error: "The chat is open. Just type your reply." };
+  if (conv.line === "own" && ownConnected(store.waOwn)) {
+    const w = store.waOwn;
+    if (!w.followupTemplate) return { ok: false, error: "Add your follow-up template in WhatsApp settings first." };
+    const r = await postOwn(w, { to: waTo(conv.phone), type: "template", template: { name: w.followupTemplate, language: { code: w.followupLang || "en" } } });
+    if (!r.id) return { ok: false, error: r.error ?? "Couldn't send" };
+    await logOutbound(store.id, conv.phone, { kind: "followup", body: `Follow-up sent (${w.followupTemplate})`, waMessageId: r.id, sentBy: by });
+    return { ok: true };
+  }
+  if (!waApproved(store)) return { ok: false, error: NOT_VERIFIED };
   const m = await messaging();
   if (!waReady(m) || !m.waFollowupTemplate) return { ok: false, error: "The follow-up template isn't set up yet." };
   const r = await postToMeta({

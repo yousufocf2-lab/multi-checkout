@@ -617,6 +617,13 @@
       "when": 1796600000000,
       "tag": "0087_label_style",
       "breakpoints": true
+    },
+    {
+      "idx": 88,
+      "version": "7",
+      "when": 1796700000000,
+      "tag": "0088_wa_own_number",
+      "breakpoints": true
     }
   ]
 }
