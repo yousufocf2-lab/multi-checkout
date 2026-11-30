@@ -37,6 +37,17 @@ export async function productsList(store: Store, i: In) {
       variants: v.map((x) => ({ variant: x.title, sku: x.sku, price: x.pricePaise / 100, mrp: x.compareAtPaise == null ? null : x.compareAtPaise / 100, stock: x.stock ?? "not tracked" })),
     };
   }).filter((p) => !(low > 0) || (typeof p.totalStock === "number" && p.totalStock < low));
+  // Many products: one compact line each (ask with a search for variant details)
+  if (out.length > 25) {
+    return {
+      count: out.length, note: "Compact list. Search by name for variant-level details.",
+      products: out.map((p) => {
+        const prices = p.variants.map((v) => v.price);
+        const lo = Math.min(...prices), hi = Math.max(...prices);
+        return { id: p.productId, title: p.title.slice(0, 70), status: p.status, price: lo === hi ? lo : `${lo}-${hi}`, mrp: p.variants[0]?.mrp ?? null, stock: p.totalStock, variants: p.variants.length };
+      }),
+    };
+  }
   return { count: out.length, products: out };
 }
 
