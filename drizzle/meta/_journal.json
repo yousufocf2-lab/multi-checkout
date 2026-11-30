@@ -610,6 +610,13 @@
       "when": 1796500000000,
       "tag": "0086_marketplace_label",
       "breakpoints": true
+    },
+    {
+      "idx": 87,
+      "version": "7",
+      "when": 1796600000000,
+      "tag": "0087_label_style",
+      "breakpoints": true
     }
   ]
 }

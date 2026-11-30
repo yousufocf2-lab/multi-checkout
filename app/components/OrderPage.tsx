@@ -233,6 +233,7 @@ function ItemsCard({ o, trackUrl, canEdit }: { o: OrderRow & Data["order"]; trac
                 {o.awb && <span className="flex items-center gap-1"><span className="text-ink-faint">AWB</span><b className="num font-medium">{o.awb}</b><CopyButton text={o.awb} label="Copy AWB" small /></span>}
                 {o.shipStatusRaw && <span className="text-ink-soft">{o.shipStatusRaw}</span>}
                 {o.ofdAttempts > 0 && <span className="text-ink-soft">{o.ofdAttempts} delivery attempt{o.ofdAttempts === 1 ? "" : "s"}</span>}
+                {o.labelStyle && <span className="text-ink-soft">Label: {o.labelStyle === "marketplace" ? "Marketplace (new)" : o.labelStyle === "classic" ? "Classic (old)" : "Courier's own"}</span>}
                 {o.ndrReason && <span className="text-bad">NDR: {o.ndrReason}</span>}
                 {trackUrl && <a href={trackUrl} target="_blank" rel="noreferrer" className="ml-auto inline-flex items-center gap-1 font-medium text-[#005bd3] hover:underline">Track shipment<Icon name="external" className="h-3 w-3" /></a>}
               </div>

@@ -10,7 +10,7 @@ import { requireStore, requireViewer } from "~/lib/auth.server";
 import { labelSummary } from "~/lib/labels-batch.server";
 import { COURIERS, type CourierInfo } from "~/lib/courier-catalog";
 import { env } from "~/lib/env.server";
-import { arrangeCouriers, connectCourier, courierAccountsFor, courierPerformance, disconnectCourier, shipmentList, shipmentSummary, syncStoreShipments, type DateWindow } from "~/lib/logistics.server";
+import { arrangeCouriers, connectCourier, courierAccountsFor, courierPerformance, disconnectCourier, labelPerformance, shipmentList, shipmentSummary, syncStoreShipments, type DateWindow } from "~/lib/logistics.server";
 import { addDays, rangeLabel, resolveRange } from "~/lib/dates";
 import { RangePicker } from "~/components/Overview";
 import { reattemptOrders } from "~/lib/ofd-calls.server";
@@ -37,9 +37,9 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
   const q = url.searchParams.get("q") ?? "";
   const page = Math.max(1, Number(url.searchParams.get("page")) || 1);
   const per = Number(url.searchParams.get("per")) || 10;
-  const [accounts, summary, performance, list, labels] = await Promise.all([
+  const [accounts, summary, performance, list, labels, byLabel] = await Promise.all([
     courierAccountsFor(store.id), shipmentSummary(store.id, window),
-    courierPerformance(store.id, window), shipmentList(store.id, { filter, q, page, window, per }), labelSummary(store.id),
+    courierPerformance(store.id, window), shipmentList(store.id, { filter, q, page, window, per }), labelSummary(store.id), labelPerformance(store.id, window),
   ]);
   return json({
     storeId: store.id,
@@ -63,7 +63,7 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
     })),
     summary,
     labels: { ...labels, on: accounts.some((a) => (a.courier === "delhivery" || a.courier === "shiprocket") && a.status === "connected" && !a.creds.viaShopify) },
-    performance, range, rangeText: rangeLabel(range),
+    performance, byLabel, range, rangeText: rangeLabel(range),
     shipments: { filter, q, page, per: list.per, total: list.total, hasMore: list.hasMore, rows: list.rows.map((r) => ({ ...r, at: r.at?.toISOString() ?? null, createdAt: r.createdAt.toISOString(), labelAt: r.labelAt?.toISOString() ?? null, reattemptAt: r.reattemptAt?.toISOString() ?? null })) },
   });
 }
@@ -313,9 +313,57 @@ function Overview({ d, total, canBook, onGear }: { d: D; total: number; canBook:
             </tbody>
           </table>
         </div>
+        {d.byLabel.some((x) => x.style === "marketplace" || x.style === "classic") && <LabelDesignTable d={d} />}
         {d.accounts.some((a) => a.lastError) && <div className="space-y-1 px-5 pb-3">{d.accounts.filter((a) => a.lastError).map((a) => <p key={a.id} className="rounded-lg bg-[#fdeceb] px-3 py-1.5 text-[12px] text-[#8e1f0b]"><b className="font-semibold">{accName(a)}:</b> {a.lastError}</p>)}</div>}
       </div>
     </section>
+  );
+}
+
+const LABEL_STYLE_NAME: Record<string, [string, string]> = {
+  marketplace: ["Marketplace label", "New design"], classic: ["Classic label", "Old design"],
+  courier: ["Courier's own label", "Shiprocket"], none: ["Not printed in Growpefy", "Printed on the courier panel"],
+};
+
+/** Delivery by label design, to see whether the new label changes anything. */
+function LabelDesignTable({ d }: { d: D }) {
+  return (
+    <div className="border-t border-rule">
+      <div className="flex items-center justify-between px-5 pb-1 pt-3">
+        <p className="text-[12px] font-semibold uppercase tracking-wide text-ink-soft">Label design</p>
+        <span className="text-[11.5px] text-ink-faint">{d.rangeText}</span>
+      </div>
+      <div className="overflow-x-auto">
+        <table className="w-full min-w-[640px] text-[13px]">
+          <thead><tr className="text-left text-[11.5px] text-ink-faint">
+            <th className="px-5 py-2 font-medium">Label</th><th className="px-3 py-2 text-right font-medium">Shipped</th><th className="px-3 py-2 text-right font-medium">Delivered</th>
+            <th className="px-3 py-2 text-right font-medium">RTO</th><th className="px-3 py-2 text-right font-medium">Still moving</th><th className="w-[24%] px-5 py-2 font-medium">Delivery rate</th>
+          </tr></thead>
+          <tbody>
+            {d.byLabel.map((p) => {
+              const rr = p.delivered + p.rto ? Math.round((p.delivered / (p.delivered + p.rto)) * 100) : null;
+              const [name, sub] = LABEL_STYLE_NAME[p.style] ?? [p.style, ""];
+              return (
+                <tr key={p.style} className={`border-t border-rule ${p.style === "none" ? "text-ink-soft" : ""}`}>
+                  <td className="px-5 py-2.5"><span className="block font-medium">{name}</span><span className="block text-[11.5px] text-ink-faint">{sub}</span></td>
+                  <td className="num px-3 text-right">{p.total}</td>
+                  <td className="num px-3 text-right text-[#067647]">{p.delivered}</td>
+                  <td className="num px-3 text-right text-[#b42318]">{p.rto}</td>
+                  <td className="num px-3 text-right" title={p.ndr ? `${p.ndr} in NDR` : undefined}>{p.transit}{p.ndr ? <span className="ml-1 text-[11px] text-[#b54708]">({p.ndr} NDR)</span> : null}</td>
+                  <td className="px-5">
+                    <div className="flex items-center gap-2">
+                      <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-red-100"><div className="h-full rounded-full bg-emerald-500" style={{ width: `${rr ?? 0}%` }} /></div>
+                      <span className="num w-9 text-right text-[12px] font-semibold">{rr == null ? "–" : `${rr}%`}</span>
+                    </div>
+                  </td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      </div>
+      <p className="px-5 pb-3 pt-1 text-[11.5px] text-ink-faint">Delivery rate = delivered ÷ (delivered + RTO): parcels still moving aren't counted yet, so compare after 7–10 days, on the same dates and courier. Cancelled shipments are left out.</p>
+    </div>
   );
 }
 

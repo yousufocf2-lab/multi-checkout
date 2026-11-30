@@ -946,6 +946,7 @@ export const orders = pgTable(
     courierAccountId: integer("courier_account_id"), // which of the store's courier accounts booked / tracks it
     labelPrintedAt: timestamp("label_printed_at", { withTimezone: true }), // shipping label printed from Growpefy
     labelBatch: text("label_batch"), // which print batch it was in
+    labelStyle: text("label_style"), // label design on the parcel: marketplace | classic | courier (the courier's own label)
     courierRef: text("courier_ref"), // the order's id in the courier's panel (e.g. Shiprocket order id)
     staffNote: text("staff_note"), // only the store owner and their team see it
     customerNote: text("customer_note"), // shown to the customer on their order page and account

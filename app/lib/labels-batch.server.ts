@@ -77,6 +77,15 @@ async function renderOwn(store: Store, list: Row[], batch: string, cfgIn?: Label
   return labelsPdf(list, slips, cfg, { id: store.id, name: store.name, pickupName: acc?.creds.pickupName ?? null, logo, skus, courierName: "Delhivery" }, batch);
 }
 
+/** Marks labels printed, with the design that went on each parcel (to compare designs later). */
+async function markPrinted(store: Store, list: Row[], at: Date, batch: string) {
+  const style = resolveLabel(store.labelConfig).style;
+  const own = list.filter((o) => !(o.courier === "shiprocket" && o.courierRef)).map((o) => o.id);
+  const sr = list.filter((o) => o.courier === "shiprocket" && o.courierRef).map((o) => o.id);
+  if (own.length) await db.update(orders).set({ labelPrintedAt: at, labelBatch: batch, labelStyle: style }).where(and(inArray(orders.id, own), isNull(orders.labelPrintedAt)));
+  if (sr.length) await db.update(orders).set({ labelPrintedAt: at, labelBatch: batch, labelStyle: "courier" }).where(and(inArray(orders.id, sr), isNull(orders.labelPrintedAt)));
+}
+
 const batchName = (d: Date) => d.toLocaleString("en-IN", { timeZone: "Asia/Kolkata", day: "numeric", month: "short", hour: "numeric", minute: "2-digit", hour12: true });
 
 /** Prints every label not printed yet (oldest first) as a new batch. */
@@ -86,7 +95,7 @@ export async function printNewLabels(store: Store) {
   const now = new Date();
   const batch = batchName(now);
   const pdf = await render(store, list, batch);
-  await db.update(orders).set({ labelPrintedAt: now, labelBatch: batch }).where(and(inArray(orders.id, list.map((o) => o.id)), isNull(orders.labelPrintedAt)));
+  await markPrinted(store, list, now, batch);
   console.log(`[labels] store ${store.id}: printed ${list.length} label(s), batch ${batch}`);
   return { pdf, batch, count: list.length };
 }
@@ -105,7 +114,7 @@ export async function printOne(store: Store, orderId: string) {
   if (!o?.awb || !LABEL_COURIERS.includes(o.courier ?? "")) return null;
   const batch = o.labelBatch ?? `Single ${batchName(new Date())}`;
   const pdf = await render(store, [o], batch);
-  if (!o.labelPrintedAt) await db.update(orders).set({ labelPrintedAt: new Date(), labelBatch: batch }).where(eq(orders.id, o.id));
+  if (!o.labelPrintedAt) await markPrinted(store, [o], new Date(), batch);
   return { pdf, batch, count: 1 };
 }
 

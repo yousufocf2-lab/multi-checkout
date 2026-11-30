@@ -1,6 +1,6 @@
 // Courier connections and shipment status sync (feeds RTO Shield). A store can connect any number of couriers.
 import { randomBytes } from "node:crypto";
-import { and, asc, count, eq, gt, gte, inArray, isNotNull, isNull, lt, notInArray, or, sql } from "drizzle-orm";
+import { and, asc, count, eq, gt, gte, inArray, isNotNull, isNull, lt, ne, notInArray, or, sql } from "drizzle-orm";
 import { courierAccounts, db, orders, stores, type CourierAccount, type CourierCreds, type Store } from "~/db.server";
 import { COURIERS, courierById, type CourierInfo } from "./courier-catalog";
 import { CourierAuthError, mapStatusText, parseDate, seal, type TrackResult } from "./couriers/common.server";
@@ -356,6 +356,29 @@ export async function shipmentSummary(storeId: number, w?: DateWindow) {
     .where(and(eq(orders.storeId, storeId), isNotNull(orders.shipStatus), w ? inWindow(w) : gt(orders.createdAt, new Date(Date.now() - LOOKBACK_DAYS * 86400_000))))
     .groupBy(orders.shipStatus);
   return Object.fromEntries(rows.map((r) => [r.s, Number(r.n)])) as Partial<Record<ShipStatus, number>>;
+}
+
+/**
+ * Delivery per label design (orders.label_style) in the window: marketplace (new), classic (first design),
+ * courier (the courier's own label), none (label not printed from Growpefy). Cancelled shipments left out.
+ */
+export async function labelPerformance(storeId: number, w: DateWindow) {
+  const rows = await db.select({ l: orders.labelStyle, s: orders.shipStatus, n: count() }).from(orders)
+    .where(and(eq(orders.storeId, storeId), isNotNull(orders.shipStatus), ne(orders.shipStatus, "cancelled"), inWindow(w)))
+    .groupBy(orders.labelStyle, orders.shipStatus);
+  const by = new Map<string, { style: string; total: number; delivered: number; rto: number; ndr: number; transit: number }>();
+  for (const r of rows) {
+    const style = r.l ?? "none";
+    const x = by.get(style) ?? { style, total: 0, delivered: 0, rto: 0, ndr: 0, transit: 0 };
+    const n = Number(r.n);
+    x.total += n;
+    if (r.s === "delivered") x.delivered += n;
+    else if (r.s === "rto" || r.s === "returned" || r.s === "rto_transit") x.rto += n;
+    else { x.transit += n; if (r.s === "ndr") x.ndr += n; }
+    by.set(style, x);
+  }
+  const order = ["marketplace", "classic", "courier", "none"];
+  return [...by.values()].sort((a, b) => order.indexOf(a.style) - order.indexOf(b.style));
 }
 
 /** Shipments per courier (last 90 days). */
