@@ -18,8 +18,9 @@ export async function action({ request, params }: ActionFunctionArgs) {
     .filter((t) => (t.role === "user" || t.role === "assistant") && typeof t.text === "string")
     .map((t) => ({ role: t.role, text: t.text }));
   try {
-    const r = await askStoreAI(store, history, question);
-    return json({ ok: true as const, text: r.text });
+    const design = can(viewer, "online_store") && store.platform === "growpefy";
+    const r = await askStoreAI(store, history, question, { design });
+    return json({ ok: true as const, text: r.text, designChanged: r.tools.includes("update_website_draft") });
   } catch (e) {
     const msg = e instanceof Error ? e.message : String(e);
     console.error(`[ai] store ${store.id}:`, msg);

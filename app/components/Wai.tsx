@@ -6,8 +6,8 @@ import { Icon, type IconName } from "~/components/Icons";
 import { MiniMarkdown } from "~/components/MiniMarkdown";
 import { Spinner } from "~/components/ui";
 
-type Turn = { role: "user" | "assistant"; text: string; error?: boolean };
-type Reply = { ok: true; text: string } | { ok: false; error: string };
+type Turn = { role: "user" | "assistant"; text: string; error?: boolean; design?: boolean };
+type Reply = { ok: true; text: string; designChanged?: boolean } | { ok: false; error: string };
 
 export const WAI_GREEN = "#05524a";
 export const WaiLogo = ({ className = "h-8 w-8" }: { className?: string }) => <img src="/wai-96.png" srcSet="/wai-96.png 1x, /wai-192.png 2x" alt="" className={`${className} shrink-0 select-none`} draggable={false} />;
@@ -26,7 +26,7 @@ const EVT = "gp-wai-chat";
 function load(id: number): Turn[] { try { return JSON.parse(sessionStorage.getItem(key(id)) ?? "[]") as Turn[]; } catch { return []; } }
 function save(id: number, t: Turn[]) { try { sessionStorage.setItem(key(id), JSON.stringify(t.slice(-40))); window.dispatchEvent(new CustomEvent(EVT, { detail: id })); } catch { /* storage off */ } }
 
-export function WaiChat({ storeId, action, storeName, firstName, compact = false }: { storeId: number; action: string; storeName: string; firstName?: string; compact?: boolean }) {
+export function WaiChat({ storeId, action, storeName, firstName, compact = false, editor }: { storeId: number; action: string; storeName: string; firstName?: string; compact?: boolean; editor?: string }) {
   const [busy, setBusy] = useState(false);
   const [turns, setTurnsState] = useState<Turn[]>([]);
   const [text, setText] = useState("");
@@ -54,7 +54,7 @@ export function WaiChat({ storeId, action, storeName, firstName, compact = false
     fetch(action, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ question, history }), signal: AbortSignal.timeout(100_000) })
       .then(async (res) => {
         const r = (await res.json().catch(() => null)) as Reply | null;
-        if (r?.ok) reply({ role: "assistant", text: r.text });
+        if (r?.ok) reply({ role: "assistant", text: r.text, design: Boolean(r.designChanged) });
         else reply({ role: "assistant", text: r && !r.ok ? r.error : "Wai couldn't answer right now. Please try again.", error: true });
       })
       .catch(() => reply({ role: "assistant", text: "Couldn't reach Wai. Check your internet and try again.", error: true }))
@@ -92,6 +92,11 @@ export function WaiChat({ storeId, action, storeName, firstName, compact = false
                   : <WaiLogo className="mt-0.5 h-7 w-7" />}
                 <div className={`min-w-0 flex-1 text-[13.5px] ${t.error ? "text-bad" : "text-ink"}`}>
                   {t.error ? <p className="py-1">{t.text}</p> : <MiniMarkdown text={t.text} />}
+                  {t.design && editor && (
+                    <a href={editor} className="mt-2 inline-flex items-center gap-1.5 rounded-lg bg-[#05524a] px-3 py-1.5 text-[12.5px] font-semibold text-white hover:opacity-90">
+                      <Icon name="eye" className="h-3.5 w-3.5" />Preview & publish in editor
+                    </a>
+                  )}
                   {t.error && i === turns.length - 1 && (
                     <button type="button" className="mt-1 text-xs font-semibold text-[#05524a] hover:underline"
                       onClick={() => { const q = turns[i - 1]?.text; setTurns((x) => x.slice(0, i - 1)); if (q) setTimeout(() => send(q), 0); }}>Try again</button>
@@ -122,7 +127,7 @@ export function WaiChat({ storeId, action, storeName, firstName, compact = false
           </button>
         </div>
         <div className="mt-1.5 flex items-center justify-between gap-2 px-1 text-[10.5px] text-ink-faint">
-          <span className="truncate">Wai only reads your store data. Check important numbers in reports.</span>
+          <span className="truncate">{editor ? "Wai reads your data and edits only the website draft." : "Wai only reads your store data."} Check important numbers.</span>
           {!empty && <button type="button" onClick={() => setTurns(() => [])} className="shrink-0 font-medium hover:text-ink">New chat</button>}
         </div>
       </div>
@@ -133,7 +138,7 @@ export function WaiChat({ storeId, action, storeName, firstName, compact = false
 type Mode = "closed" | "open" | "min" | "max";
 const MODE_KEY = "gp_wai_mode";
 
-export function WaiLauncher({ storeId, action, page, storeName, firstName }: { storeId: number; action: string; page: string; storeName: string; firstName?: string }) {
+export function WaiLauncher({ storeId, action, page, storeName, firstName, editor }: { storeId: number; action: string; page: string; storeName: string; firstName?: string; editor?: string }) {
   const [mode, setModeState] = useState<Mode>("closed");
   useEffect(() => { try { const m = sessionStorage.getItem(MODE_KEY) as Mode | null; if (m && m !== "closed") setModeState(m); } catch { /* storage off */ } }, []);
   const setMode = (m: Mode) => { setModeState(m); try { sessionStorage.setItem(MODE_KEY, m); } catch { /* storage off */ } };
@@ -188,7 +193,7 @@ export function WaiLauncher({ storeId, action, page, storeName, firstName }: { s
         </button>
       </header>
       <div className={`min-h-0 flex-1 bg-surface ${max ? "mx-auto w-full max-w-3xl px-2 sm:px-4" : ""}`}>
-        <WaiChat storeId={storeId} action={action} storeName={storeName} firstName={firstName} compact={!max} />
+        <WaiChat storeId={storeId} action={action} storeName={storeName} firstName={firstName} compact={!max} editor={editor} />
       </div>
       {!max && <a href={page} className="sr-only">Open Wai page</a>}
     </section>

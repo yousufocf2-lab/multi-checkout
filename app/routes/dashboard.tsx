@@ -358,7 +358,7 @@ export default function DashboardLayout() {
 
       {palette && <CommandPalette items={searchable} onClose={() => setPalette(false)} />}
       {focus?.ai && may("analytics") && !/\/ai$/.test(location.pathname) && (
-        <WaiLauncher key={focus.id} storeId={focus.id} storeName={focus.name} action={`/api/wai/${storeCode(focus.id)}`} page={`${storePath(focus.id)}/ai`} firstName={(viewer.name ?? "").split(" ")[0] || undefined} />
+        <WaiLauncher key={focus.id} storeId={focus.id} storeName={focus.name} action={`/api/wai/${storeCode(focus.id)}`} page={`${storePath(focus.id)}/ai`} editor={storefront && may("online_store") ? `${storePath(focus.id)}/editor` : undefined} firstName={(viewer.name ?? "").split(" ")[0] || undefined} />
       )}
     </div>
   );

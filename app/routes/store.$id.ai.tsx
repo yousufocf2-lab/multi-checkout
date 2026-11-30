@@ -2,7 +2,7 @@ import type { LoaderFunctionArgs } from "@remix-run/node";
 import { json } from "@remix-run/node";
 import { useLoaderData } from "@remix-run/react";
 import { WaiChat, WaiLogo } from "~/components/Wai";
-import { storeCode } from "~/lib/store-code";
+import { storeCode, storePath } from "~/lib/store-code";
 import { aiEnabledFor } from "~/lib/ai.server";
 import { can, requireStore, requireViewer } from "~/lib/auth.server";
 
@@ -10,7 +10,7 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
   const viewer = await requireViewer(request);
   const store = await requireStore(viewer, params.id);
   const firstName = (viewer.role === "admin" ? viewer.staff?.name ?? viewer.name : viewer.member?.name ?? viewer.name ?? "").split(" ")[0] ?? "";
-  return json({ storeId: store.id, storeName: store.name, on: aiEnabledFor(store.id), allowed: can(viewer, "analytics"), firstName });
+  return json({ storeId: store.id, storeName: store.name, on: aiEnabledFor(store.id), allowed: can(viewer, "analytics"), firstName, design: can(viewer, "online_store") && store.platform === "growpefy" });
 }
 
 export default function WaiPage() {
@@ -26,7 +26,7 @@ export default function WaiPage() {
   }
   return (
     <div className="mx-auto h-[calc(100dvh-150px)] min-h-[520px] max-w-3xl">
-      <WaiChat storeId={d.storeId} action={`/api/wai/${storeCode(d.storeId)}`} storeName={d.storeName} firstName={d.firstName} />
+      <WaiChat storeId={d.storeId} action={`/api/wai/${storeCode(d.storeId)}`} storeName={d.storeName} firstName={d.firstName} editor={d.design ? `${storePath(d.storeId)}/editor` : undefined} />
     </div>
   );
 }
