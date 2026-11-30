@@ -17,6 +17,7 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
 const TITLES: Record<string, { title: string; description: string; icon: IconName; guide?: string; back?: string }> = {
   ads: { title: "Ads", description: "Meta and Google Ads: spend, cost per order and ROAS.", icon: "ads", guide: "ads" },
   inbox: { title: "Inbox", description: "", icon: "inbox" },
+  ai: { title: "Ask AI", description: "Ask about your sales, shipping, RTO and products.", icon: "sparkle" },
   whatsapp: { title: "WhatsApp", description: "Sender verification and automatic messages.", icon: "chat", guide: "whatsapp" },
   payments: { title: "Payments", description: "Payment gateways and the methods customers can choose.", icon: "rupee", guide: "payments" },
   checkout: { title: "Checkout experience", description: "Customer details, payment methods and checkout preferences.", icon: "cart", guide: "checkout" },

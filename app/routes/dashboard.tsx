@@ -21,6 +21,7 @@ import { upcomingDemos } from "~/lib/leads.server";
 import { adminUnread } from "~/lib/admin-inbox.server";
 import { unreadCount } from "~/lib/inbox.server";
 import { ownConnected } from "~/lib/wa-own.server";
+import { aiEnabledFor } from "~/lib/ai.server";
 import { packOf } from "~/lib/business-types";
 import { listPasskeys } from "~/lib/passkeys.server";
 import { PasskeyPrompt } from "~/components/Passkey";
@@ -94,7 +95,7 @@ export async function loader({ request }: LoaderFunctionArgs) {
       isTeam: Boolean(team),
     },
     idleMs: IDLE_MS,
-    stores: list.map((s) => ({ id: s.id, name: s.name, active: s.active, logoUrl: s.logoUrl, domain: s.shopDomain, profitEnabled: s.profitEnabled, storefront: s.storefrontEnabled, platform: s.platform, businessType: s.businessType, usageBilling: s.usageBilling, ownerId: s.ownerId, live: isLive(s), waOwn: ownConnected(s.waOwn) })),
+    stores: list.map((s) => ({ id: s.id, name: s.name, active: s.active, logoUrl: s.logoUrl, domain: s.shopDomain, profitEnabled: s.profitEnabled, storefront: s.storefrontEnabled, platform: s.platform, businessType: s.businessType, usageBilling: s.usageBilling, ownerId: s.ownerId, live: isLive(s), waOwn: ownConnected(s.waOwn), ai: aiEnabledFor(s.id) })),
     selected,
   }, { headers });
 }
@@ -168,6 +169,7 @@ export default function DashboardLayout() {
       { label: "RTO Shield", to: storeHref("rto-shield"), match: /\/rto-shield$|next=rto-shield/, show: true },
       { label: "RTO Suite", to: storeHref("rto"), match: /\/rto$|next=rto\b/, show: true },
     ] },
+    { label: "Ask AI", to: storeHref("ai"), icon: "sparkle", match: /\/ai$|next=ai\b/, show: Boolean(focus?.ai) && may("analytics") },
     { label: "Inbox", to: storeHref("inbox"), icon: "inbox", match: /\/inbox$|next=inbox/, show: ownWa && may("inbox"), badge: inboxUnread || undefined },
     { label: "Team performance", to: storeHref("team-report"), icon: "users", match: /\/team-report$|next=team-report\b/, show: may("team") || may("analytics") },
     { label: "Analytics", to: storeHref("live"), icon: "chart", match: /\/(live|funnel|diagnostics)$|next=(live|funnel|diagnostics)\b/, show: may("analytics"), children: [
