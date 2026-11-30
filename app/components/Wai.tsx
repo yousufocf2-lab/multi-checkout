@@ -1,13 +1,14 @@
 // Wai: the store's AI assistant. WaiChat is the conversation (used on the Wai page and in the floating panel);
 // WaiLauncher is the round button at the bottom right that opens a slim panel, which can be minimised or maximised
 // over the main area (the sidebar stays visible). The chat is kept per store for the browser tab session.
+import { useNavigate } from "@remix-run/react";
 import { useEffect, useRef, useState } from "react";
 import { Icon, type IconName } from "~/components/Icons";
 import { MiniMarkdown } from "~/components/MiniMarkdown";
 import { Spinner } from "~/components/ui";
 
-type Turn = { role: "user" | "assistant"; text: string; error?: boolean; design?: boolean };
-type Reply = { ok: true; text: string; designChanged?: boolean } | { ok: false; error: string };
+type Turn = { role: "user" | "assistant"; text: string; error?: boolean; design?: boolean; link?: { to: string; label: string } };
+type Reply = { ok: true; text: string; designChanged?: boolean; navigate?: string | null; navigateLabel?: string | null } | { ok: false; error: string };
 
 export const WAI_GREEN = "#05524a";
 export const WaiLogo = ({ className = "h-8 w-8" }: { className?: string }) => <img src="/wai-96.png" srcSet="/wai-96.png 1x, /wai-192.png 2x" alt="" className={`${className} shrink-0 select-none`} draggable={false} />;
@@ -57,6 +58,7 @@ export function WaiTyping() {
 }
 
 export function WaiChat({ storeId, action, storeName, firstName, compact = false, editor }: { storeId: number; action: string; storeName: string; firstName?: string; compact?: boolean; editor?: string }) {
+  const navigate = useNavigate();
   const [busy, setBusy] = useState(false);
   const [turns, setTurnsState] = useState<Turn[]>([]);
   const [chatId, setChatId] = useState<string>("");
@@ -107,7 +109,10 @@ export function WaiChat({ storeId, action, storeName, firstName, compact = false
     fetch(action, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ question, history }), signal: AbortSignal.timeout(100_000) })
       .then(async (res) => {
         const r = (await res.json().catch(() => null)) as Reply | null;
-        if (r?.ok) reply({ role: "assistant", text: r.text, design: Boolean(r.designChanged) });
+        if (r?.ok) {
+          reply({ role: "assistant", text: r.text, design: Boolean(r.designChanged), ...(r.navigate ? { link: { to: r.navigate, label: r.navigateLabel ?? "Open page" } } : {}) });
+          if (r.navigate) navigate(r.navigate);
+        }
         else reply({ role: "assistant", text: r && !r.ok ? r.error : "Wai couldn't answer right now. Please try again.", error: true });
       })
       .catch(() => reply({ role: "assistant", text: "Couldn't reach Wai. Check your internet and try again.", error: true }))
@@ -177,6 +182,11 @@ export function WaiChat({ storeId, action, storeName, firstName, compact = false
                   : <WaiLogo className="mt-0.5 h-7 w-7" />}
                 <div className={`min-w-0 flex-1 text-[13.5px] ${t.error ? "text-bad" : "text-ink"}`}>
                   {t.error ? <p className="py-1">{t.text}</p> : <MiniMarkdown text={t.text} />}
+                  {t.link && (
+                    <a href={t.link.to} onClick={(e) => { e.preventDefault(); navigate(t.link!.to); }} className="mt-2 inline-flex items-center gap-1.5 rounded-lg border border-[#05524a]/30 px-3 py-1.5 text-[12.5px] font-semibold text-[#05524a] hover:bg-[#05524a]/5">
+                      <Icon name="arrow" className="h-3.5 w-3.5" />{t.link.label}
+                    </a>
+                  )}
                   {t.design && editor && (
                     <a href={editor} className="mt-2 inline-flex items-center gap-1.5 rounded-lg bg-[#05524a] px-3 py-1.5 text-[12.5px] font-semibold text-white hover:opacity-90">
                       <Icon name="eye" className="h-3.5 w-3.5" />Preview & publish in editor
