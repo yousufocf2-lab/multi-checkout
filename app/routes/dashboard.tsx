@@ -30,6 +30,7 @@ import { pendingConnectCount } from "~/lib/connect.server";
 import { DemoBar, type NextDemo } from "~/components/DemoBar";
 import { FollowUpAlert } from "~/components/FollowUpAlert";
 import { storeIdFromCode, storePath } from "~/lib/store-code";
+import { WaiLauncher } from "~/components/Wai";
 import { startWalletBilling } from "~/lib/wallet-billing.server";
 
 export const links: LinksFunction = () => [
@@ -169,7 +170,7 @@ export default function DashboardLayout() {
       { label: "RTO Shield", to: storeHref("rto-shield"), match: /\/rto-shield$|next=rto-shield/, show: true },
       { label: "RTO Suite", to: storeHref("rto"), match: /\/rto$|next=rto\b/, show: true },
     ] },
-    { label: "Ask AI", to: storeHref("ai"), icon: "sparkle", match: /\/ai$|next=ai\b/, show: Boolean(focus?.ai) && may("analytics") },
+    { label: "Wai", to: storeHref("ai"), icon: "sparkle", match: /\/ai$|next=ai\b/, show: Boolean(focus?.ai) && may("analytics") },
     { label: "Inbox", to: storeHref("inbox"), icon: "inbox", match: /\/inbox$|next=inbox/, show: ownWa && may("inbox"), badge: inboxUnread || undefined },
     { label: "Team performance", to: storeHref("team-report"), icon: "users", match: /\/team-report$|next=team-report\b/, show: may("team") || may("analytics") },
     { label: "Analytics", to: storeHref("live"), icon: "chart", match: /\/(live|funnel|diagnostics)$|next=(live|funnel|diagnostics)\b/, show: may("analytics"), children: [
@@ -356,6 +357,9 @@ export default function DashboardLayout() {
       </main>
 
       {palette && <CommandPalette items={searchable} onClose={() => setPalette(false)} />}
+      {focus?.ai && may("analytics") && !/\/ai$/.test(location.pathname) && (
+        <WaiLauncher key={focus.id} storeId={focus.id} storeName={focus.name} action={`${storePath(focus.id)}/ai`} page={`${storePath(focus.id)}/ai`} firstName={(viewer.name ?? "").split(" ")[0] || undefined} />
+      )}
     </div>
   );
 }

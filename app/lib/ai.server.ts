@@ -1,4 +1,4 @@
-// Store AI assistant ("Ask AI"): answers questions about one store's numbers using read-only tools.
+// Wai, the store AI assistant: answers questions about one store's numbers using read-only tools.
 // Provider (AI_PROVIDER = gemini | anthropic; by default whichever key is set, Gemini first):
 // - Google Gemini (GEMINI_API_KEY; GEMINI_MODEL, default gemini-3.5-flash). On Gemini, customer names are left out of results.
 // - Claude via the Anthropic Messages API (ANTHROPIC_API_KEY; AI_MODEL, default claude-haiku-5-5).
@@ -220,7 +220,7 @@ type Msg = { role: "user" | "assistant"; content: string | Block[] };
 
 function systemPrompt(store: Store) {
   const today = todayIST();
-  return `You are the data assistant inside Growpefy, the dashboard for the online store "${store.name}" (India).
+  return `You are Wai, the AI assistant inside Growpefy, the dashboard for the online store "${store.name}" (India). If asked who you are, say you are Wai, this store's assistant in Growpefy.
 Today is ${today} (India time, Asia/Kolkata). Weeks start on Monday. Money is in Indian rupees (₹).
 Answer questions about this store's orders, sales, shipping, RTO, products, customers' locations and where orders came from, using the tools. Never guess numbers: call a tool and use only what it returns. If the tools can't answer, say so plainly.
 Work out exact dates yourself ("yesterday", "last 7 days" = today and the 6 days before, "this month" = from the 1st to today, "last month" = the whole previous month) and pass them to the tools.
@@ -244,7 +244,7 @@ async function callClaude(store: Store, messages: Msg[]) {
 
 /** One question: runs the tool loop and returns the final answer. History is plain text turns from earlier in the chat. */
 export async function askStoreAI(store: Store, history: ChatTurn[], question: string) {
-  if (!aiEnabledFor(store.id)) throw new Error("AI isn't turned on for this store.");
+  if (!aiEnabledFor(store.id)) throw new Error("Wai isn't turned on for this store.");
   if (aiProvider() === "gemini") return askGemini(store, history, question);
   const messages: Msg[] = [
     ...history.slice(-12).filter((t) => t.text.trim()).map((t) => ({ role: t.role, content: t.text.slice(0, 6000) })),
