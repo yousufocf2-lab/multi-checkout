@@ -18,6 +18,8 @@ function source(storeId: number) {
     union all
     select 'w' || t.id as id, t.type, (-t.amount_paise)::bigint as amount, t.note, t.ref_id, t.created_at
       from wallet_transactions t join wallets w on w.id = t.wallet_id where w.store_id = ${storeId}
+        -- an OTP refunded because the order went to another store is that store's cost, not this one's
+        and not (t.type = 'otp' and exists (select 1 from wallet_transactions m where m.wallet_id = t.wallet_id and m.type = 'otp_moved' and m.ref_id = t.ref_id))
   )`;
 }
 
@@ -44,7 +46,7 @@ export async function messageUsage(storeId: number, range: Range, filter: MsgFil
       left join lateral (
         select coalesce(co.phone, cu.target) as phone_key, coalesce(co.verified_at, cu.verified_at) is not null as verified
         from (select 1) one
-        left join checkout_otps co on co.id = x.ref_id
+        left join checkout_otps co on co.id = replace(x.ref_id, 'moved:', '')
         left join customer_otps cu on cu.id = x.ref_id
       ) o on x.type = 'otp'
       where x.type in (${inList(types)}) and ${when}
@@ -91,7 +93,7 @@ export async function otpReport(storeId: number, range: Range) {
       bool_or(coalesce(co.verified_at, cu.verified_at) is not null) as verified,
       min(x.created_at) as first_at, max(x.created_at) as last_at
     from ${source(storeId)} x
-    left join checkout_otps co on co.id = x.ref_id
+    left join checkout_otps co on co.id = replace(x.ref_id, 'moved:', '')
     left join customer_otps cu on cu.id = x.ref_id
     where x.type = 'otp' and x.created_at >= ${since.toISOString()}::timestamptz and x.created_at < ${until.toISOString()}::timestamptz
     group by 1, 2 order by max(x.created_at) desc`)) as unknown as { phone: string | null; place: string; sends: number; paise: string | number; verified: boolean; first_at: string | Date; last_at: string | Date }[];

@@ -7,7 +7,7 @@ export const DEFAULT_RATES: WalletRates = { saleFeeBps: 100, otp: 100, waConfirm
 
 export type TxType = "recharge" | "sale_fee" | "otp" | "wa_confirm" | "wa_tracking" | "wa_promo" | "wa_reply" | "wa_followup" | "wa_recovery" | "refund_reversal" | "manual_credit" | "manual_debit"
   | "dropship_product" | "dropship_shipping" | "dropship_packing" | "dropship_rto" | "dropship_refund"
-  | "plan_fee" | "hosting" | "bill_settled";
+  | "plan_fee" | "hosting" | "bill_settled" | "otp_moved";
 export type UsageType = "otp" | "wa_confirm" | "wa_tracking" | "wa_promo" | "wa_reply" | "wa_followup" | "wa_recovery";
 
 export const TX_LABELS: Record<TxType, string> = {
@@ -31,6 +31,7 @@ export const TX_LABELS: Record<TxType, string> = {
   plan_fee: "Monthly plan",
   hosting: "Hosting (server usage)",
   bill_settled: "Earlier bill settled",
+  otp_moved: "OTP refunded (order placed on another store)",
 };
 
 export const USAGE_RATE_KEY: Record<UsageType, keyof WalletRates> = { otp: "otp", wa_confirm: "waConfirm", wa_tracking: "waTracking", wa_promo: "waPromo", wa_reply: "waReply", wa_followup: "waFollowup", wa_recovery: "waRecovery" };

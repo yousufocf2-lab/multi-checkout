@@ -23,6 +23,7 @@ import { clientIp, finalizeOrder, newOrderId } from "~/lib/orders.server";
 import { geoFromHeaders } from "~/lib/geo.server";
 import { withSource } from "~/lib/order-source.server";
 import { fromMetaAd, OUTSOURCE_TAG, routeTarget, takeSourceStock } from "~/lib/order-route.server";
+import { moveRoutedOtps } from "~/lib/otp-move.server";
 import { dropshipBlock } from "~/lib/dropship.server";
 import {
   bankOfferEstimate, computePricing, formatINR, lineOff, mixBlocksPayment, mixTitle,
@@ -407,6 +408,8 @@ export async function action({ request, params }: ActionFunctionArgs) {
     .returning();
   if (routedTo) {
     console.log(`[route] order ${order.id} → store ${routedTo.id}`);
+    // The OTP codes of this checkout are charged to the store that got the order
+    void moveRoutedOtps(order.id).catch((e) => console.error("[otp-move]", e instanceof Error ? e.message : e));
     await takeSourceStock(store.id, order.items);
     await finalizeOrder(routedTo, order, { status: "cod_placed" });
     return fd.get("embed") === "1" ? json({ top: `${checkoutBaseUrl(store)}/order/${order.id}` }) : redirect(`/order/${order.id}`);
