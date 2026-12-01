@@ -112,7 +112,7 @@ export function otpReportPdf(d: { store: string; label: string; rows: OtpRow[]; 
     });
     y += 56;
     const notes = [
-      "OTP: the first code of a request is charged; the first resend to the same number (within 15 minutes) is free; every resend after that is charged.",
+      "OTP: codes sent to the same number within 15 minutes are one request; Codes shows every send, Cost what was charged.",
       "Order by order: an order's OTP is the codes its customer's number got during checkout; WhatsApp is every message sent for that order.",
       "Spend with no order (codes that never turned into an order, messages not tied to one) is the last line of the first table.",
     ];
@@ -138,7 +138,7 @@ export function otpReportPdf(d: { store: string; label: string; rows: OtpRow[]; 
     table([{ k: "Order", w: 62 }, { k: "Date", w: 70 }, { k: "Customer", w: 110 }, { k: "OTP (codes · ₹)", w: 70, a: "center" }, { k: "WhatsApp", w: 150 }, { k: "Total", w: 52, a: "right" }], oRows);
 
     // ---------- 2. OTP by number ----------
-    section("2 · OTP number by number", `${numbers} number${numbers === 1 ? "" : "s"}, ${codes} codes (resends included; a free resend costs ₹0).`);
+    section("2 · OTP number by number", `${numbers} number${numbers === 1 ? "" : "s"}, ${codes} codes (resends included).`);
     if (d.rows.length) table(
       [{ k: "#", w: 18 }, { k: "Mobile", w: 78 }, { k: "Where", w: 46 }, { k: "Codes", w: 34, a: "center" }, { k: "Verified", w: 40, a: "center" }, { k: "Order", w: 96 }, { k: "When", w: 96 }, { k: "Cost", w: 42, a: "right" }],
       d.rows.map((r, i) => ({

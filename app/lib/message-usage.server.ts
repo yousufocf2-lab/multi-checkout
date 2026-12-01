@@ -57,10 +57,11 @@ export async function messageUsage(storeId: number, range: Range, filter: MsgFil
   // Every send is still charged; the row shows how many went and the total.
   const rows = (await db.execute(sql`
     with x as (
-      select x.*, o.phone_key, o.verified
+      select x.*, o.phone_key, o.verified, o.kind
       from (${source(storeId)} union all ${freeSends(storeId)}) x
       left join lateral (
-        select coalesce(co.phone, cu.target) as phone_key, coalesce(co.verified_at, cu.verified_at) is not null as verified
+        select coalesce(co.phone, cu.target) as phone_key, coalesce(co.verified_at, cu.verified_at) is not null as verified,
+          case when co.id is not null then 'c' when cu.id is not null then 'l' else 'x' end as kind
         from (select 1) one
         left join checkout_otps co on co.id = replace(x.ref_id, 'moved:', '')
         left join customer_otps cu on cu.id = x.ref_id
@@ -68,7 +69,7 @@ export async function messageUsage(storeId: number, range: Range, filter: MsgFil
       where x.type in (${inList(types)}) and ${when}
     ),
     k as (
-      select x.*, case when x.type = 'otp' then x.type || ':' || coalesce(x.phone_key, x.note, x.id) || ':' || coalesce(split_part(x.note, ' ', 1), '') else x.id end as gkey
+      select x.*, case when x.type = 'otp' then x.type || ':' || coalesce(right(regexp_replace(x.phone_key, '\\D', '', 'g'), 10), x.note, x.id) || ':' || coalesce(x.kind, '') else x.id end as gkey
       from x
     ),
     b as (
@@ -78,7 +79,8 @@ export async function messageUsage(storeId: number, range: Range, filter: MsgFil
     g as (
       select b.*, sum(b.brk) over (partition by b.gkey order by b.created_at, b.id rows unbounded preceding) as grp from b
     )
-    select min(g.id) as id, min(g.type) as type, min(g.note) as note, min(g.ref_id) as ref_id,
+    select min(g.id) as id, min(g.type) as type,
+      coalesce(min(g.note), case when min(g.kind) = 'l' then 'Login OTP to +91 ' else 'OTP to +91 ' end || left(right(regexp_replace(min(g.phone_key), '\\D', '', 'g'), 10), 2) || 'xxxxxx' || right(min(g.phone_key), 2)) as note, min(g.ref_id) as ref_id,
       min(g.created_at) as created_at, max(g.created_at) as last_at, count(*)::int as sends,
       sum(g.amount)::bigint as amount, count(*) filter (where g.amount = 0)::int as free, bool_or(coalesce(g.verified, false)) as verified, bool_or(g.type = 'otp' and g.phone_key is not null) as known
     from g group by g.gkey, g.grp
