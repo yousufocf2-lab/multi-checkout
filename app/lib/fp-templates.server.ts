@@ -33,23 +33,17 @@ export async function submitFpTemplates() {
     const body = (text: string, ex: string[]) => ({ type: "BODY", text, example: { body_text: [ex] } });
 
     const templates = [
-      { name: "fp_order_confirmed", components: [imageHeader, body(
-        "Hi {{1}}, Fusion Prime chunne ke liye dil se shukriya! 🎉\n\nAapka order {{2}} confirm ho gaya hai.\n🛍️ Product: {{3}}\n💰 Amount: {{4}}\n\n📦 Hum aapka order dhyan se pack karke jaldi bhej rahe hain. Ship hote hi tracking link isi WhatsApp par milega.",
-        ["Santu", "#34670", "CiberModa AI-Core Smartwatch", "₹1,799 (Cash on Delivery)"]), footer] },
-      { name: "fp_order_shipped", components: [imageHeader, body(
-        "Good news {{1}}! 🚚 Aapka order ship ho gaya hai.\n\n🛍️ {{2}}\n🧾 Order: {{3}}\n📦 Courier: {{4}} | AWB: {{5}}\n📅 Expected delivery: {{6}}\n\nNeeche button se apna parcel live track karein.",
-        ["Santu", "CiberModa AI-Core Smartwatch", "#34670", "Delhivery", "45596510118182", "4 Dec"]), footer, track] },
       { name: "fp_order_in_city", components: [body(
-        "{{1}}, aapka Fusion Prime parcel aapke shehar {{2}} pahunch gaya hai! 📍\n\nOrder {{3}} jaldi hi delivery ke liye niklega. Kripya apna phone switched on rakhein, delivery partner aapko call kar sakte hain.",
+        "Hi {{1}}, aapka Fusion Prime parcel aapke shehar {{2}} pahunch gaya hai! 📍\n\nOrder {{3}} jaldi hi delivery ke liye niklega. Kripya apna phone switched on rakhein, delivery partner aapko call kar sakte hain.",
         ["Santu", "Patna", "#34670"]), footer, track] },
       { name: "fp_out_for_delivery", components: [imageHeader, body(
-        "{{1}}, aaj aapka Fusion Prime order deliver hoga! 🛵\n\n🛍️ {{2}}\n🧾 Order: {{3}}\n💵 Payment: {{4}}\n\n📞 Delivery partner kisi naye number se call kar sakte hain, kripya call zaroor uthayein.",
+        "Hi {{1}}, aaj aapka Fusion Prime order deliver hoga! 🛵\n\n🛍️ {{2}}\n🧾 Order: {{3}}\n💵 Payment: {{4}}\n\n📞 Delivery partner kisi naye number se call kar sakte hain, kripya call zaroor uthayein.",
         ["Santu", "CiberModa AI-Core Smartwatch", "#34670", "₹1,799 cash ya UPI se delivery par"]), footer, track] },
       { name: "fp_ofd_check", components: [body(
-        "{{1}}, kya aapko aaj aapka Fusion Prime parcel (order {{2}}) mil gaya? 📦\n\nAbhi tak nahi mila ho to neeche se batayein, hum turant courier se baat karenge.",
+        "Hi {{1}}, kya aapko aaj aapka Fusion Prime parcel (order {{2}}) mil gaya? 📦\n\nAbhi tak nahi mila ho to neeche se batayein, hum turant courier se baat karenge.",
         ["Santu", "#34670"]), footer, { type: "BUTTONS", buttons: ["Parcel mil gaya", "Delivery boy ka call aaya", "Koi call nahi aaya", "Delivery boy ne mana kiya", "Kahin aur bula raha hai"].map((text) => ({ type: "QUICK_REPLY", text })) }] },
       { name: "fp_order_delivered", components: [imageHeader, body(
-        "{{1}}, aapka {{2}} deliver ho gaya! 🎉 Fusion Prime family me aapka swagat hai.\n\nProduct chalane me koi madad chahiye, ya warranty se juda koi sawal ho, to bas isi number par message karein. Hum yahin hain! 💙",
+        "Hi {{1}}, aapka {{2}} deliver ho gaya! 🎉 Fusion Prime family me aapka swagat hai.\n\nProduct chalane me koi madad chahiye, ya warranty se juda koi sawal ho, to bas isi number par message karein. Hum yahin hain! 💙",
         ["Santu", "CiberModa AI-Core Smartwatch"]), footer] },
     ];
     for (const t of templates) {
