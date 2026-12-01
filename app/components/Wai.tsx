@@ -164,7 +164,7 @@ export function WaiChat({ storeId, action, storeName, firstName, compact = false
       </div>
       {showList && (
         <div className="absolute inset-x-0 bottom-0 top-[45px] z-10 flex flex-col bg-surface">
-          <div className="scroll-thin min-h-0 flex-1 overflow-y-auto p-2">
+          <div className="scroll-thin min-h-0 flex-1 overflow-y-auto overscroll-contain p-2">
             {chats.length === 0 && <p className="px-3 py-8 text-center text-[13px] text-ink-faint">No chats yet</p>}
             {chats.map((c) => (
               <div key={c.id} className={`group flex items-center gap-1 rounded-xl ${c.id === chatId ? "bg-[#05524a]/10" : "hover:bg-paper"}`}>
@@ -182,7 +182,7 @@ export function WaiChat({ storeId, action, storeName, firstName, compact = false
           </div>
         </div>
       )}
-      <div className={`scroll-thin min-h-0 flex-1 overflow-y-auto ${compact ? "px-4" : "px-1"} pb-3`}>
+      <div className={`scroll-thin min-h-0 flex-1 overflow-y-auto overscroll-contain ${compact ? "px-4" : "px-1"} pb-3`}>
         {empty ? (
           <div className={`flex min-h-full flex-col items-center justify-center text-center ${compact ? "py-5" : "py-8"}`}>
             <WaiLogo className={compact ? "h-12 w-12" : "h-16 w-16"} />
@@ -265,7 +265,7 @@ export function WaiChat({ storeId, action, storeName, firstName, compact = false
             onChange={(e) => setText(e.target.value)}
             onPaste={(e) => { if (e.clipboardData.files.length) { e.preventDefault(); addFiles(e.clipboardData.files); } }}
             onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); send(text); } }}
-            className="no-focus-outline max-h-40 min-h-[40px] flex-1 resize-none border-0 bg-transparent px-2 py-2 text-[13.5px] shadow-none outline-none ring-0 placeholder:text-ink-faint focus:border-0 focus:shadow-none focus:outline-none focus:ring-0" />
+            className="no-focus-outline max-h-40 min-h-[40px] flex-1 resize-none border-0 bg-transparent px-2 py-2 text-[13.5px] shadow-none outline-none ring-0 placeholder:text-ink-faint focus:border-0 focus:shadow-none focus:outline-none focus:ring-0 max-sm:text-[16px]" />
           <button type="button" onClick={() => send(text)} disabled={busy || (!text.trim() && !files.length)} aria-label="Ask Wai"
             className="mb-1 grid h-9 w-9 shrink-0 place-items-center rounded-xl bg-[#05524a] text-white transition hover:opacity-90 disabled:bg-paper-sunk disabled:text-ink-faint">
             {busy ? <Spinner /> : <Icon name="send" className="h-4 w-4" />}
@@ -282,6 +282,57 @@ export function WaiChat({ storeId, action, storeName, firstName, compact = false
 type Mode = "closed" | "open" | "min" | "max";
 const MODE_KEY = "gp_wai_mode";
 
+const POS_KEY = "gp_wai_pos";
+/**
+ * Wai's button sits bottom-right; hold it (about 0.3 s, or press and move on a mouse) and drag it anywhere.
+ * The spot is kept per browser as a distance from the bottom-right corner, kept inside the screen.
+ */
+function useDragPos() {
+  const [pos, setPos] = useState<{ r: number; b: number }>({ r: 20, b: 20 });
+  const st = useRef<{ x: number; y: number; r: number; b: number; armed: boolean; moved: boolean; timer: number | null; id: number } | null>(null);
+  const clamp = (p: { r: number; b: number }) => ({
+    r: Math.min(Math.max(8, p.r), Math.max(8, window.innerWidth - 72)),
+    b: Math.min(Math.max(8, p.b), Math.max(8, window.innerHeight - 72)),
+  });
+  useEffect(() => {
+    try { const v = JSON.parse(localStorage.getItem(POS_KEY) ?? "null"); if (v && typeof v.r === "number" && typeof v.b === "number") setPos(clamp(v)); } catch { /* storage off */ }
+    const fit = () => setPos((p) => clamp(p));
+    window.addEventListener("resize", fit);
+    return () => window.removeEventListener("resize", fit);
+  }, []);
+  const end = () => { const s = st.current; if (s?.timer) window.clearTimeout(s.timer); };
+  return {
+    style: { right: pos.r, bottom: pos.b } as React.CSSProperties,
+    handlers: (onTap: () => void) => ({
+      onPointerDown: (e: React.PointerEvent<HTMLElement>) => {
+        if (e.button !== 0) return;
+        const touch = e.pointerType !== "mouse";
+        st.current = { x: e.clientX, y: e.clientY, r: pos.r, b: pos.b, armed: !touch, moved: false, timer: null, id: e.pointerId };
+        // On touch a short hold starts the drag (so a normal swipe/tap still works)
+        if (touch) st.current.timer = window.setTimeout(() => { if (st.current) { st.current.armed = true; try { navigator.vibrate?.(15); } catch { /* no vibrate */ } } }, 300);
+        try { e.currentTarget.setPointerCapture(e.pointerId); } catch { /* old browser */ }
+      },
+      onPointerMove: (e: React.PointerEvent<HTMLElement>) => {
+        const s = st.current;
+        if (!s) return;
+        const dx = e.clientX - s.x, dy = e.clientY - s.y;
+        if (!s.armed) { if (Math.hypot(dx, dy) > 10) { end(); st.current = null; } return; }
+        if (!s.moved && Math.hypot(dx, dy) < 5) return;
+        s.moved = true;
+        setPos(clamp({ r: s.r - dx, b: s.b - dy }));
+      },
+      onPointerUp: () => {
+        const s = st.current;
+        end(); st.current = null;
+        if (s?.moved) { setPos((p) => { try { localStorage.setItem(POS_KEY, JSON.stringify(p)); } catch { /* storage off */ } return p; }); return; }
+        onTap();
+      },
+      onPointerCancel: () => { end(); st.current = null; },
+      onContextMenu: (e: React.MouseEvent) => e.preventDefault(),
+    }),
+  };
+}
+
 export function WaiLauncher({ storeId, action, page, storeName, firstName, editor, beforeSend, onDesignChange, maxClass }: { storeId: number; action: string; page: string; storeName: string; firstName?: string; editor?: string; maxClass?: string } & Hooks) {
   const [mode, setModeState] = useState<Mode>("closed");
   useEffect(() => { try { const m = sessionStorage.getItem(MODE_KEY) as Mode | null; if (m && m !== "closed") setModeState(m); } catch { /* storage off */ } }, []);
@@ -293,10 +344,21 @@ export function WaiLauncher({ storeId, action, page, storeName, firstName, edito
     return () => window.removeEventListener("keydown", esc);
   }, [mode]);
 
+  useEffect(() => {
+    if (mode !== "max" && mode !== "open") return;
+    if (mode === "open" && !window.matchMedia("(max-width: 639px)").matches) return;
+    const html = document.documentElement, body = document.body;
+    const prev = [html.style.overflow, body.style.overflow, body.style.overscrollBehavior];
+    html.style.overflow = "hidden"; body.style.overflow = "hidden"; body.style.overscrollBehavior = "none";
+    return () => { [html.style.overflow, body.style.overflow, body.style.overscrollBehavior] = prev; };
+  }, [mode]);
+  const drag = useDragPos();
+
   if (mode === "closed") {
     return (
-      <button type="button" onClick={() => setMode("open")} aria-label="Open Wai" title="Ask Wai"
-        className="group fixed bottom-5 right-5 z-40 rounded-[18px] shadow-[0_10px_30px_-8px_rgba(5,82,74,.55)] transition hover:-translate-y-0.5 hover:shadow-[0_14px_34px_-8px_rgba(5,82,74,.65)] focus:outline-none focus-visible:ring-4 focus-visible:ring-[#05524a]/30">
+      <button type="button" {...drag.handlers(() => setMode("open"))} aria-label="Open Wai (hold to move)" title="Ask Wai · hold and drag to move"
+        style={drag.style}
+        className="group fixed z-40 touch-none select-none rounded-[18px] shadow-[0_10px_30px_-8px_rgba(5,82,74,.55)] transition hover:-translate-y-0.5 hover:shadow-[0_14px_34px_-8px_rgba(5,82,74,.65)] focus:outline-none focus-visible:ring-4 focus-visible:ring-[#05524a]/30">
         <WaiLogo className="h-14 w-14" />
         <span className="pointer-events-none absolute right-full top-1/2 mr-3 -translate-y-1/2 whitespace-nowrap rounded-lg bg-ink px-2.5 py-1 text-xs font-medium text-white opacity-0 shadow transition group-hover:opacity-100">Ask Wai</span>
       </button>
@@ -304,8 +366,8 @@ export function WaiLauncher({ storeId, action, page, storeName, firstName, edito
   }
   if (mode === "min") {
     return (
-      <button type="button" onClick={() => setMode("open")}
-        className="fixed bottom-5 right-5 z-40 flex items-center gap-2.5 rounded-2xl border border-rule bg-surface py-2 pl-2 pr-4 shadow-[0_10px_30px_-10px_rgba(16,24,40,.35)] transition hover:-translate-y-0.5">
+      <button type="button" {...drag.handlers(() => setMode("open"))} style={drag.style}
+        className="fixed z-40 flex touch-none select-none items-center gap-2.5 rounded-2xl border border-rule bg-surface py-2 pl-2 pr-4 shadow-[0_10px_30px_-10px_rgba(16,24,40,.35)] transition hover:-translate-y-0.5">
         <WaiLogo className="h-8 w-8" />
         <span className="text-left"><span className="block text-[13px] font-semibold leading-tight">Wai</span><span className="block text-[11px] text-ink-faint">Tap to continue</span></span>
       </button>
