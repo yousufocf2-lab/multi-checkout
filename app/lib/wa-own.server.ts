@@ -10,7 +10,7 @@ import { and, eq, sql } from "drizzle-orm";
 import { db, stores, waConversations, waMessages, type Store, type WaOwn } from "~/db.server";
 import { seal, unseal } from "./couriers/common.server";
 
-const GRAPH = "https://graph.facebook.com/v21.0";
+const GRAPH = "https://graph.facebook.com/v23.0";
 
 /** True once the store's own number is connected (safe to call in loaders; reads no secrets). */
 export const ownConnected = (w: WaOwn | null | undefined) => Boolean(w?.phoneNumberId && w?.token && w?.connectedAt);
@@ -39,7 +39,7 @@ async function graph(path: string, token: string, init?: { method?: string; body
 /** Checks the details with Meta, subscribes the app to the number's messages and saves everything. */
 export async function connectOwn(store: Store, input: { phoneNumberId: string; wabaId: string; token: string; appSecret: string }) {
   const phoneNumberId = input.phoneNumberId.replace(/\D/g, "");
-  const wabaId = input.wabaId.replace(/\D/g, "");
+  let wabaId = input.wabaId.replace(/\D/g, "");
   const prev = store.waOwn ?? {};
   // Leaving the token / secret empty keeps the saved one (so they never have to be shown again)
   const token = input.token.trim() || unseal(prev.token);
@@ -50,8 +50,29 @@ export async function connectOwn(store: Store, input: { phoneNumberId: string; w
 
   const num = await graph(`${phoneNumberId}?fields=display_phone_number,verified_name,quality_rating`, token);
   if (!num.ok) return { ok: false as const, error: `Meta didn't accept these details: ${num.error}` };
-  const sub = await graph(`${wabaId}/subscribed_apps`, token, { method: "POST" });
-  if (!sub.ok) return { ok: false as const, error: `Number found, but Meta didn't let us subscribe to its messages: ${sub.error}. Check the WhatsApp Business Account ID and that the token has whatsapp_business_messaging and whatsapp_business_management.` };
+  // Which WhatsApp accounts this token may manage (Meta lists them per permission)
+  const dbg = await graph(`debug_token?input_token=${encodeURIComponent(token)}`, token);
+  const scopes = ((dbg.j.data as { granular_scopes?: { scope: string; target_ids?: string[] }[] } | undefined)?.granular_scopes ?? []);
+  const manageIds = scopes.find((g) => g.scope === "whatsapp_business_management")?.target_ids ?? [];
+  const scopeNames = scopes.map((g) => g.scope);
+  console.log(`[wa-own] store ${store.id}: connect phone ${phoneNumberId} waba ${wabaId}; token scopes ${JSON.stringify(scopes)}`);
+  let sub = await graph(`${wabaId}/subscribed_apps`, token, { method: "POST" });
+  if (!sub.ok && manageIds.length && !manageIds.includes(wabaId)) {
+    // The ID typed in isn't the account the token was given: try the one Meta says it has
+    for (const id of manageIds) {
+      const again = await graph(`${id}/subscribed_apps`, token, { method: "POST" });
+      if (again.ok) { wabaId = id; sub = again; break; }
+    }
+  }
+  if (!sub.ok) {
+    console.log(`[wa-own] store ${store.id}: subscribe failed: ${sub.error}`);
+    const why = !scopeNames.includes("whatsapp_business_management")
+      ? "The token doesn't have the whatsapp_business_management permission. Generate a new token and tick it."
+      : !manageIds.length
+        ? "The token has the permission, but no WhatsApp account is attached to it. In System users → Assign assets, give this system user the WhatsApp account with full access, then generate a new token."
+        : `The token can manage WhatsApp account ID ${manageIds.join(", ")}, not ${wabaId}. Put that ID in "WhatsApp Business Account ID".`;
+    return { ok: false as const, error: `Number found, but Meta didn't let us subscribe to its messages (${sub.error}). ${why}` };
+  }
 
   const next: WaOwn = {
     ...prev, phoneNumberId, wabaId, token: seal(token), appSecret: seal(appSecret),
