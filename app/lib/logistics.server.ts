@@ -358,6 +358,13 @@ export async function shipmentSummary(storeId: number, w?: DateWindow) {
   return Object.fromEntries(rows.map((r) => [r.s, Number(r.n)])) as Partial<Record<ShipStatus, number>>;
 }
 
+/** Total value of the delivered orders in the window (paise). */
+export async function deliveredValue(storeId: number, w?: DateWindow) {
+  const [r] = await db.select({ v: sql<string>`coalesce(sum(${orders.total}), 0)` }).from(orders)
+    .where(and(eq(orders.storeId, storeId), eq(orders.shipStatus, "delivered"), w ? inWindow(w) : gt(orders.createdAt, new Date(Date.now() - LOOKBACK_DAYS * 86400_000))));
+  return Number(r?.v ?? 0);
+}
+
 /**
  * Delivery per label design (orders.label_style) in the window: marketplace (new), classic (first design),
  * courier (the courier's own label), none (label not printed from Growpefy). Cancelled shipments left out.
