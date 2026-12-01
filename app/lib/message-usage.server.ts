@@ -18,6 +18,8 @@ function source(storeId: number) {
     union all
     select 'w' || t.id as id, t.type, (-t.amount_paise)::bigint as amount, t.note, t.ref_id, t.created_at
       from wallet_transactions t join wallets w on w.id = t.wallet_id where w.store_id = ${storeId}
+        -- old monthly-plan usage copied into the wallet (21 Nov 2026) is already counted from billing_usage
+        and t.ref_type <> 'billing_usage'
   )`;
 }
 
