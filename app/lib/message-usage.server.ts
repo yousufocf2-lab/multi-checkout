@@ -79,3 +79,36 @@ export async function messageUsage(storeId: number, range: Range, filter: MsgFil
     page: Math.max(1, page),
   };
 }
+
+/** OTP spend per number for a date range (the PDF): where the codes went, sends, verified, and whether that number ordered. */
+export async function otpReport(storeId: number, range: Range) {
+  const since = new Date(`${range.since}T00:00:00+05:30`);
+  const until = new Date(`${addDays(range.until, 1)}T00:00:00+05:30`);
+  const rows = (await db.execute(sql`
+    select coalesce(co.phone, cu.target, x.note) as phone,
+      case when co.id is not null then 'Checkout' when cu.id is not null then 'Login' else 'Other' end as place,
+      count(*)::int as sends, coalesce(sum(x.amount), 0)::bigint as paise,
+      bool_or(coalesce(co.verified_at, cu.verified_at) is not null) as verified,
+      min(x.created_at) as first_at, max(x.created_at) as last_at
+    from ${source(storeId)} x
+    left join checkout_otps co on co.id = x.ref_id
+    left join customer_otps cu on cu.id = x.ref_id
+    where x.type = 'otp' and x.created_at >= ${since.toISOString()}::timestamptz and x.created_at < ${until.toISOString()}::timestamptz
+    group by 1, 2 order by max(x.created_at) desc`)) as unknown as { phone: string | null; place: string; sends: number; paise: string | number; verified: boolean; first_at: string | Date; last_at: string | Date }[];
+  const key = (p: string | null) => String(p ?? "").replace(/\D/g, "").slice(-10);
+  const phones = [...new Set(rows.map((r) => key(r.phone)).filter((p) => p.length === 10))];
+  // Orders those numbers placed in the same period (up to a day after, for a code sent late at night)
+  const ords = phones.length ? (await db.execute(sql`
+    select right(regexp_replace(o.customer->>'phone', '\\D', '', 'g'), 10) as phone, coalesce(o.shopify_order_name, '#' || upper(right(o.id, 6))) as name, o.status
+    from orders o where o.store_id = ${storeId} and o.status in ('paid', 'cod_placed', 'cancelled')
+      and o.created_at >= ${since.toISOString()}::timestamptz and o.created_at < ${new Date(until.getTime() + 86400_000).toISOString()}::timestamptz
+      and right(regexp_replace(o.customer->>'phone', '\\D', '', 'g'), 10) in (${sql.join(phones.map((p) => sql`${p}`), sql`, `)})
+    order by o.created_at`)) as unknown as { phone: string; name: string; status: string }[] : [];
+  const byPhone = new Map<string, string[]>();
+  for (const o of ords) byPhone.set(o.phone, [...(byPhone.get(o.phone) ?? []), `${o.name}${o.status === "cancelled" ? " (cancelled)" : ""}`]);
+  return rows.map((r) => ({
+    phone: r.phone ?? "Unknown", place: r.place, sends: Number(r.sends), paise: Number(r.paise), verified: Boolean(r.verified),
+    firstAt: new Date(r.first_at).toISOString(), lastAt: new Date(r.last_at).toISOString(),
+    orders: byPhone.get(key(r.phone)) ?? [],
+  }));
+}

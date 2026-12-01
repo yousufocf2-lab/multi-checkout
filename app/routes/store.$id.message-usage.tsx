@@ -1,7 +1,7 @@
 // Settings → Messages & OTP: what OTP and WhatsApp messages cost, at the store's rates, with a full list.
 import type { LoaderFunctionArgs } from "@remix-run/node";
 import { json } from "@remix-run/node";
-import { Link, useLoaderData, useSearchParams } from "@remix-run/react";
+import { Link, useLoaderData, useLocation, useSearchParams } from "@remix-run/react";
 import { Icon } from "~/components/Icons";
 import { RangePicker } from "~/components/Overview";
 import { PageHeader } from "~/components/ui";
@@ -32,6 +32,7 @@ const DOT: Record<MsgGroup, string> = { otp: "#2563eb", transactional: "#0B5D4B"
 export default function MessageUsage() {
   const d = useLoaderData<typeof loader>();
   const [params] = useSearchParams();
+  const loc = useLocation();
   const href = (patch: Record<string, string | null>) => {
     const p = new URLSearchParams(params);
     for (const [k, v] of Object.entries(patch)) v == null ? p.delete(k) : p.set(k, v);
@@ -45,7 +46,13 @@ export default function MessageUsage() {
     <div className="mx-auto w-full max-w-6xl space-y-5 pb-8">
       <PageHeader title="Messages & OTP" icon="chat"
         description="What OTP codes and WhatsApp messages cost, at your rates, for the dates you pick."
-        actions={<RangePicker current={d.range} align="right" />} />
+        actions={<div className="flex flex-wrap items-center gap-2">
+          <a href={`${loc.pathname}/otp-pdf${params.toString() ? `?${params}` : ""}`} download
+            className="btn-secondary inline-flex h-9 items-center gap-1.5 px-3 text-[13px]" title="Number-by-number OTP spend for these dates">
+            <svg viewBox="0 0 16 16" className="h-4 w-4" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden><path d="M8 2.5v8M4.5 7 8 10.5 11.5 7M3 13.5h10" /></svg>OTP report (PDF)
+          </a>
+          <RangePicker current={d.range} align="right" />
+        </div>} />
 
       {/* Totals for the period */}
       <section className="panel overflow-hidden p-0">
