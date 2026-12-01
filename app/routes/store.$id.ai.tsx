@@ -10,7 +10,7 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
   const viewer = await requireViewer(request);
   const store = await requireStore(viewer, params.id);
   const firstName = (viewer.role === "admin" ? viewer.staff?.name ?? viewer.name : viewer.member?.name ?? viewer.name ?? "").split(" ")[0] ?? "";
-  return json({ storeId: store.id, storeName: store.name, on: aiEnabledFor(store.id), allowed: can(viewer, "analytics"), firstName, design: can(viewer, "online_store") && store.platform === "growpefy" });
+  return json({ storeId: store.id, storeName: store.name, on: aiEnabledFor(store), allowed: can(viewer, "analytics"), firstName, design: can(viewer, "online_store") && store.platform === "growpefy" });
 }
 
 export default function WaiPage() {

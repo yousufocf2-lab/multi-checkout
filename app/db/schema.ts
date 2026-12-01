@@ -221,6 +221,7 @@ export type AccountSettings = {
 };
 
 export const stores = pgTable("stores", {
+    aiSettings: jsonb("ai_settings").$type<AiSettings>().notNull().default({}), // Wai: on/off and question limits (super admin)
   id: serial("id").primaryKey(),
   ownerId: integer("owner_id").references((): AnyPgColumn => users.id, { onDelete: "set null" }),
   slug: text("slug").notNull().unique(),
@@ -813,6 +814,9 @@ export type WaAlertState = {
 };
 /** Store's own-number order alerts: on/off, from when, which products, banner per message. */
 export type WaAlertConfig = { on?: boolean; since?: string; products?: { id: string; title: string; image: string | null }[]; banners?: { confirmed?: string; shipped?: string; ofd?: string } };
+
+/** Wai for a store (super admin): on/off, and max questions per day / month (0 or empty = no limit). */
+export type AiSettings = { on?: boolean; daily?: number; monthly?: number };
 
 export type CallCartLine = { variantId: string | null; productId?: string; title: string; variantTitle: string | null; image: string | null; quantity: number; pricePaise: number; listPaise: number; basePaise?: number };
 
@@ -1826,3 +1830,14 @@ export const usageBills = pgTable("usage_bills", {
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
 }, (t) => [index("usage_bills_store_idx").on(t.storeId, t.periodStart)]);
 export type UsageBill = typeof usageBills.$inferSelect;
+
+/** Wai questions and tokens per store per day (IST). */
+export const aiUsage = pgTable("ai_usage", {
+  storeId: integer("store_id").notNull(),
+  day: date("day").notNull(),
+  questions: integer("questions").notNull().default(0),
+  tokensIn: bigint("tokens_in", { mode: "number" }).notNull().default(0),
+  tokensOut: bigint("tokens_out", { mode: "number" }).notNull().default(0),
+  cacheRead: bigint("cache_read", { mode: "number" }).notNull().default(0),
+  cacheWrite: bigint("cache_write", { mode: "number" }).notNull().default(0),
+}, (t) => ({ pk: primaryKey({ columns: [t.storeId, t.day] }) }));

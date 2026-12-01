@@ -3,6 +3,7 @@ import type { ActionFunctionArgs } from "@remix-run/node";
 import { json } from "@remix-run/node";
 import { askStoreAI, aiEnabledFor, type ChatTurn } from "~/lib/ai.server";
 import { readFiles } from "~/lib/ai-files.server";
+import { aiLimitReached, recordAiUsage } from "~/lib/ai-usage.server";
 import { describePage } from "~/lib/ai-nav.server";
 import { can, requireStore, requireViewer } from "~/lib/auth.server";
 
@@ -12,7 +13,9 @@ export async function action({ request, params }: ActionFunctionArgs) {
   const viewer = await requireViewer(request);
   const store = await requireStore(viewer, params.id);
   if (!can(viewer, "analytics")) return json({ ok: false as const, error: "You don't have access to store reports." }, { status: 403 });
-  if (!aiEnabledFor(store.id)) return json({ ok: false as const, error: "Wai isn't turned on for this store yet." }, { status: 400 });
+  if (!aiEnabledFor(store)) return json({ ok: false as const, error: "Wai isn't turned on for this store yet." }, { status: 400 });
+  const limit = await aiLimitReached(store);
+  if (limit) return json({ ok: false as const, error: limit }, { status: 429 });
   let body: { question?: string; history?: ChatTurn[]; page?: string } = {};
   let uploads: File[] = [];
   if ((request.headers.get("content-type") ?? "").includes("multipart/form-data")) {
@@ -35,12 +38,13 @@ export async function action({ request, params }: ActionFunctionArgs) {
       here: await describePage(store.id, body.page), files: read.parts, design, nav, by, products: own && can(viewer, "products"), offers: can(viewer, "offers"),
       orders: can(viewer, "orders"), ndr: can(viewer, "rto") || can(viewer, "orders"), settings: can(viewer, "settings"),
     });
+    await recordAiUsage(store.id, "usage" in r ? r.usage : undefined).catch((e) => console.error("[ai] usage:", e instanceof Error ? e.message : e));
     return json({ ok: true as const, text: read.notes.length ? `${r.text}\n\n(${read.notes.join(" · ")})` : r.text, designChanged: r.tools.includes("update_website_draft"), created: r.tools.some((t) => t === "create_product" || t === "create_coupon"), navigate: nav.path ?? null, navigateLabel: nav.label ?? null });
   } catch (e) {
     const msg = e instanceof Error ? e.message : String(e);
     console.error(`[ai] store ${store.id}:`, msg);
-    const limit = /quota|rate|exhausted|429|high demand|busy|overloaded/i.test(msg);
-    return json({ ok: false as const, error: limit ? "Wai is busy right now (too many requests on the free AI). Please try again in a minute." : "The AI couldn't answer right now. Please try again in a minute." }, { status: 502 });
+    const busy = /quota|rate|exhausted|429|high demand|busy|overloaded/i.test(msg);
+    return json({ ok: false as const, error: busy ? "Wai is busy right now (too many requests on the free AI). Please try again in a minute." : "The AI couldn't answer right now. Please try again in a minute." }, { status: 502 });
   }
 }
 

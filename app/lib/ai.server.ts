@@ -2,7 +2,7 @@
 // Provider (AI_PROVIDER = gemini | anthropic; by default whichever key is set, Gemini first):
 // - Google Gemini (GEMINI_API_KEY; GEMINI_MODEL, default gemini-3.5-flash). On Gemini, customer names are left out of results.
 // - Claude via the Anthropic Messages API (ANTHROPIC_API_KEY; AI_MODEL, default claude-haiku-5-5).
-// Which stores get it: AI_STORES (comma-separated store ids), default "8" (Fusion Prime).
+// Which stores get it: the super admin turns it on per store (stores.ai_settings); AI_STORES is the old fallback.
 // Every tool is read-only and scoped to the one store passed in; the model never sees SQL or other stores.
 import { and, eq, gte, ilike, inArray, lt, or, sql } from "drizzle-orm";
 import { db, orders, type Store } from "~/db.server";
@@ -34,7 +34,7 @@ export function aiProvider(): "gemini" | "anthropic" | null {
 }
 export const aiStoreIds = () => (process.env.AI_STORES ?? "8").split(",").map((x) => Number(x.trim())).filter(Boolean);
 export const aiReady = () => aiProvider() !== null;
-export const aiEnabledFor = (storeId: number) => aiReady() && aiStoreIds().includes(storeId);
+export const aiEnabledFor = (store: Pick<Store, "id" | "aiSettings">) => aiReady() && (store.aiSettings?.on ?? aiStoreIds().includes(store.id));
 
 const MAX_STEPS = 8;
 const PLACED = ["paid", "cod_placed", "cancelled"];
@@ -393,7 +393,7 @@ const RESULT_MAX = 12_000;
 export async function askStoreAI(store: Store, history: ChatTurn[], questionIn: string, opts: Opts = {}) {
   // The page the user is on, as context for "this order" / "is page par"
   const question = opts.here ? `[I'm on: ${opts.here}]\n${questionIn}` : questionIn;
-  if (!aiEnabledFor(store.id)) throw new Error("Wai isn't turned on for this store.");
+  if (!aiEnabledFor(store)) throw new Error("Wai isn't turned on for this store.");
   if (aiProvider() === "gemini") return askGemini(store, history, question, opts);
   const messages: Msg[] = [
     ...trimHistory(history).map((t) => ({ role: t.role, content: t.text })),
@@ -412,7 +412,7 @@ export async function askStoreAI(store: Store, history: ChatTurn[], questionIn: 
     if (r.stop_reason !== "tool_use" || !calls.length) {
       const text = content.filter((b): b is Extract<Block, { type: "text" }> => b.type === "text").map((b) => b.text).join("\n").trim();
       console.log(`[ai] ${aiModel()} store ${store.id}: ${tokensIn} in + ${cacheRead} cached + ${cacheWrite} cache-write / ${tokensOut} out tokens, tools: ${used.join(",") || "none"}`);
-      return { text: text || "Sorry, I couldn't work that out. Try asking another way.", tools: used };
+      return { text: text || "Sorry, I couldn't work that out. Try asking another way.", tools: used, usage: { in: tokensIn, out: tokensOut, cacheRead, cacheWrite } };
     }
     messages.push({ role: "assistant", content });
     const results: Block[] = [];
@@ -428,7 +428,7 @@ export async function askStoreAI(store: Store, history: ChatTurn[], questionIn: 
     }
     messages.push({ role: "user", content: results });
   }
-  return { text: "That needed too many steps. Please ask a smaller question.", tools: used };
+  return { text: "That needed too many steps. Please ask a smaller question.", tools: used, usage: { in: tokensIn, out: tokensOut, cacheRead, cacheWrite } };
 }
 
 // ---------- Google Gemini ----------

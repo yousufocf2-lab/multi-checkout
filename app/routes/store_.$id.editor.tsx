@@ -38,7 +38,7 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
   const m = themeManifest(themeOf(st.data));
   return json({
     store: { id: store.id, slug: store.slug, name: store.name },
-    wai: aiEnabledFor(store.id) && can(viewer, "analytics") ? { action: `/api/wai/${storeCode(store.id)}`, page: `${storePath(store.id)}/ai` } : null,
+    wai: aiEnabledFor(store) && can(viewer, "analytics") ? { action: `/api/wai/${storeCode(store.id)}`, page: `${storePath(store.id)}/ai` } : null,
     manifest: { settingsSchema: m.settingsSchema, sections: m.sections, defaults: m.defaults },
     data: st.data, hasDraft: st.hasDraft,
     samples: { product: product[0]?.handle ?? null, collection: categories[0]?.handle ?? "all", page: page[0]?.handle ?? null },

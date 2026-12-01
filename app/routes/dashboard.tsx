@@ -96,7 +96,7 @@ export async function loader({ request }: LoaderFunctionArgs) {
       isTeam: Boolean(team),
     },
     idleMs: IDLE_MS,
-    stores: list.map((s) => ({ id: s.id, name: s.name, active: s.active, logoUrl: s.logoUrl, domain: s.shopDomain, profitEnabled: s.profitEnabled, storefront: s.storefrontEnabled, platform: s.platform, businessType: s.businessType, usageBilling: s.usageBilling, ownerId: s.ownerId, live: isLive(s), waOwn: ownConnected(s.waOwn), ai: aiEnabledFor(s.id) })),
+    stores: list.map((s) => ({ id: s.id, name: s.name, active: s.active, logoUrl: s.logoUrl, domain: s.shopDomain, profitEnabled: s.profitEnabled, storefront: s.storefrontEnabled, platform: s.platform, businessType: s.businessType, usageBilling: s.usageBilling, ownerId: s.ownerId, live: isLive(s), waOwn: ownConnected(s.waOwn), ai: aiEnabledFor(s) })),
     selected,
   }, { headers });
 }
@@ -234,6 +234,7 @@ export default function DashboardLayout() {
     { label: "Owner accounts", to: "/dashboard/owners", icon: "lock", show: may("clients") },
     { label: "Store domains", to: "/dashboard/cloudflare", icon: "globe", show: !viewer.isTeam },
     { label: "Store PINs", to: "/dashboard/store-pins", icon: "lock", show: !viewer.isTeam }, // super admin only
+    { label: "Wai (AI)", to: "/dashboard/wai", icon: "sparkle", show: !viewer.isTeam }, // super admin only
     { label: "Special logic", to: "/dashboard/special-logic", icon: "sparkle", show: !viewer.isTeam }, // super admin only, never shown to stores or team
     { label: "Demo stores", to: "/dashboard/demo-stores", icon: "stores", show: !viewer.isTeam },
     { label: "Railway Usage", to: "/dashboard/railway-usage", icon: "layers", show: !viewer.isTeam },
