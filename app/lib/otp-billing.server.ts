@@ -1,5 +1,5 @@
-// OTP pricing: the first code of a request is charged; the next 2 resends to the same number are free;
-// the 4th send onwards is charged again (₹ per code). Sends to one number on one store with ≤15 min between
+// OTP pricing: the first code of a request is charged; the first resend to the same number is free;
+// the 2nd resend onwards is charged again (₹ per code). Sends to one number on one store with ≤15 min between
 // them are one request. Applies from 19 Nov 2026 (IST).
 import { sql } from "drizzle-orm";
 import { db } from "~/db.server";
@@ -28,11 +28,11 @@ export async function otpSendPosition(storeId: number, phone: string, otpId: str
   return pos;
 }
 
-/** Charges one OTP send unless it's the 2nd or 3rd send of the request (free). */
+/** Charges one OTP send unless it's the first resend of the request (free). */
 export async function chargeOtp(storeId: number, phone: string, otpId: string, note: string) {
   if (Date.now() >= FREE_RESENDS_FROM.getTime()) {
     const pos = await otpSendPosition(storeId, phone, otpId).catch(() => 1);
-    if (pos === 2 || pos === 3) return null;
+    if (pos === 2) return null;
   }
   return chargeUsage(storeId, "otp", otpId, note);
 }

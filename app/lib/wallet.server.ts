@@ -349,16 +349,34 @@ export async function dropWalletEntries(walletId: number, ids: number[]) {
     if (!w) return 0;
     const gone = await tx.delete(walletTransactions).where(and(eq(walletTransactions.walletId, walletId), inArray(walletTransactions.id, ids))).returning({ id: walletTransactions.id, amount: walletTransactions.amountPaise });
     if (!gone.length) return 0;
-    const first = Math.min(...gone.map((g) => g.id));
     const balance = w.balancePaise - gone.reduce((a, g) => a + g.amount, 0);
     await tx.update(wallets).set({ balancePaise: balance, updatedAt: new Date() }).where(eq(wallets.id, walletId));
-    // Recalculate balance-after from the entry before the first removed one
-    const [before] = await tx.select({ b: walletTransactions.balanceAfterPaise }).from(walletTransactions)
-      .where(and(eq(walletTransactions.walletId, walletId), lt(walletTransactions.id, first))).orderBy(desc(walletTransactions.id)).limit(1);
-    const later = await tx.select({ id: walletTransactions.id, amount: walletTransactions.amountPaise }).from(walletTransactions)
-      .where(and(eq(walletTransactions.walletId, walletId), gt(walletTransactions.id, first))).orderBy(asc(walletTransactions.id));
-    let run = before ? before.b : balance - later.reduce((a, l) => a + l.amount, 0);
-    for (const l of later) { run += l.amount; await tx.update(walletTransactions).set({ balanceAfterPaise: run }).where(eq(walletTransactions.id, l.id)); }
+    await rebuildWithin(tx, walletId, balance);
     return gone.length;
+  });
+}
+
+/** Balance-after of every entry, in statement order (date, then id), ending at the wallet's balance. */
+async function rebuildWithin(tx: Tx, walletId: number, balance: number) {
+  const all = await tx.select({ id: walletTransactions.id, amount: walletTransactions.amountPaise, after: walletTransactions.balanceAfterPaise }).from(walletTransactions)
+    .where(eq(walletTransactions.walletId, walletId)).orderBy(asc(walletTransactions.createdAt), asc(walletTransactions.id));
+  let run = balance - all.reduce((a, r) => a + r.amount, 0);
+  for (const r of all) { run += r.amount; if (r.after !== run) await tx.update(walletTransactions).set({ balanceAfterPaise: run }).where(eq(walletTransactions.id, r.id)); }
+}
+
+/** Super admin corrections: an entry dated in the past, placed in the statement where it belongs. Idempotent per (type, refType, refId). */
+export async function postBackdated(input: PostInput & { at: Date }) {
+  return db.transaction(async (tx) => {
+    const [w] = await tx.select().from(wallets).where(eq(wallets.id, input.walletId)).for("update");
+    if (!w) return false;
+    const [row] = await tx.insert(walletTransactions).values({
+      walletId: w.id, type: input.type, amountPaise: input.amountPaise, balanceAfterPaise: w.balancePaise + input.amountPaise,
+      refType: input.refType, refId: input.refId, note: input.note ?? null, createdBy: input.createdBy ?? null, createdAt: input.at,
+    }).onConflictDoNothing().returning();
+    if (!row) return false;
+    const balance = w.balancePaise + input.amountPaise;
+    await tx.update(wallets).set({ balancePaise: balance, updatedAt: new Date() }).where(eq(wallets.id, w.id));
+    await rebuildWithin(tx, w.id, balance);
+    return true;
   });
 }

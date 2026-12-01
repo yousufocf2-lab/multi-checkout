@@ -23,6 +23,22 @@ function source(storeId: number) {
   )`;
 }
 
+/** OTP sends that cost nothing (the free resend), so the list shows every send of a request. */
+function freeSends(storeId: number) {
+  return sql`(
+    select 'f' || s.id as id, 'otp' as type, 0::bigint as amount, null::text as note, s.id as ref_id, s.created_at
+    from (
+      select id, created_at, session_id from checkout_otps where store_id = ${storeId}
+      union all
+      select id, created_at, null from customer_otps where store_id = ${storeId} and channel = 'phone'
+    ) s
+    where s.created_at >= '2026-11-19T00:00:00+05:30'::timestamptz
+      and not exists (select 1 from wallet_transactions t where t.ref_id in (s.id, 'moved:' || s.id))
+      and not exists (select 1 from billing_usage u where u.ref_id = s.id)
+      and not exists (select 1 from orders o where s.session_id is not null and o.session_id = s.session_id and o.store_id <> ${storeId} and o.manual_tags ? 'Order from outsource')
+  )`;
+}
+
 export async function messageUsage(storeId: number, range: Range, filter: MsgFilter, page: number) {
   const since = new Date(`${range.since}T00:00:00+05:30`);
   const until = new Date(`${addDays(range.until, 1)}T00:00:00+05:30`);
@@ -42,7 +58,7 @@ export async function messageUsage(storeId: number, range: Range, filter: MsgFil
   const rows = (await db.execute(sql`
     with x as (
       select x.*, o.phone_key, o.verified
-      from ${source(storeId)} x
+      from (${source(storeId)} union all ${freeSends(storeId)}) x
       left join lateral (
         select coalesce(co.phone, cu.target) as phone_key, coalesce(co.verified_at, cu.verified_at) is not null as verified
         from (select 1) one
@@ -64,10 +80,10 @@ export async function messageUsage(storeId: number, range: Range, filter: MsgFil
     )
     select min(g.id) as id, min(g.type) as type, min(g.note) as note, min(g.ref_id) as ref_id,
       min(g.created_at) as created_at, max(g.created_at) as last_at, count(*)::int as sends,
-      sum(g.amount)::bigint as amount, bool_or(coalesce(g.verified, false)) as verified, bool_or(g.type = 'otp' and g.phone_key is not null) as known
+      sum(g.amount)::bigint as amount, count(*) filter (where g.amount = 0)::int as free, bool_or(coalesce(g.verified, false)) as verified, bool_or(g.type = 'otp' and g.phone_key is not null) as known
     from g group by g.gkey, g.grp
     order by min(g.created_at) desc, min(g.id) desc limit ${PAGE_SIZE + 1} offset ${offset}`)) as unknown as {
-      id: string; type: string; amount: string | number; note: string | null; ref_id: string; created_at: string | Date; last_at: string | Date; sends: number; verified: boolean; known: boolean;
+      id: string; type: string; amount: string | number; note: string | null; ref_id: string; created_at: string | Date; last_at: string | Date; sends: number; free: number; verified: boolean; known: boolean;
     }[];
 
   return {
@@ -75,7 +91,7 @@ export async function messageUsage(storeId: number, range: Range, filter: MsgFil
     rows: rows.slice(0, PAGE_SIZE).map((r) => ({
       id: r.id, type: r.type, paise: Number(r.amount), note: r.note, ref: r.ref_id,
       at: new Date(r.created_at).toISOString(), lastAt: new Date(r.last_at).toISOString(),
-      resent: Math.max(0, Number(r.sends) - 1), verified: r.type === "otp" && r.known ? Boolean(r.verified) : null,
+      resent: Math.max(0, Number(r.sends) - 1), free: r.type === "otp" ? Number(r.free ?? 0) : 0, verified: r.type === "otp" && r.known ? Boolean(r.verified) : null,
     })),
     hasMore: rows.length > PAGE_SIZE,
     page: Math.max(1, page),
@@ -92,7 +108,7 @@ export async function otpReport(storeId: number, range: Range) {
       count(*)::int as sends, coalesce(sum(x.amount), 0)::bigint as paise,
       bool_or(coalesce(co.verified_at, cu.verified_at) is not null) as verified,
       min(x.created_at) as first_at, max(x.created_at) as last_at
-    from ${source(storeId)} x
+    from (${source(storeId)} union all ${freeSends(storeId)}) x
     left join checkout_otps co on co.id = replace(x.ref_id, 'moved:', '')
     left join customer_otps cu on cu.id = x.ref_id
     where x.type = 'otp' and x.created_at >= ${since.toISOString()}::timestamptz and x.created_at < ${until.toISOString()}::timestamptz

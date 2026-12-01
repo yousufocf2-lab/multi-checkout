@@ -112,7 +112,7 @@ export function otpReportPdf(d: { store: string; label: string; rows: OtpRow[]; 
     });
     y += 56;
     const notes = [
-      "OTP: the first code of a request is charged; the next 2 resends to the same number (within 15 minutes) are free; the 4th send onwards is charged.",
+      "OTP: the first code of a request is charged; the first resend to the same number (within 15 minutes) is free; every resend after that is charged.",
       "Order by order: an order's OTP is the codes its customer's number got during checkout; WhatsApp is every message sent for that order.",
       "Spend with no order (codes that never turned into an order, messages not tied to one) is the last line of the first table.",
     ];

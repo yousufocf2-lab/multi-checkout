@@ -219,12 +219,12 @@ export default function MessageUsage() {
 }
 
 /** How many times the same code request was sent again (the row's amount covers every send). */
-function Resent({ r }: { r: { resent: number; at: string; lastAt: string } }) {
+function Resent({ r }: { r: { resent: number; free?: number; at: string; lastAt: string } }) {
   if (!r.resent) return <span className="text-[12px] text-ink-faint">0</span>;
   const last = new Date(r.lastAt).toLocaleTimeString("en-IN", { timeZone: "Asia/Kolkata", hour: "numeric", minute: "2-digit" });
   return (
-    <span title={`Sent ${r.resent + 1} times · last at ${last}`} className="inline-flex items-center gap-1 rounded-full bg-[#eef2ff] px-2 py-0.5 text-[11.5px] font-semibold text-[#3730a3]">
-      <Icon name="refresh" className="h-3 w-3" />{r.resent} resent
+    <span title={`Sent ${r.resent + 1} times · last at ${last}${r.free ? ` · ${r.free} free` : ""}`} className="inline-flex items-center gap-1 rounded-full bg-[#eef2ff] px-2 py-0.5 text-[11.5px] font-semibold text-[#3730a3]">
+      <Icon name="refresh" className="h-3 w-3" />{r.resent} resent{r.free ? ` · ${r.free} free` : ""}
     </span>
   );
 }
