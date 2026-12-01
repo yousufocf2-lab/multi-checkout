@@ -48,8 +48,8 @@ export default function MessageUsage() {
         description="What OTP codes and WhatsApp messages cost, at your rates, for the dates you pick."
         actions={<div className="flex flex-wrap items-center gap-2">
           <a href={`${loc.pathname}/otp-pdf${params.toString() ? `?${params}` : ""}`} download
-            className="btn-secondary inline-flex h-9 items-center gap-1.5 px-3 text-[13px]" title="Number-by-number OTP spend for these dates">
-            <svg viewBox="0 0 16 16" className="h-4 w-4" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden><path d="M8 2.5v8M4.5 7 8 10.5 11.5 7M3 13.5h10" /></svg>OTP report (PDF)
+            className="btn-secondary inline-flex h-9 items-center gap-1.5 px-3 text-[13px]" title="Order by order: OTP and WhatsApp spend for these dates">
+            <svg viewBox="0 0 16 16" className="h-4 w-4" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden><path d="M8 2.5v8M4.5 7 8 10.5 11.5 7M3 13.5h10" /></svg>Download report (PDF)
           </a>
           <RangePicker current={d.range} align="right" />
         </div>} />

@@ -31,7 +31,7 @@ export const TX_LABELS: Record<TxType, string> = {
   plan_fee: "Monthly plan",
   hosting: "Hosting (server usage)",
   bill_settled: "Earlier bill settled",
-  otp_moved: "OTP refunded (order placed on another store)",
+  otp_moved: "OTP",
 };
 
 export const USAGE_RATE_KEY: Record<UsageType, keyof WalletRates> = { otp: "otp", wa_confirm: "waConfirm", wa_tracking: "waTracking", wa_promo: "waPromo", wa_reply: "waReply", wa_followup: "waFollowup", wa_recovery: "waRecovery" };

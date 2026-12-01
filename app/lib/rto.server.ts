@@ -4,6 +4,7 @@ import { blockedCustomers, checkoutOtps, db, orders, stores, walletTransactions,
 import { BLOCK_KINDS, normValue, type BlockKind } from "./blocklist";
 import { env } from "./env.server";
 import { formatINR } from "./pricing";
+import { chargeOtp } from "./otp-billing.server";
 import { chargeUsage, getPlatform, getWallet } from "./wallet.server";
 import { cancelStoreOrder, tagStoreOrder } from "./platform.server";
 import { logOutbound } from "./inbox.server";
@@ -201,7 +202,7 @@ export async function sendOtp(store: Store, sessionId: string, phone: string): P
   }
   await db.insert(checkoutOtps).values({ id, storeId: store.id, sessionId, phone, codeHash: hashCode(id, code), expiresAt: new Date(Date.now() + OTP_TTL_MS) });
   // ₹ per OTP from the store's wallet, only after the provider accepted it
-  await chargeUsage(store.id, "otp", id, `OTP to +91 ${phone.slice(0, 2)}xxxxxx${phone.slice(-2)}`).catch((e) => console.error("[otp] charge:", e));
+  await chargeOtp(store.id, phone, id, `OTP to +91 ${phone.slice(0, 2)}xxxxxx${phone.slice(-2)}`).catch((e) => console.error("[otp] charge:", e));
   return { ok: true, resendIn: RESEND_AFTER_MS / 1000, left: Math.max(0, OTP_MAX_SENDS - used - 1) } as { ok: true; resendIn: number };
 }
 
@@ -219,7 +220,7 @@ export async function recordWidgetSend(store: Store, sessionId: string, phone: s
   if (recent.length >= MAX_SENDS_PER_HOUR + 1) return { ok: false };
   const id = crypto.randomUUID();
   await db.insert(checkoutOtps).values({ id, storeId: store.id, sessionId, phone, codeHash: hashCode(id, crypto.randomUUID()), expiresAt: new Date(Date.now() + OTP_TTL_MS) });
-  await chargeUsage(store.id, "otp", id, masked(phone)).catch((e) => console.error("[otp] charge:", e));
+  await chargeOtp(store.id, phone, id, masked(phone)).catch((e) => console.error("[otp] charge:", e));
   return { ok: true, left: Math.max(0, OTP_MAX_SENDS - used - 1) };
 }
 
@@ -249,7 +250,7 @@ export async function verifyWidgetOtp(store: Store, sessionId: string, phone: st
   }
   const id = crypto.randomUUID();
   await db.insert(checkoutOtps).values({ id, storeId: store.id, sessionId, phone, codeHash: hashCode(id, crypto.randomUUID()), expiresAt: new Date(Date.now() + OTP_TTL_MS), verifiedAt: new Date() });
-  await chargeUsage(store.id, "otp", id, masked(phone)).catch((e) => console.error("[otp] charge:", e));
+  await chargeOtp(store.id, phone, id, masked(phone)).catch((e) => console.error("[otp] charge:", e));
   return { ok: true };
 }
 

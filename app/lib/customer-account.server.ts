@@ -6,7 +6,7 @@ import { and, desc, eq, gt, inArray, or, sql } from "drizzle-orm";
 import { customerOtps, db, orders, storeCustomers, type Store, type StoreCustomer } from "~/db.server";
 import { env } from "./env.server";
 import { messaging, otpMode, otpReady, verifyWidgetToken, widgetPublic } from "./rto.server";
-import { chargeUsage } from "./wallet.server";
+import { chargeOtp } from "./otp-billing.server";
 import { accountSettings, normPhone, validEmail, validPhone, type Channel } from "./customer-accounts";
 
 const scrypt = promisify(crypto.scrypt) as (pw: string, salt: Buffer, len: number) => Promise<Buffer>;
@@ -94,7 +94,7 @@ export async function sendCode(store: Store, channel: Channel, target: string, i
   // Widget mode: the browser sends the SMS through MSG91; we only count it
   if (channel === "phone" && otpMode(await messaging()) === "widget") {
     await db.insert(customerOtps).values({ id, storeId: store.id, channel, target, codeHash: hashCode(id, crypto.randomUUID()), ip: ip ?? null, expiresAt: new Date(Date.now() + TTL_MS) });
-    await chargeUsage(store.id, "otp", id, `Login OTP to +91 ${target.slice(0, 2)}xxxxxx${target.slice(-2)}`).catch(() => {});
+    await chargeOtp(store.id, target, id, `Login OTP to +91 ${target.slice(0, 2)}xxxxxx${target.slice(-2)}`).catch(() => {});
     return { ok: true, resendIn: RESEND_MS / 1000 };
   }
   const test = channel === "phone" ? (await messaging()).msg91AuthKey === "test" : process.env.EMAIL_TEST_MODE === "1" || !process.env.RESEND_API_KEY;
@@ -102,7 +102,7 @@ export async function sendCode(store: Store, channel: Channel, target: string, i
   const sent = await (channel === "phone" ? sendSms(store, target, code) : sendMail(store, target, code)).catch(() => false);
   if (!sent) return { ok: false, error: "Couldn't send the code. Please try again." };
   await db.insert(customerOtps).values({ id, storeId: store.id, channel, target, codeHash: hashCode(id, code), ip: ip ?? null, expiresAt: new Date(Date.now() + TTL_MS) });
-  if (channel === "phone") await chargeUsage(store.id, "otp", id, `Login OTP to +91 ${target.slice(0, 2)}xxxxxx${target.slice(-2)}`).catch(() => {});
+  if (channel === "phone") await chargeOtp(store.id, target, id, `Login OTP to +91 ${target.slice(0, 2)}xxxxxx${target.slice(-2)}`).catch(() => {});
   return { ok: true, resendIn: RESEND_MS / 1000 };
 }
 

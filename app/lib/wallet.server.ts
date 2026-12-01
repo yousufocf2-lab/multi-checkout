@@ -1,4 +1,4 @@
-import { and, desc, eq, gte, inArray, lt, sql } from "drizzle-orm";
+import { and, asc, desc, eq, gt, gte, inArray, lt, sql } from "drizzle-orm";
 import crypto from "node:crypto";
 import {
   billingUsage, db, platformSettings, walletRecharges, walletTransactions, wallets,
@@ -337,3 +337,28 @@ export function recentRecharges(walletId: number, limit = 50) {
 }
 
 export { usageTypes };
+
+/**
+ * Removes ledger entries as if they never happened (super admin corrections): the wallet balance gets their amount
+ * back and every later entry's balance-after is recalculated, so the statement stays consistent.
+ */
+export async function dropWalletEntries(walletId: number, ids: number[]) {
+  if (!ids.length) return 0;
+  return db.transaction(async (tx) => {
+    const [w] = await tx.select().from(wallets).where(eq(wallets.id, walletId)).for("update");
+    if (!w) return 0;
+    const gone = await tx.delete(walletTransactions).where(and(eq(walletTransactions.walletId, walletId), inArray(walletTransactions.id, ids))).returning({ id: walletTransactions.id, amount: walletTransactions.amountPaise });
+    if (!gone.length) return 0;
+    const first = Math.min(...gone.map((g) => g.id));
+    const balance = w.balancePaise - gone.reduce((a, g) => a + g.amount, 0);
+    await tx.update(wallets).set({ balancePaise: balance, updatedAt: new Date() }).where(eq(wallets.id, walletId));
+    // Recalculate balance-after from the entry before the first removed one
+    const [before] = await tx.select({ b: walletTransactions.balanceAfterPaise }).from(walletTransactions)
+      .where(and(eq(walletTransactions.walletId, walletId), lt(walletTransactions.id, first))).orderBy(desc(walletTransactions.id)).limit(1);
+    const later = await tx.select({ id: walletTransactions.id, amount: walletTransactions.amountPaise }).from(walletTransactions)
+      .where(and(eq(walletTransactions.walletId, walletId), gt(walletTransactions.id, first))).orderBy(asc(walletTransactions.id));
+    let run = before ? before.b : balance - later.reduce((a, l) => a + l.amount, 0);
+    for (const l of later) { run += l.amount; await tx.update(walletTransactions).set({ balanceAfterPaise: run }).where(eq(walletTransactions.id, l.id)); }
+    return gone.length;
+  });
+}

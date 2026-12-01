@@ -18,8 +18,6 @@ function source(storeId: number) {
     union all
     select 'w' || t.id as id, t.type, (-t.amount_paise)::bigint as amount, t.note, t.ref_id, t.created_at
       from wallet_transactions t join wallets w on w.id = t.wallet_id where w.store_id = ${storeId}
-        -- an OTP refunded because the order went to another store is that store's cost, not this one's
-        and not (t.type = 'otp' and exists (select 1 from wallet_transactions m where m.wallet_id = t.wallet_id and m.type = 'otp_moved' and m.ref_id = t.ref_id))
   )`;
 }
 
@@ -101,16 +99,47 @@ export async function otpReport(storeId: number, range: Range) {
   const phones = [...new Set(rows.map((r) => key(r.phone)).filter((p) => p.length === 10))];
   // Orders those numbers placed in the same period (up to a day after, for a code sent late at night)
   const ords = phones.length ? (await db.execute(sql`
-    select right(regexp_replace(o.customer->>'phone', '\\D', '', 'g'), 10) as phone, coalesce(o.shopify_order_name, '#' || upper(right(o.id, 6))) as name, o.status
+    select right(regexp_replace(o.customer->>'phone', '\\D', '', 'g'), 10) as phone, o.id, coalesce(o.shopify_order_name, '#' || upper(right(o.id, 6))) as name, o.status
     from orders o where o.store_id = ${storeId} and o.status in ('paid', 'cod_placed', 'cancelled')
       and o.created_at >= ${since.toISOString()}::timestamptz and o.created_at < ${new Date(until.getTime() + 86400_000).toISOString()}::timestamptz
       and right(regexp_replace(o.customer->>'phone', '\\D', '', 'g'), 10) in (${sql.join(phones.map((p) => sql`${p}`), sql`, `)})
-    order by o.created_at`)) as unknown as { phone: string; name: string; status: string }[] : [];
-  const byPhone = new Map<string, string[]>();
-  for (const o of ords) byPhone.set(o.phone, [...(byPhone.get(o.phone) ?? []), `${o.name}${o.status === "cancelled" ? " (cancelled)" : ""}`]);
+    order by o.created_at`)) as unknown as { phone: string; id: string; name: string; status: string }[] : [];
+  const byPhone = new Map<string, { id: string; name: string; cancelled: boolean }[]>();
+  for (const o of ords) byPhone.set(o.phone, [...(byPhone.get(o.phone) ?? []), { id: o.id, name: o.name, cancelled: o.status === "cancelled" }]);
   return rows.map((r) => ({
     phone: r.phone ?? "Unknown", place: r.place, sends: Number(r.sends), paise: Number(r.paise), verified: Boolean(r.verified),
     firstAt: new Date(r.first_at).toISOString(), lastAt: new Date(r.last_at).toISOString(),
     orders: byPhone.get(key(r.phone)) ?? [],
+  }));
+}
+
+/** WhatsApp charges in a range, each tied to its order (and customer) where it can be. */
+export async function waReport(storeId: number, range: Range) {
+  const since = new Date(`${range.since}T00:00:00+05:30`);
+  const until = new Date(`${addDays(range.until, 1)}T00:00:00+05:30`);
+  const rows = (await db.execute(sql`
+    select x.id, x.type, x.amount, x.note, x.ref_id, x.created_at, o.id as order_id,
+      coalesce(o.shopify_order_name, case when o.id is not null then '#' || upper(right(o.id, 6)) end) as order_name, o.status as order_status,
+      nullif(trim(concat_ws(' ', o.customer->>'firstName', o.customer->>'lastName')), '') as customer,
+      coalesce(o.customer->>'phone', wc.phone, cs.customer->>'phone') as phone
+    from ${source(storeId)} x
+    left join wa_messages wm on x.ref_id like 'wa:%' and wm.wa_message_id = substr(x.ref_id, 4)
+    left join wa_conversations wc on wc.id = wm.conversation_id
+    left join checkout_sessions cs on x.ref_id like 'rec:%' and cs.id = split_part(x.ref_id, ':', 2)
+    left join lateral (
+      select o2.* from orders o2 where o2.store_id = ${storeId} and o2.id = coalesce(
+        case when x.ref_id like 'order:%' then substr(x.ref_id, 7) end, wm.order_id,
+        (select o3.id from orders o3 where o3.store_id = ${storeId} and x.note like '%#%' and o3.shopify_order_name = substring(x.note from '#[A-Za-z0-9-]+') limit 1)
+      ) limit 1
+    ) o on true
+    where x.type like 'wa\\_%' and x.created_at >= ${since.toISOString()}::timestamptz and x.created_at < ${until.toISOString()}::timestamptz
+    order by x.created_at desc limit 5000`)) as unknown as {
+      id: string; type: string; amount: string | number; note: string | null; ref_id: string; created_at: string | Date;
+      order_id: string | null; order_name: string | null; order_status: string | null; customer: string | null; phone: string | null;
+    }[];
+  return rows.map((r) => ({
+    type: r.type, paise: Number(r.amount), note: r.note ?? "", at: new Date(r.created_at).toISOString(),
+    order: r.order_id ? { id: r.order_id, name: r.order_name ?? "", cancelled: r.order_status === "cancelled" } : null,
+    customer: r.customer, phone: r.phone,
   }));
 }
