@@ -96,6 +96,8 @@ export async function orderFilters(scope: Store[], params: URLSearchParams) {
  */
 function searchWhere(raw: string): SQL {
   let q = raw.toLowerCase().replace(/\s+/g, " ").trim().slice(0, 120);
+  // A phone typed with spaces/dashes ("96799 66895", "+91 96799-66895") is one number, not separate words
+  if (/^[+\d][\d\s\-()]{5,}$/.test(q) && q.replace(/\D/g, "").length >= 6) q = q.replace(/\D/g, "");
   const terms: string[] = [];
   for (const st of [...INDIAN_STATES].sort((a, b) => b.name.length - a.name.length)) {
     const n = st.name.toLowerCase();
@@ -116,7 +118,7 @@ function searchWhere(raw: string): SQL {
     // Phone typed with +91 / spaces / dashes
     if (digits.length >= 5) any.push(sql`regexp_replace(${orders.customer}->>'phone', '\\D', '', 'g') like ${`%${digits.slice(-10)}%`}`);
     // Amount: ₹1299 or 1299.50 → order total
-    if (/^\d+(\.\d{1,2})?$/.test(t) && Number(t) > 0) any.push(sql`${orders.total} = ${Math.round(Number(t) * 100)}`);
+    if (/^\d+(\.\d{1,2})?$/.test(t) && Number(t) > 0 && Number(t) < 10_000_000) any.push(sql`${orders.total} = ${Math.round(Number(t) * 100)}`);
     return sql`(${or(...any)})`;
   });
   return parts.length ? and(...parts)! : sql`true`;

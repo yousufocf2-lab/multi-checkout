@@ -47,8 +47,8 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
         db.select().from(waMessages).where(eq(waMessages.conversationId, c.id)).orderBy(asc(waMessages.createdAt)).limit(500),
         db.select({ id: orders.id, name: orders.shopifyOrderName, total: orders.total, at: orders.createdAt, status: orders.status, shippedAt: orders.shippedAt, cancelledAt: orders.cancelledAt })
           .from(orders)
-          .where(and(eq(orders.storeId, store.id), sql`right(regexp_replace(${orders.customer}->>'phone', '\\D', '', 'g'), 10) = ${c.phone.slice(-10)}`, inArray(orders.status, ["paid", "cod_placed"])))
-          .orderBy(desc(orders.createdAt)).limit(8).catch(() => []),
+          .where(and(eq(orders.storeId, store.id), sql`right(regexp_replace(${orders.customer}->>'phone', '\\D', '', 'g'), 10) = ${c.phone.slice(-10)}`, inArray(orders.status, ["paid", "cod_placed", "cancelled"])))
+          .orderBy(desc(orders.createdAt)).limit(10).catch(() => []),
       ]);
       if (c.unread) await db.update(waConversations).set({ unread: 0 }).where(eq(waConversations.id, c.id));
       active = {
@@ -391,7 +391,7 @@ function Details({ d }: { d: D }) {
           {fmtPhone(a.phone)}<Icon name={copied ? "check" : "copy"} className="h-3.5 w-3.5" />
         </button>
         <div className="mt-4 grid w-full grid-cols-2 gap-2">
-          <div className="rounded-xl bg-paper px-3 py-2.5"><p className="num text-[15px] font-semibold">{a.orders.length}{a.orders.length === 8 ? "+" : ""}</p><p className="text-[11px] text-ink-faint">Orders</p></div>
+          <div className="rounded-xl bg-paper px-3 py-2.5"><p className="num text-[15px] font-semibold">{a.orders.length}{a.orders.length === 10 ? "+" : ""}</p><p className="text-[11px] text-ink-faint">Orders{a.orders.some((o) => o.state === "Cancelled") ? ` · ${a.orders.filter((o) => o.state === "Cancelled").length} cancelled` : ""}</p></div>
           <div className="rounded-xl bg-paper px-3 py-2.5"><p className="num text-[15px] font-semibold">{rupees(spent)}</p><p className="text-[11px] text-ink-faint">Spent</p></div>
         </div>
       </div>
