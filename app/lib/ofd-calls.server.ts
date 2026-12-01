@@ -102,7 +102,7 @@ export async function ofdBoard(store: Store, me: number | null, tab: OfdTab, fro
     advance: orders.advance, amountPaid: orders.amountPaid, awb: orders.awb, courier: orders.courier, ship: orders.shipStatus, raw: orders.shipStatusRaw,
     attempts: orders.ofdAttempts, ofdAt: orders.ofdAt, ndrReason: orders.ndrReason, ndrAt: orders.ndrAt, reattemptAt: orders.reattemptAt,
     call: orders.ofdCallStatus, callAt: orders.ofdCallAt, callBy: orders.ofdCallBy, followUpAt: orders.ofdFollowUpAt, assignedTo: orders.ofdAssignedTo,
-    timeline: orders.timeline, tab: bucket,
+    timeline: orders.timeline, tab: bucket, wa: orders.waAlerts,
   }).from(orders).where(and(scopeFor(tab), match))
     // Fresh parcels (1st attempt) first, then 2nd, 3rd… attempts
     .orderBy(asc(orders.ofdAttempts), tab === "follow_up" ? sql`${orders.ofdFollowUpAt} asc nulls last` : desc(orders.ofdAt), desc(orders.id)).limit(200);
@@ -121,6 +121,8 @@ export async function ofdBoard(store: Store, me: number | null, tab: OfdTab, fro
       call: r.call, callAt: r.callAt?.toISOString() ?? null, callBy: r.callBy, followUpAt: r.followUpAt?.toISOString() ?? null,
       assignee: r.assignedTo != null ? nameOf.get(r.assignedTo) ?? "Former member" : null, tab: r.tab,
       log: ((r.timeline ?? []) as OrderEvent[]).slice(-3).reverse(),
+      // The customer's answer to today's WhatsApp check ("Koi call nahi aaya"…); flag = escalate to the courier
+      waReply: r.wa?.reply && r.ofdAt && r.wa.reply.at >= r.ofdAt.toISOString() ? { text: r.wa.reply.text, at: r.wa.reply.at, flag: r.wa.reply.flag } : null,
     })),
   };
 }

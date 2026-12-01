@@ -9,6 +9,9 @@ import { db, storeDocuments, stores } from "~/db.server";
 import { can, requireStore, requireViewer } from "~/lib/auth.server";
 import { storeCode } from "~/lib/store-code";
 import { connectOwn, disconnectOwn, ownConnected, ownHealth, saveOwnFollowup } from "~/lib/wa-own.server";
+import { sendAlertTest } from "~/lib/wa-alerts.server";
+import { ProductPicker, parsePicked } from "~/components/ProductPicker";
+import { storePath } from "~/lib/store-code";
 import { Icon } from "~/components/Icons";
 import { recoveryStats } from "~/lib/recovery.server";
 import { messaging } from "~/lib/rto.server";
@@ -42,6 +45,7 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
       healthError: health && !health.ok ? health.error : null, connectedAt: w.connectedAt ?? null, lastWebhookAt: w.lastWebhookAt ?? null,
       webhookUrl: `${base}/webhooks/wa-own/${storeCode(store.id)}`, verifyToken: w.verifyToken ?? "",
       followupTemplate: w.followupTemplate ?? "", followupLang: w.followupLang ?? "en",
+      alerts: { on: Boolean(w.alerts?.on), since: w.alerts?.since ?? null, products: w.alerts?.products ?? [], banners: w.alerts?.banners ?? {} },
     },
     verify: { status: verifyStatus(v), videoUrl: v.videoUrl ?? "", storeNote: v.storeNote ?? "", adminNote: v.adminNote ?? "", submittedAt: v.submittedAt ?? null },
     docs: docs.map((d) => ({ ...d, createdAt: d.createdAt.toISOString() })),
@@ -79,6 +83,21 @@ export async function action({ request, params }: ActionFunctionArgs) {
       return r.ok ? res(`Connected ${r.w.verifiedName || ""} ${r.w.displayPhone || ""}. Your inbox is now in the main menu.`.replace(/\s+/g, " ")) : res(null, r.error);
     }
     if (intent === "ownFollowup") { await saveOwnFollowup(store, String(fd.get("template") ?? ""), String(fd.get("lang") ?? "en")); return res("Follow-up template saved"); }
+    if (intent === "ownAlerts") {
+      const prev = store.waOwn?.alerts ?? {};
+      const on = fd.get("on") === "1";
+      const products = parsePicked(fd.get("products")).slice(0, 20);
+      if (on && !products.length) return res(null, "Choose at least one product");
+      const url = (k: string) => { const v = String(fd.get(k) ?? "").trim(); return /^https:\/\/\S+$/.test(v) ? v.slice(0, 500) : undefined; };
+      // Turning on starts from now: older orders never get a burst of messages
+      const alerts = { on, since: on && (!prev.on || !prev.since) ? new Date().toISOString() : prev.since, products, banners: { confirmed: url("bannerConfirmed"), shipped: url("bannerShipped"), ofd: url("bannerOfd") } };
+      await db.update(stores).set({ waOwn: { ...(store.waOwn ?? {}), alerts } }).where(eq(stores.id, store.id));
+      return res(on ? "Order alerts are on. New orders with these products get the messages." : "Order alerts saved (off)");
+    }
+    if (intent === "ownAlertsTest") {
+      const r = await sendAlertTest(store, String(fd.get("phone") ?? ""));
+      return "error" in r && r.error ? res(null, r.error) : res((r as { ok: string }).ok);
+    }
     if (intent === "ownDisconnect") { await disconnectOwn(store); return res("Your WhatsApp number is disconnected. Chats stay in the inbox."); }
   }
 
@@ -324,7 +343,7 @@ function OwnNumber({ d, msg }: { d: D; msg: (f: string) => React.ReactNode }) {
           : <span className="rounded-full bg-paper-sunk px-2.5 py-1 text-xs font-semibold text-ink-soft">Not connected</span>}
       </div>
       <div className="space-y-4 p-5">
-        {msg("ownConnect")}{msg("ownDisconnect")}{msg("ownFollowup")}
+        {msg("ownConnect")}{msg("ownDisconnect")}{msg("ownFollowup")}{msg("ownAlerts")}{msg("ownAlertsTest")}
         {o.connected && (
           <div className="grid gap-3 sm:grid-cols-3">
             <div className="rounded-xl border border-rule p-3">
@@ -390,6 +409,8 @@ function OwnNumber({ d, msg }: { d: D; msg: (f: string) => React.ReactNode }) {
           </div>
         ))}
 
+        {o.connected && d.canSettings && <OrderAlerts d={d} />}
+
         {o.connected && d.canSettings && (
           <Form method="post" className="rounded-xl border border-rule p-4">
             <p className="text-sm font-semibold">Follow-up template</p>
@@ -405,5 +426,78 @@ function OwnNumber({ d, msg }: { d: D; msg: (f: string) => React.ReactNode }) {
         )}
       </div>
     </section>
+  );
+}
+
+/** Order alerts from the store's own number: on/off, which products, a banner for each photo message, and a test. */
+function OrderAlerts({ d }: { d: D }) {
+  const a = d.own.alerts;
+  const [on, setOn] = useState(a.on);
+  const steps = [
+    { k: "Confirmed", when: "When the order is confirmed (call, or paid online)", banner: "bannerConfirmed", url: a.banners.confirmed },
+    { k: "Shipped", when: "When the courier picks it up, with tracking", banner: "bannerShipped", url: a.banners.shipped },
+    { k: "In your city", when: "Once, when it reaches the delivery centre", banner: null, url: null },
+    { k: "Out for delivery", when: "When it goes out: keep cash ready, pick up the call", banner: "bannerOfd", url: a.banners.ofd },
+    { k: "Did you get it?", when: "At 4 pm (at least 2 h after going out) if not delivered yet, with 5 reply buttons", banner: null, url: null },
+  ];
+  return (
+    <div className="rounded-xl border border-rule p-4">
+      <Form method="post">
+        <div className="flex flex-wrap items-start gap-3">
+          <div className="min-w-0 flex-1">
+            <p className="text-sm font-semibold">Order alerts on WhatsApp</p>
+            <p className="mt-0.5 text-xs text-ink-soft">Sent from your number between 8 am and 8 pm, once each. Nothing for NDR or delivered (your courier sends those). Only orders that contain a product you choose below.</p>
+          </div>
+          <label className="flex cursor-pointer items-center gap-2 text-sm font-medium">
+            <input type="checkbox" name="on" value="1" checked={on} onChange={(e) => setOn(e.target.checked)} className="h-4 w-4 accent-[#1f8f5f]" />{on ? "On" : "Off"}
+          </label>
+        </div>
+        <div className="mt-3">
+          <span className="mb-1 block text-xs font-medium text-ink-soft">Send for orders containing</span>
+          <ProductPicker storeId={d.storeId} name="products" initial={a.products} placeholder="Search your products" />
+        </div>
+        <ol className="mt-3 divide-y divide-rule rounded-lg border border-rule">
+          {steps.map((s, i) => (
+            <li key={s.k} className="flex flex-wrap items-center gap-3 px-3 py-2.5">
+              <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-paper-sunk text-[11px] font-semibold">{i + 1}</span>
+              <span className="min-w-0 flex-1"><span className="block text-[13px] font-medium">{s.k}</span><span className="block text-[11.5px] text-ink-soft">{s.when}</span></span>
+              {s.banner ? <BannerField storeId={d.storeId} name={s.banner} initial={s.url ?? ""} /> : <span className="text-[11.5px] text-ink-faint">Text only</span>}
+            </li>
+          ))}
+        </ol>
+        <p className="mt-2 text-[11.5px] text-ink-faint">Banners: 1200 × 628 px, JPG or PNG. Without one, the product photo is used.</p>
+        <div className="mt-3 flex justify-end"><SubmitButton intent="ownAlerts">Save</SubmitButton></div>
+      </Form>
+      <Form method="post" className="mt-3 flex flex-wrap items-end gap-2 border-t border-rule pt-3">
+        <label className="min-w-[180px] flex-1"><span className="mb-1 block text-xs font-medium text-ink-soft">Send all 5 to my number as a test</span>
+          <input name="phone" inputMode="numeric" maxLength={14} placeholder="10-digit mobile" className="input" /></label>
+        <SubmitButton intent="ownAlertsTest">Send test</SubmitButton>
+      </Form>
+    </div>
+  );
+}
+
+function BannerField({ storeId, name, initial }: { storeId: number; name: string; initial: string }) {
+  const [url, setUrl] = useState(initial);
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState("");
+  const pick = async (f: File | undefined) => {
+    if (!f) return;
+    setBusy(true); setErr("");
+    try {
+      const r = await fetch(`${storePath(storeId)}/media`, { method: "POST", body: f, headers: { "Content-Type": f.type, "X-File-Name": encodeURIComponent(f.name) } });
+      const j = (await r.json()) as { url?: string; error?: string };
+      if (j.url) setUrl(j.url); else setErr(j.error ?? "Upload failed");
+    } catch { setErr("Upload failed"); } finally { setBusy(false); }
+  };
+  return (
+    <span className="flex items-center gap-2">
+      <input type="hidden" name={name} value={url} />
+      {url ? <img src={url} alt="" className="h-10 w-[76px] rounded object-cover shadow-[0_0_0_1px_#e3e3e3]" /> : <span className="flex h-10 w-[76px] items-center justify-center rounded bg-paper-sunk text-[10.5px] text-ink-faint">Product photo</span>}
+      <label className="cursor-pointer text-[12px] font-medium text-[#005bd3] hover:underline">{busy ? "Uploading…" : url ? "Change" : "Upload banner"}
+        <input type="file" accept="image/jpeg,image/png" className="hidden" disabled={busy} onChange={(e) => void pick(e.target.files?.[0])} /></label>
+      {url && !busy && <button type="button" onClick={() => setUrl("")} className="text-[12px] text-ink-faint hover:text-bad">Remove</button>}
+      {err && <span className="text-[11px] text-bad">{err}</span>}
+    </span>
   );
 }

@@ -5,6 +5,7 @@ import { inboundBody, updateStatus, type InboundMessage } from "~/lib/inbox.serv
 import { verifyMetaSignature } from "~/lib/rto.server";
 import { storeIdFromCode } from "~/lib/store-code";
 import { markWebhookSeen, normPhone, ownSecret, recordOwnInbound } from "~/lib/wa-own.server";
+import { handleCheckReply } from "~/lib/wa-alerts.server";
 
 /**
  * Webhook for a store's own WhatsApp number (Meta Cloud API), one URL per store: /webhooks/wa-own/<store code>.
@@ -60,7 +61,12 @@ export async function action({ request, params }: ActionFunctionArgs) {
         if (!phone || !msg.id) continue;
         const name = c.value?.contacts?.find((x) => x.wa_id === msg.from)?.profile?.name;
         const { kind, body } = inboundBody(msg);
-        try { await recordOwnInbound(s.id, phone, msg.id, kind, body, name); } catch (err) { console.error("[wa-own] inbound:", err instanceof Error ? err.message : err); }
+        let conv: Awaited<ReturnType<typeof recordOwnInbound>> = null;
+        try { conv = await recordOwnInbound(s.id, phone, msg.id, kind, body, name); } catch (err) { console.error("[wa-own] inbound:", err instanceof Error ? err.message : err); }
+        // A button on the delivery-day check (only once per message: a Meta retry is a duplicate and returns null)
+        if (conv && msg.type === "button" && msg.button?.payload?.startsWith("ofd:")) {
+          try { await handleCheckReply(s, phone, msg.button.payload); } catch (err) { console.error("[wa-alerts] reply:", err instanceof Error ? err.message : err); }
+        }
       }
     }
   }

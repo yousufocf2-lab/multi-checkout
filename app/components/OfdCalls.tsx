@@ -15,6 +15,7 @@ export type OfdItem = {
   attempts: number; ofdAt: string | null; ndrReason: string | null; ndrAt: string | null; reattemptAt: string | null;
   call: string | null; callAt: string | null; callBy: string | null; followUpAt: string | null; assignee: string | null; tab: string;
   log: { at: string; by: string; text: string }[];
+  waReply?: { text: string; at: string; flag: boolean } | null;
 };
 export type OfdData = {
   me: number | null; counts: Record<string, number>; team: { id: number; name: string; you: boolean }[]; items: OfdItem[];
@@ -221,6 +222,7 @@ function OfdRow({ o, manager, onOpen }: { o: OfdItem; manager: boolean; onOpen: 
       </span>
       <span className="col-span-2 flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 pl-12 md:col-span-1 md:block md:pl-0">
         <Pills o={o} />
+        {o.waReply && <span className={`mt-1 inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] font-semibold ${o.waReply.flag ? "bg-[#fdeceb] text-[#b42318]" : "bg-[#ecfdf3] text-[#067647]"}`} title="Customer's reply on WhatsApp">WhatsApp: {o.waReply.text}</span>}
         <span className="block text-xs text-ink-soft md:mt-1">{o.call === "follow_up" && o.followUpAt ? (Date.parse(o.followUpAt) <= Date.now() ? "Call now" : `Call back ${at(o.followUpAt)}`) : o.ship === "ndr" && o.ndrReason ? o.ndrReason : o.ofdAt ? `Out ${at(o.ofdAt)}` : ""}</span>
       </span>
       <span className="col-span-2 truncate pl-12 text-xs text-ink-soft md:col-span-1 md:pl-0 md:text-sm">{manager ? o.assignee ?? "Unassigned" : ""}</span>
@@ -293,6 +295,7 @@ function OfdCard({ o, manager, team, onToast }: { o: OfdItem; manager: boolean; 
       </header>
       <p className="line-clamp-2 text-[12.5px] text-ink-soft">{o.items.join(" · ")}</p>
       {o.ship === "ndr" && o.ndrReason && <p className="rounded-lg bg-[#fff8f1] px-3 py-2 text-[12px] text-[#93370d]"><b className="font-semibold">Courier note:</b> {o.ndrReason}</p>}
+      {o.waReply && <p className={`rounded-lg px-3 py-2 text-[12px] ${o.waReply.flag ? "bg-[#fdeceb] text-[#b42318]" : "bg-[#ecfdf3] text-[#067647]"}`}><b className="font-semibold">Customer on WhatsApp:</b> "{o.waReply.text}"{o.waReply.flag ? " · escalate to the courier now" : ""}</p>}
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11.5px] text-ink-faint">
         {o.ofdAt && <span>Out for delivery {at(o.ofdAt)}</span>}
         {o.awb && <span className="font-mono">{o.awb}</span>}

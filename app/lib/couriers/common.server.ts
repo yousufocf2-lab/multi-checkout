@@ -9,6 +9,10 @@ export type TrackResult = {
   attempts?: number;
   /** Why the last delivery attempt failed (NDR remark) */
   ndrReason?: string | null;
+  /** Courier's expected delivery date, when it gives one */
+  edd?: Date | null;
+  /** City of the delivery centre, once the parcel has reached it (before going out for delivery) */
+  hubCity?: string | null;
 };
 export type TestResult = { ok: true } | { ok: false; error: string };
 

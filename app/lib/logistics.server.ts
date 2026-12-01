@@ -167,7 +167,12 @@ async function saveStatus(o: Watch, r: TrackResult | null, courier?: string) {
   const now = new Date();
   // Order cancelled here but the courier still waits to pick it up: it won't be handed over, so it's off the pickup list
   if (r?.status === "pickup_pending" && o.orderStatus === "cancelled") r = { ...r, status: "cancelled", raw: `${r.raw} · order cancelled`.replace(/^ · /, "") };
-  const extra = r ? await deliveryFields(o, r, now) : {};
+  const extra: Partial<typeof orders.$inferInsert> = r ? await deliveryFields(o, r, now) : {};
+  // Bits the WhatsApp order alerts use: expected delivery date, and the city once it reaches the delivery centre
+  const tracked: Record<string, string> = {};
+  if (r?.edd) tracked.edd = r.edd.toISOString();
+  if (r?.hubCity != null) { tracked.hubAt = now.toISOString(); if (r.hubCity) tracked.hubCity = r.hubCity; }
+  if (Object.keys(tracked).length) (extra as Record<string, unknown>).waAlerts = sql`${orders.waAlerts} || ${JSON.stringify(tracked)}::jsonb`;
   if (r?.status && r.status !== o.shipStatus) {
     await db.update(orders).set({ shipStatus: r.status, shipStatusRaw: r.raw.slice(0, 120), shipStatusAt: r.at ?? now, shipCheckedAt: now, ...extra, ...(courier ? { courier } : {}) }).where(eq(orders.id, o.id));
     return 1;

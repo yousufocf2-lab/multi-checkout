@@ -18,11 +18,11 @@ export const windowOpen = (lastInboundAt: Date | string | null | undefined) =>
   Boolean(lastInboundAt && Date.now() - new Date(lastInboundAt).getTime() < WINDOW_MS);
 
 /** Logs a message Growpefy sent (order template, auto reply…). Creates the conversation the first time. */
-export async function logOutbound(storeId: number, phone: string, m: { kind: string; body: string; waMessageId?: string | null; orderId?: string | null; name?: string; sentBy?: string; chargedPaise?: number }) {
-  const [conv] = await db.insert(waConversations).values({ storeId, phone, name: m.name ?? "", lastMessageAt: new Date() })
+export async function logOutbound(storeId: number, phone: string, m: { kind: string; body: string; waMessageId?: string | null; orderId?: string | null; name?: string; sentBy?: string; chargedPaise?: number; line?: "growpefy" | "own" }) {
+  const [conv] = await db.insert(waConversations).values({ storeId, phone, name: m.name ?? "", lastMessageAt: new Date(), ...(m.line ? { line: m.line } : {}) })
     .onConflictDoUpdate({
       target: [waConversations.storeId, waConversations.phone],
-      set: { lastMessageAt: new Date(), ...(m.name ? { name: sql`case when ${waConversations.name} = '' then ${m.name} else ${waConversations.name} end` } : {}) },
+      set: { lastMessageAt: new Date(), ...(m.line ? { line: m.line } : {}), ...(m.name ? { name: sql`case when ${waConversations.name} = '' then ${m.name} else ${waConversations.name} end` } : {}) },
     }).returning();
   await db.insert(waMessages).values({
     conversationId: conv.id, storeId, direction: "out", kind: m.kind, body: m.body.slice(0, 4000),
@@ -35,7 +35,7 @@ export type InboundMessage = {
   from?: string; id?: string; type?: string;
   context?: { id?: string };
   text?: { body?: string };
-  button?: { text?: string };
+  button?: { text?: string; payload?: string };
   interactive?: { button_reply?: { title?: string }; list_reply?: { title?: string } };
   image?: { caption?: string }; video?: { caption?: string }; document?: { filename?: string; caption?: string };
   audio?: unknown; sticker?: unknown; location?: { name?: string; address?: string };

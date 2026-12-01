@@ -429,6 +429,7 @@ export type WaOwn = {
   phoneNumberId?: string; wabaId?: string; token?: string; appSecret?: string; verifyToken?: string;
   displayPhone?: string; verifiedName?: string; quality?: string; connectedAt?: string; lastWebhookAt?: string;
   followupTemplate?: string; followupLang?: string;
+  alerts?: WaAlertConfig;
 };
 
 export type WaVerifyStatus = "requested" | "submitted" | "approved" | "rejected";
@@ -803,6 +804,16 @@ export const checkoutSessions = pgTable("checkout_sessions", {
 });
 
 /** A line of an abandoned checkout's cart as the calling team edits it (price per unit, paise). */
+/** Per order: which WhatsApp alerts went out (ISO times / IST day), tracking bits they use, and the customer's button reply. */
+export type WaAlertState = {
+  confirmed?: string; shipped?: string; city?: string; ofdDay?: string; checkDay?: string;
+  edd?: string; hubCity?: string; hubAt?: string;
+  reply?: { text: string; at: string; flag: boolean; day: string };
+  error?: string;
+};
+/** Store's own-number order alerts: on/off, from when, which products, banner per message. */
+export type WaAlertConfig = { on?: boolean; since?: string; products?: { id: string; title: string; image: string | null }[]; banners?: { confirmed?: string; shipped?: string; ofd?: string } };
+
 export type CallCartLine = { variantId: string | null; productId?: string; title: string; variantTitle: string | null; image: string | null; quantity: number; pricePaise: number; listPaise: number; basePaise?: number };
 
 /**
@@ -948,6 +959,7 @@ export const orders = pgTable(
     deliveredAt: timestamp("delivered_at", { withTimezone: true }),
     ofdAssignedTo: integer("ofd_assigned_to"),
     ofdCallStatus: text("ofd_call_status").$type<"ready" | "follow_up" | "denied">(),
+    waAlerts: jsonb("wa_alerts").$type<WaAlertState>().notNull().default({}), // WhatsApp order alerts sent from the store's own number
     ofdCallAt: timestamp("ofd_call_at", { withTimezone: true }),
     ofdCallBy: text("ofd_call_by"),
     ofdFollowUpAt: timestamp("ofd_follow_up_at", { withTimezone: true }),

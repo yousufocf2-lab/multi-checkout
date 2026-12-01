@@ -47,6 +47,13 @@ export function mapDelhivery(status: string, type: string, note = ""): ShipStatu
   return "in_transit"; // UD: in transit, pending, dispatched…
 }
 
+/** "Patna_Kankarbagh_D (Bihar)" → "Patna". Empty when it doesn't look like a place. */
+function hubCityOf(loc: string) {
+  const c = loc.split(/[_(,]/)[0].replace(/\b(hub|dc|dpc|ipc|facility)\b/gi, "").trim();
+  if (!/^[a-z][a-z .'-]{1,40}$/i.test(c)) return "";
+  return c.toLowerCase().replace(/\b[a-z]/g, (m) => m.toUpperCase());
+}
+
 /** Tracks up to 50 AWBs in one call. */
 export async function trackDelhivery(token: string, awbs: string[]): Promise<TrackResult[]> {
   const list = [...new Set(awbs.filter(Boolean))].slice(0, 50);
@@ -54,8 +61,11 @@ export async function trackDelhivery(token: string, awbs: string[]): Promise<Tra
   const res = await fetch(`${BASE()}/api/v1/packages/json/?waybill=${encodeURIComponent(list.join(","))}`, { headers: headers(token), signal: AbortSignal.timeout(20_000) });
   if (res.status === 401 || res.status === 403) throw new Error("Delhivery token was rejected. Reconnect Delhivery.");
   if (!res.ok) throw new Error(`Delhivery tracking error ${res.status}`);
-  type Scan = { ScanDetail?: { Scan?: string; ScanType?: string; Instructions?: string; ScanDateTime?: string } };
-  const body = (await res.json().catch(() => ({}))) as { ShipmentData?: { Shipment?: { AWB?: string; Status?: { Status?: string; StatusType?: string; StatusDateTime?: string; Instructions?: string }; Scans?: Scan[] } }[] };
+  type Scan = { ScanDetail?: { Scan?: string; ScanType?: string; Instructions?: string; ScanDateTime?: string; ScannedLocation?: string } };
+  const body = (await res.json().catch(() => ({}))) as { ShipmentData?: { Shipment?: {
+    AWB?: string; ExpectedDeliveryDate?: string | null; PromisedDeliveryDate?: string | null;
+    Status?: { Status?: string; StatusType?: string; StatusDateTime?: string; Instructions?: string; StatusLocation?: string }; Scans?: Scan[];
+  } }[] };
   return (body.ShipmentData ?? []).map((d) => {
     const sh = d.Shipment ?? {};
     const st = sh.Status ?? {};
@@ -74,7 +84,17 @@ export async function trackDelhivery(token: string, awbs: string[]): Promise<Tra
       if (after || /pending/i.test(st.Status ?? "")) { status = "ndr"; ndrReason = (after?.Instructions ?? st.Instructions ?? "").slice(0, 160) || null; }
     }
     if (status === "out_for_delivery" && attempts === 0) attempts = 1;
-    return { awb: String(sh.AWB ?? ""), status, raw: [st.StatusType, st.Status, status === "cancelled" && CANCEL_NOTE(note) ? note : null].filter(Boolean).join(" · "), at: at && !isNaN(at.getTime()) ? at : null, attempts: scans.length ? attempts : undefined, ndrReason };
+    const eddRaw = sh.ExpectedDeliveryDate || sh.PromisedDeliveryDate;
+    const edd = eddRaw ? new Date(eddRaw) : null;
+    // Reached the delivery centre, not yet out: Delhivery says "Pending" (or the scan says it reached the destination)
+    const lastNote = scans.at(-1)?.Instructions ?? "";
+    const atHub = status === "in_transit" && attempts === 0 && (/^pending$/i.test(st.Status ?? "") || /reached (at )?destination|received at (destination|delivery)/i.test(lastNote));
+    const hubCity = atHub ? hubCityOf(st.StatusLocation ?? scans.at(-1)?.ScannedLocation ?? "") : null;
+    return {
+      awb: String(sh.AWB ?? ""), status, raw: [st.StatusType, st.Status, status === "cancelled" && CANCEL_NOTE(note) ? note : null].filter(Boolean).join(" · "),
+      at: at && !isNaN(at.getTime()) ? at : null, attempts: scans.length ? attempts : undefined, ndrReason,
+      edd: edd && !isNaN(edd.getTime()) ? edd : null, hubCity: atHub ? hubCity || "" : null,
+    };
   }).filter((r) => r.awb);
 }
 
