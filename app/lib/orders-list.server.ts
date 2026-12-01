@@ -272,7 +272,7 @@ export async function loadAbandoned(scope: Store[], params: URLSearchParams, onl
 }
 
 import { json } from "@remix-run/node";
-import { can, requireStore, type Viewer } from "./auth.server";
+import { can, isPrincipal, requireStore, type Viewer } from "./auth.server";
 import { CANCEL_REASONS, cancelOrders, courierChoices, shipOrders } from "./order-actions.server";
 import { pushToShopify } from "./orders.server";
 import { syncOrderPayment } from "./gateways/index.server";
@@ -345,7 +345,7 @@ export async function handleOrderAction(viewer: Viewer, fd: FormData) {
     if (!can(viewer, "orders")) return json({ ok: null, error: "You don't have permission to change orders." });
     const edit = readItems(fd);
     if (!edit) return json({ ok: null, error: "Couldn't read the items." });
-    const r = await updateOrderItems(o, edit, by);
+    const r = await updateOrderItems(o, edit, by, isPrincipal(viewer) ? null : store);
     return "error" in r ? json({ ok: null, error: r.error }) : json({ ok: r.ok, error: null });
   }
   if (intent === "address") {

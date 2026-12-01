@@ -9,7 +9,7 @@ import { and, eq } from "drizzle-orm";
 import { Icon } from "~/components/Icons";
 import { EmptyState } from "~/components/ui";
 import { db, orders } from "~/db.server";
-import { can, requireStore, requireViewer, type Viewer } from "~/lib/auth.server";
+import { can, isPrincipal, requireStore, requireViewer, type Viewer } from "~/lib/auth.server";
 import { CALL_TABS, callBoard, callersFor, reassign, recordCall, teammateOrders, type CallTab } from "~/lib/calls.server";
 import { resolveRange } from "~/lib/dates";
 import { RangePicker } from "~/components/Overview";
@@ -70,13 +70,13 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
     const from = range.preset === "max" ? null : new Date(`${range.since}T00:00:00+05:30`);
     const to = range.preset === "max" ? null : new Date(new Date(`${range.until}T00:00:00+05:30`).getTime() + 86400_000);
     const ofd = await ofdBoard(store, ofdMe, ofdTab, from, to, query);
-    return json({ mode: "ofd" as const, modes, manager, ofdTab, query, range, ofd });
+    return json({ mode: "ofd" as const, modes, manager, capped: !isPrincipal(viewer), ofdTab, query, range, ofd });
   }
   // Abandoned checkout calling: its own tabs and cards
   if ((sp.get("mode") === "abandoned" && modes.abandoned) || !modes.orders) {
     const abTab = [...ABANDON_TABS, "team"].includes(sp.get("tab") as AbandonTab) ? (sp.get("tab") as AbandonTab | "team") : "to_call";
     const ab = await abandonBoard(store, abMe, abTab === "team" ? "all" : abTab, query);
-    return json({ mode: "abandoned" as const, modes, manager, abTab, query, ab: abTab === "team" ? { ...ab, items: [] } : ab });
+    return json({ mode: "abandoned" as const, modes, manager, capped: !isPrincipal(viewer), abTab, query, ab: abTab === "team" ? { ...ab, items: [] } : ab });
   }
   const tab = [...CALL_TABS, "team"].includes(sp.get("tab") as CallTab) ? (sp.get("tab") as CallTab | "team") : "to_call";
   if (!sp.get("range")) sp.set("range", "today");
@@ -89,7 +89,7 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
   const member = Number(sp.get("member")) || null;
   const rule = shipRuleOf(store);
   return json({
-    mode: "orders" as const, modes,
+    mode: "orders" as const, modes, capped: !isPrincipal(viewer),
     base: storePath(store.id), tab, me, manager, rule, range, query, activity: manager ? activity : { ...activity, warnings: 0 }, showSkips, providerLabel,
     board: tab === "team" ? { ...board, orders: [] } : { ...board, orders: board.orders.map((o) => ({ ...o, attempts: attempts[o.id] ?? 0 })) },
     teammate: manager && tab === "team" && member && board.team.some((t) => t.id === member)
@@ -146,7 +146,7 @@ export async function action({ request, params }: ActionFunctionArgs) {
     }
     if (intent === "ab-phone") return out(await abandonPhone(store, sid, abMe));
     if (intent === "ab-save") return out(await saveAbandonEdit(store, sid, abMe, read()));
-    if (intent === "ab-convert") return out(await convertAbandoned(store, sid, abMe, by, read()));
+    if (intent === "ab-convert") return out(await convertAbandoned(store, sid, abMe, by, read(), !isPrincipal(viewer)));
     if (intent === "ab-follow") {
       const mins = Number(fd.get("in")) || 60;
       await saveAbandonEdit(store, sid, abMe, read()); // keep what they changed on the call
@@ -223,7 +223,7 @@ export async function action({ request, params }: ActionFunctionArgs) {
     if (!o) return json({ ok: null, error: "This order is assigned to someone else." });
     const edit = readItems(fd);
     if (!edit) return json({ ok: null, error: "Couldn't read the items." });
-    const r = await updateOrderItems(o, edit, by);
+    const r = await updateOrderItems(o, edit, by, isPrincipal(viewer) ? null : store);
     return json("error" in r ? { ok: null, error: r.error } : { ok: r.ok, error: null });
   }
   if (intent === "notes") {
@@ -311,7 +311,7 @@ function AbandonedPage({ d }: { d: Extract<ReturnType<typeof useLoaderData<typeo
     <div className="mx-auto w-full max-w-6xl space-y-5 pb-8">
       <style>{CSS}</style>
       <ModeSwitch mode="abandoned" modes={d.modes} />
-      <AbandonedCalls data={d.ab} tab={d.abTab} manager={d.manager} query={d.query} onToast={setToast} />
+      <AbandonedCalls data={d.ab} tab={d.abTab} manager={d.manager} capped={d.capped} query={d.query} onToast={setToast} />
       {toast && (toast.ok || toast.error) && (
         <div className={`cl-pop fixed bottom-5 left-1/2 z-[80] max-w-[90vw] -translate-x-1/2 rounded-lg px-3.5 py-2 text-[13px] font-medium text-white shadow-lg ${toast.error ? "bg-[#b42318]" : "bg-[#1a1a1a]"}`} role="status">{toast.error ?? toast.ok}</div>
       )}
@@ -758,7 +758,7 @@ function OrderCall({ o, d, onDone, onNext }: { o: O; d: D; onDone: (r: Res, outc
         <p className="text-[12.5px] text-ink-soft"><Icon name="bag" className="mr-1 inline h-3.5 w-3.5 text-ink-faint" />{items}</p>
         {o.status !== "cancelled" && o.call !== "cancelled" && (
           <ItemsEditor lines={o.items.map((l) => ({ variantId: l.variantId, productId: l.productId, title: l.title, variantTitle: l.variant, image: l.image, quantity: l.qty, pricePaise: l.pricePaise, comparePaise: l.comparePaise }))}
-            total={o.total} subtotal={o.subtotal} shipping={o.shippingPaise} hidden={{ orderId: o.id }} compact
+            total={o.total} subtotal={o.subtotal} shipping={o.shippingPaise} hidden={{ orderId: o.id }} compact capped={d.capped}
             blocked={o.method !== "cod" ? "Only cash on delivery orders can be changed (a paid order's amount is fixed)." : o.shipped ? `Already booked with the courier (AWB ${o.shipped.awb}), so the amount to collect can't change now.` : null}
             onSaved={(r) => onDone({ ok: r.ok ?? null, error: r.error ?? null }, false)} />
         )}

@@ -280,3 +280,8 @@ export function rupeesToPaise(v: string | number | null | undefined): number | n
   const n = typeof v === "number" ? v : parseFloat(v);
   return Number.isFinite(n) ? Math.round(n * 100) : null;
 }
+
+/** Team members (not the store owner) can take at most this much off a product's selling price on a call. */
+export const TEAM_MAX_OFF = 0.1316;
+/** Lowest price a team member can set for a product sold at `basePaise` (₹1,899 → ₹1,649). Rounded to whole rupees. */
+export const teamFloorPaise = (basePaise: number) => Math.max(0, basePaise - Math.round((basePaise / 100) * TEAM_MAX_OFF) * 100);

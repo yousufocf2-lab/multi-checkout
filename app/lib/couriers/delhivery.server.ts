@@ -168,6 +168,23 @@ export async function editDelhiveryAddress(token: string, awb: string, a: { name
   }
 }
 
+/** New cash-to-collect amount for a booked COD shipment (Delhivery's edit API; it accepts until the parcel is delivered). */
+export async function editDelhiveryCod(token: string, awb: string, codRupees: number): Promise<{ ok: boolean; error?: string; raw?: string }> {
+  try {
+    const res = await fetch(`${BASE()}/api/p/edit`, {
+      method: "POST", headers: { ...headers(token), "Content-Type": "application/json" },
+      body: JSON.stringify({ waybill: awb, pt: "COD", cod: Math.round(codRupees * 100) / 100 }), signal: AbortSignal.timeout(20_000),
+    });
+    const raw = await res.text();
+    let body: { status?: boolean | string; remark?: string; error?: string } | null = null;
+    try { body = JSON.parse(raw); } catch { /* not json */ }
+    if (res.ok && (body?.status === true || String(body?.status).toLowerCase() === "true")) return { ok: true, raw: raw.slice(0, 300) };
+    return { ok: false, error: String(body?.remark ?? body?.error ?? `Delhivery error ${res.status}`).slice(0, 200), raw: raw.slice(0, 300) };
+  } catch (e) {
+    return { ok: false, error: e instanceof Error ? e.message : "network error" };
+  }
+}
+
 export type PackingSlip = { awb: string; sortCode: string | null; destination: string | null; sellerName: string | null; sellerAddress: string | null; returnAddress: string | null; returnCity?: string | null; returnState?: string | null; returnPin?: string | null };
 
 let loggedSlipKeys = false;

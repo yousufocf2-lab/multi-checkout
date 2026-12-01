@@ -4,11 +4,12 @@
 import { Form, Link, useFetcher, useSearchParams } from "@remix-run/react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Icon } from "~/components/Icons";
-import { formatINR as inr } from "~/lib/pricing";
+import { belowFloor, QuickOff } from "~/components/QuickOff";
+import { formatINR as inr, teamFloorPaise } from "~/lib/pricing";
 import { INDIAN_STATES } from "~/lib/states";
 import { lookupPincode } from "~/components/pincode-fill";
 
-export type AbLine = { variantId: string | null; productId?: string; title: string; variantTitle: string | null; image: string | null; quantity: number; pricePaise: number; listPaise: number };
+export type AbLine = { variantId: string | null; productId?: string; title: string; variantTitle: string | null; image: string | null; quantity: number; pricePaise: number; listPaise: number; basePaise?: number };
 export type AbItem = {
   id: string; at: string; lastActive: string; tab: "to_call" | "follow_up" | "converted" | "not_interested"; stage: string;
   customer: { firstName: string; lastName: string; email: string; address1: string; address2: string; city: string; state: string; pincode: string };
@@ -32,7 +33,7 @@ const STYLE: Record<AbItem["tab"], [string, string]> = {
 };
 const LOST_REASONS = ["Not interested now", "Price too high", "Bought elsewhere", "Wrong number", "Didn't pick up 3+ times", "Other"];
 
-export function AbandonedCalls({ data, tab, manager, query, onToast }: { data: AbData; tab: string; manager: boolean; query: string; onToast: (r: Res) => void }) {
+export function AbandonedCalls({ data, tab, manager, capped, query, onToast }: { data: AbData; tab: string; manager: boolean; capped?: boolean; query: string; onToast: (r: Res) => void }) {
   const [params] = useSearchParams();
   const [openId, setOpenId] = useState<string | null>(null);
   const tabLink = (t: string) => { const p = new URLSearchParams(params); p.set("mode", "abandoned"); p.set("tab", t); p.delete("page"); return `?${p}`; };
@@ -120,7 +121,7 @@ export function AbandonedCalls({ data, tab, manager, query, onToast }: { data: A
           </ul>
         </div>
       )}
-      {openId && tab !== "team" && <AbSheet key={openId} items={data.items} startId={openId} team={data.team} manager={manager} onClose={() => setOpenId(null)} onToast={onToast} />}
+      {openId && tab !== "team" && <AbSheet key={openId} items={data.items} startId={openId} team={data.team} manager={manager} capped={Boolean(capped)} onClose={() => setOpenId(null)} onToast={onToast} />}
     </>
   );
 }
@@ -136,7 +137,7 @@ function AbTeamTable({ team }: { team: AbTeam[] }) {
 }
 
 /** Side panel (full screen on a phone). After an outcome the next checkout of the list opens. */
-function AbSheet({ items, startId, team, manager, onClose, onToast }: { items: AbItem[]; startId: string; team: AbTeam[]; manager: boolean; onClose: () => void; onToast: (r: Res) => void }) {
+function AbSheet({ items, startId, team, manager, capped, onClose, onToast }: { items: AbItem[]; startId: string; team: AbTeam[]; manager: boolean; capped: boolean; onClose: () => void; onToast: (r: Res) => void }) {
   const [cur, setCur] = useState(startId);
   const lastIdx = useRef(Math.max(0, items.findIndex((a) => a.id === startId)));
   let i = items.findIndex((a) => a.id === cur);
@@ -166,7 +167,7 @@ function AbSheet({ items, startId, team, manager, onClose, onToast }: { items: A
           <button type="button" onClick={() => go(1)} disabled={i >= items.length - 1} aria-label="Next" className="flex h-8 w-8 items-center justify-center rounded-lg text-ink-soft shadow-[inset_0_0_0_1px_#e3e3e3] disabled:opacity-30"><Icon name="chevron" className="h-4 w-4 -rotate-90" /></button>
         </div>
         <div className="flex-1 overflow-y-auto p-4 sm:p-5">
-          <AbCard key={a.id} a={a} team={team} manager={manager} onDone={(r, moved) => {
+          <AbCard key={a.id} a={a} team={team} manager={manager} capped={capped} onDone={(r, moved) => {
             onToast(r);
             if (r.ok && moved && i < items.length - 1) setCur(items[i + 1].id);
           }} />
@@ -176,7 +177,7 @@ function AbSheet({ items, startId, team, manager, onClose, onToast }: { items: A
   );
 }
 
-function AbCard({ a, team, manager, onDone }: { a: AbItem; team: AbTeam[]; manager: boolean; onDone: (r: Res, moved: boolean) => void }) {
+function AbCard({ a, team, manager, capped, onDone }: { a: AbItem; team: AbTeam[]; manager: boolean; capped: boolean; onDone: (r: Res, moved: boolean) => void }) {
   const f = useFetcher<Res>();
   const dial = useFetcher<Res>();
   const search = useFetcher<Res>();
@@ -246,6 +247,8 @@ function AbCard({ a, team, manager, onDone }: { a: AbItem; team: AbTeam[]; manag
   const unavailable = cart.some((l) => !l.variantId);
   const payload = () => JSON.stringify({ cart, customer: c, shippingPaise: shipPaise, note });
   const send = (intent: string, extra: Record<string, string> = {}, move = false) => { moved.current = move; f.submit({ intent, sessionId: a.id, data: payload(), note, ...extra }, { method: "post" }); };
+  const baseOf = (l: AbLine) => l.basePaise || l.listPaise || l.pricePaise;
+  const tooLow = capped && belowFloor(cart.map((l) => ({ pricePaise: l.pricePaise, floorPaise: teamFloorPaise(baseOf(l)) })));
   const setLine = (k: number, patch: Partial<AbLine>) => setCart((list) => list.map((l, j) => (j === k ? { ...l, ...patch } : l)));
   const field = (key: keyof AbItem["customer"], label: string, cls = "", props: React.InputHTMLAttributes<HTMLInputElement> = {}) => (
     <label className={`block ${cls}`}>
@@ -322,7 +325,7 @@ function AbCard({ a, team, manager, onDone }: { a: AbItem; team: AbTeam[]; manag
                     setCart((list) => {
                       const k = list.findIndex((l) => l.variantId === p.variantId);
                       if (k >= 0) return list.map((l, j) => (j === k ? { ...l, quantity: Math.min(99, l.quantity + 1) } : l));
-                      return [...list, { variantId: p.variantId, productId: p.productId, title: p.title, variantTitle: p.variantTitle, image: p.image, quantity: 1, pricePaise: p.pricePaise, listPaise: p.comparePaise ?? p.pricePaise }];
+                      return [...list, { variantId: p.variantId, productId: p.productId, title: p.title, variantTitle: p.variantTitle, image: p.image, quantity: 1, pricePaise: p.pricePaise, listPaise: p.comparePaise ?? p.pricePaise, basePaise: p.pricePaise }];
                     });
                     setShowSearch(false); setQ("");
                   }} className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left hover:bg-white disabled:opacity-50">
@@ -336,7 +339,7 @@ function AbCard({ a, team, manager, onDone }: { a: AbItem; team: AbTeam[]; manag
           )}
           <ul className="divide-y divide-rule rounded-lg border border-rule bg-white">
             {cart.map((l, k) => (
-              <li key={`${l.variantId ?? "x"}-${k}`} className="flex items-center gap-2 px-2.5 py-2">
+              <li key={`${l.variantId ?? "x"}-${k}`} className="flex flex-wrap items-center gap-x-2 gap-y-1 px-2.5 py-2">
                 {l.image ? <img src={l.image} alt="" className="h-10 w-10 shrink-0 rounded object-cover" /> : <span className="h-10 w-10 shrink-0 rounded bg-paper-sunk" />}
                 <div className="min-w-0 flex-1">
                   <p className="truncate text-[12.5px] font-medium">{l.title}</p>
@@ -353,6 +356,7 @@ function AbCard({ a, team, manager, onDone }: { a: AbItem; team: AbTeam[]; manag
                     className="input h-7 w-[72px] px-1.5 text-right text-[12.5px]" />
                 </label>
                 {!done && <button type="button" onClick={() => setCart((list) => list.filter((_, j) => j !== k))} aria-label="Remove" className="flex h-7 w-7 items-center justify-center rounded-md text-ink-faint hover:bg-[#fdeceb] hover:text-[#b42318]"><Icon name="trash" className="h-3.5 w-3.5" /></button>}
+                {!done && <QuickOff pricePaise={l.pricePaise} floorPaise={capped ? teamFloorPaise(baseOf(l)) : 0} onChange={(p) => setLine(k, { pricePaise: p })} />}
               </li>
             ))}
             {!cart.length && <li className="px-3 py-3 text-center text-[12.5px] text-ink-faint">No products. Add one above.</li>}
@@ -391,7 +395,7 @@ function AbCard({ a, team, manager, onDone }: { a: AbItem; team: AbTeam[]; manag
         <div className="space-y-1.5 border-t border-rule bg-[#fafafa] p-2">
           {(missing.length > 0 || unavailable || !cart.length) && <p className="px-1 text-[11.5px] text-[#8e1f0b]">{!cart.length ? "Add a product to place the order." : unavailable ? "Remove the unavailable item first." : "Fill in the missing details to place the order."}</p>}
           <div className="grid grid-cols-[1.6fr_1fr_1fr_auto] gap-1.5">
-            <button type="button" disabled={busy || missing.length > 0 || unavailable || !cart.length} onClick={() => send("ab-convert", {}, true)} className="flex h-10 items-center justify-center gap-1.5 rounded-xl bg-[#1f8f5f] text-[13px] font-semibold text-white active:scale-[.98] disabled:opacity-50"><Icon name="check" className="h-4 w-4" />Place order</button>
+            <button type="button" disabled={busy || missing.length > 0 || unavailable || !cart.length || tooLow} onClick={() => send("ab-convert", {}, true)} className="flex h-10 items-center justify-center gap-1.5 rounded-xl bg-[#1f8f5f] text-[13px] font-semibold text-white active:scale-[.98] disabled:opacity-50"><Icon name="check" className="h-4 w-4" />Place order</button>
             <button type="button" disabled={busy} onClick={() => setPanel(panel === "follow" ? null : "follow")} className={`flex h-10 items-center justify-center gap-1 rounded-xl text-[13px] font-semibold ${panel === "follow" ? "bg-[#5b6cf0] text-white" : "bg-white text-[#3442b8] shadow-[inset_0_0_0_1px_#d5d9fb]"}`}><Icon name="clock" className="h-4 w-4" />Follow-up</button>
             <button type="button" disabled={busy} onClick={() => setPanel(panel === "lost" ? null : "lost")} className={`flex h-10 items-center justify-center gap-1 rounded-xl text-[13px] font-semibold ${panel === "lost" ? "bg-[#c5280c] text-white" : "bg-white text-[#b42318] shadow-[inset_0_0_0_1px_#f3c7c2]"}`}><Icon name="close" className="h-4 w-4" />Not interested</button>
             <button type="button" disabled={busy} onClick={() => send("ab-save")} title="Save changes without placing the order" className="flex h-10 items-center justify-center rounded-xl bg-white px-3 text-[12.5px] font-semibold text-ink-soft shadow-[inset_0_0_0_1px_#e3e3e3]">Save</button>

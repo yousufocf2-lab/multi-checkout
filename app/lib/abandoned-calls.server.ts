@@ -13,6 +13,7 @@ import { hasCourier } from "./logistics.server";
 import { finalizeOrder, newOrderId } from "./orders.server";
 import { decideShield, resolveShield, type ShipCounts, type ShipStatus } from "./rto-shield";
 import { INDIAN_STATES } from "./states";
+import { teamDiscountError } from "./order-edit.server";
 import { linkedCodBlocked } from "./store-connect.server";
 
 export const ABANDON_PERM = "abandoned_calls";
@@ -267,6 +268,7 @@ function cleanEdit(e: Edit) {
     quantity: Math.max(1, Math.min(99, Math.round(Number(l.quantity) || 1))),
     pricePaise: Math.max(0, Math.min(10_000_000, Math.round(Number(l.pricePaise) || 0))),
     listPaise: Math.max(0, Math.round(Number(l.listPaise) || 0)),
+    basePaise: Math.max(0, Math.round(Number((l as { basePaise?: unknown }).basePaise) || 0)),
   }));
   const c = e.customer ?? {};
   const customer = {
@@ -301,13 +303,17 @@ export async function abandonOutcome(store: Store, id: string, me: number | null
 }
 
 /** Places the COD order from the call (edited cart, price and details) and sends it to the courier. */
-export async function convertAbandoned(store: Store, id: string, me: number | null, by: string, e: Edit) {
+export async function convertAbandoned(store: Store, id: string, me: number | null, by: string, e: Edit, capped = false) {
   const s = await mine(store, id, me);
   if (!s) return { error: "This checkout is assigned to someone else." };
   if (s.callStatus === "converted" || s.callOrderId) return { error: "This checkout is already an order." };
   const d = cleanEdit(e);
   if (!d.cart.length) return { error: "Add at least one product." };
   if (d.cart.some((l) => !l.variantId)) return { error: "Remove the items marked unavailable, or add them again from the product search." };
+  if (capped) {
+    const err = await teamDiscountError(store, d.cart.map((l) => ({ variantId: l.variantId, title: l.title, pricePaise: l.pricePaise, fallback: l.basePaise || l.listPaise })));
+    if (err) return { error: err };
+  }
   const phone = normPhone(s.customer?.phone ?? "") ?? "";
   if (!/^[6-9]\d{9}$/.test(phone)) return { error: "This checkout has no valid mobile number." };
   const c = d.customer;

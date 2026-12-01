@@ -803,7 +803,7 @@ export const checkoutSessions = pgTable("checkout_sessions", {
 });
 
 /** A line of an abandoned checkout's cart as the calling team edits it (price per unit, paise). */
-export type CallCartLine = { variantId: string | null; productId?: string; title: string; variantTitle: string | null; image: string | null; quantity: number; pricePaise: number; listPaise: number };
+export type CallCartLine = { variantId: string | null; productId?: string; title: string; variantTitle: string | null; image: string | null; quantity: number; pricePaise: number; listPaise: number; basePaise?: number };
 
 /**
  * What happened inside one checkout, from the customer's browser: page opened, step reached, errors shown,

@@ -1,10 +1,30 @@
 // Changes to an order after it was placed: delivery address (also sent to the courier), items / prices and notes.
-import { and, eq, sql } from "drizzle-orm";
+import { and, eq, inArray, sql } from "drizzle-orm";
 import { accountForOrder } from "./logistics.server";
-import { db, orders, type Order, type OrderCustomer, type OrderEvent, type OrderLine, type Store } from "~/db.server";
+import { catalogVariants, db, orders, type Order, type OrderCustomer, type OrderEvent, type OrderLine, type Store } from "~/db.server";
 import { editDelhiveryAddress } from "./couriers/delhivery.server";
 import { updateShiprocketAddress } from "./couriers/shiprocket-orders.server";
 import { stateName } from "./states";
+import { GP_PREFIX } from "./catalog.server";
+import { formatINR, teamFloorPaise } from "./pricing";
+
+/**
+ * Team members can take at most 13.16% off a product's selling price. The selling price comes from the store's
+ * catalog; for products not in it (Shopify stores) the price the line had before (`fallback`) is used.
+ * Returns the error to show, or null when every price is allowed.
+ */
+export async function teamDiscountError(store: Store, lines: { variantId: string | null; title: string; pricePaise: number; fallback: number }[]): Promise<string | null> {
+  const ids = [...new Set(lines.map((l) => l.variantId).filter((v): v is string => Boolean(v?.startsWith(GP_PREFIX))).map((v) => Number(v.slice(GP_PREFIX.length))).filter((n) => Number.isInteger(n) && n > 0))];
+  const rows = ids.length ? await db.select({ id: catalogVariants.id, price: catalogVariants.pricePaise }).from(catalogVariants).where(and(eq(catalogVariants.storeId, store.id), inArray(catalogVariants.id, ids))) : [];
+  const price = new Map(rows.map((r) => [`${GP_PREFIX}${r.id}`, r.price]));
+  for (const l of lines) {
+    const base = (l.variantId && price.get(l.variantId)) || l.fallback;
+    if (!base) continue;
+    const floor = teamFloorPaise(base);
+    if (l.pricePaise < floor) return `${l.title}: lowest price you can give is ${formatINR(floor)} (max 13.16% off ${formatINR(base)}). Ask the owner for more.`;
+  }
+  return null;
+}
 
 const clean = (v: unknown, max = 120) => String(v ?? "").replace(/\s+/g, " ").trim().slice(0, max);
 const event = (by: string, text: string): OrderEvent => ({ at: new Date().toISOString(), by, text });
@@ -98,13 +118,17 @@ export function readItems(fd: FormData): { lines: ItemEdit[]; shippingPaise: num
  * Changes the products, quantities and prices of a cash-on-delivery order before it's booked with the courier.
  * The amount to collect moves by the same amount as the items and delivery charge; discounts and fees stay.
  */
-export async function updateOrderItems(o: Order, edit: { lines: ItemEdit[]; shippingPaise: number }, by: string): Promise<{ ok: string } | { error: string }> {
+export async function updateOrderItems(o: Order, edit: { lines: ItemEdit[]; shippingPaise: number }, by: string, capStore?: Store | null): Promise<{ ok: string } | { error: string }> {
   if (o.status === "cancelled" || o.cancelledAt) return { error: "This order is cancelled." };
   if (o.paymentMethod !== "cod" || o.status !== "cod_placed") return { error: "Only cash on delivery orders can be changed here (the payment is already fixed for paid orders)." };
   if (o.awb) return { error: `Already booked with the courier (AWB ${o.awb}), so the amount to collect can't change now.` };
   if (!edit.lines.length) return { error: "Keep at least one product." };
   if (edit.lines.some((l) => !l.variantId)) return { error: "A product is missing. Remove it and add it again from the search." };
   const before = new Map(o.items.map((l) => [l.variantId, l]));
+  if (capStore) {
+    const err = await teamDiscountError(capStore, edit.lines.map((l) => ({ variantId: l.variantId, title: l.title, pricePaise: l.pricePaise, fallback: Math.max(before.get(l.variantId)?.pricePaise ?? 0, l.pricePaise) })));
+    if (err) return { error: err };
+  }
   const items: OrderLine[] = edit.lines.map((l) => {
     const old = before.get(l.variantId);
     return {
