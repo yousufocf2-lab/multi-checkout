@@ -8,7 +8,6 @@ import { logOtpBlockAudit } from "~/lib/otp-block-audit.server";
 import { fixApexDomains } from "~/lib/domain-fix.server";
 import { startSourceFill } from "~/lib/order-source.server";
 import { startShipmentWatcher } from "~/lib/logistics.server";
-import { moveAllRoutedOtps } from "~/lib/otp-move.server";
 import { startOrderAlerts } from "~/lib/wa-alerts.server";
 
 // Railway's health check (and the server itself) hits this right after every deploy: a good moment to start
@@ -27,6 +26,5 @@ export const loader = () => {
   setTimeout(() => void recoverIpBlocked(), 90_000).unref?.();
   setTimeout(() => void recoverOtpSystemErrors(), 75_000).unref?.();
   setTimeout(() => void fixApexDomains(), 30_000).unref?.();
-  setTimeout(() => void moveAllRoutedOtps(), 20_000).unref?.();
   return new Response("ok");
 };

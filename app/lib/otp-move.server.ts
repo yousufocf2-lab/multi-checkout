@@ -39,20 +39,3 @@ export async function moveRoutedOtps(orderId: string) {
   }
   return out;
 }
-
-let done = false;
-/** One-off: every order routed so far. Logs totals, cancelled split out. */
-export async function moveAllRoutedOtps() {
-  if (done) return; done = true;
-  try {
-    const list = await db.select({ id: orders.id, status: orders.status }).from(orders).where(sql`${orders.manualTags} ? ${OUTSOURCE_TAG}`);
-    const tot = { orders: 0, codes: 0, paise: 0, invoiced: 0 }, cancelled = { orders: 0, codes: 0, paise: 0 };
-    for (const o of list) {
-      const r = await moveRoutedOtps(o.id);
-      if (!r.codes && !r.invoiced) continue;
-      tot.orders++; tot.codes += r.codes; tot.paise += r.paise; tot.invoiced += r.invoiced;
-      if (o.status === "cancelled") { cancelled.orders++; cancelled.codes += r.codes; cancelled.paise += r.paise; }
-    }
-    console.log(`[otp-move] done: ${JSON.stringify({ tot, cancelled })}`);
-  } catch (e) { console.error("[otp-move] failed:", e instanceof Error ? e.message : e); }
-}
