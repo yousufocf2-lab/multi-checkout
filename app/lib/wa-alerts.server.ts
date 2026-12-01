@@ -118,7 +118,11 @@ async function send(store: Store, w: WaOwn, o: Order, step: Step, phone: string)
   const r = await postOwn(w, { to: waTo(phone), type: "template", template: { name: step.name, language: { code: LANG }, components: step.components } });
   if (!r.id) {
     console.log(`[wa-alerts] store ${store.id} order ${o.id}: ${step.name} failed: ${r.error}`);
-    await db.update(orders).set({ waAlerts: sql`${orders.waAlerts} || ${JSON.stringify({ error: `${step.name}: ${r.error}`.slice(0, 200) })}::jsonb` }).where(eq(orders.id, o.id));
+    // Undo the claim so a later run sends it once Meta allows (e.g. display name still in review); keep the error
+    const undo: Record<string, unknown> = { error: `${step.name}: ${r.error}`.slice(0, 200) };
+    for (const k of Object.keys(step.mark) as (keyof WaAlertState)[]) undo[k] = (o.waAlerts ?? {})[k] ?? null;
+    await db.update(orders).set({ waAlerts: sql`jsonb_strip_nulls(${orders.waAlerts} || ${JSON.stringify(undo)}::jsonb)` }).where(eq(orders.id, o.id));
+    failing.set(store.id, Date.now());
     return false;
   }
   await logOutbound(store.id, phone, { kind: "template", body: `🔔 ${step.preview}`, waMessageId: r.id, orderId: o.id, name: `${o.customer?.firstName ?? ""} ${o.customer?.lastName ?? ""}`.trim(), sentBy: "Order alerts", line: "own" }).catch(() => {});
@@ -127,6 +131,8 @@ async function send(store: Store, w: WaOwn, o: Order, step: Step, phone: string)
 }
 
 let running = false;
+/** Stores whose last send failed: wait 30 min before trying again, so a blocked number isn't hammered every 5 min. */
+const failing = new Map<number, number>();
 /** One pass over every store with alerts on. Quiet hours: nothing between 8 pm and 8 am IST. */
 export async function runOrderAlerts(now = new Date()) {
   if (running) return;
@@ -139,6 +145,7 @@ export async function runOrderAlerts(now = new Date()) {
       const w = store.waOwn ?? {};
       const cfg = alertConfig(w);
       if (!ownConnected(w) || !cfg.on || !cfg.since || !(cfg.products ?? []).length) continue;
+      if (Date.now() - (failing.get(store.id) ?? 0) < 30 * 60_000) continue;
       const since = new Date(Math.max(new Date(cfg.since).getTime(), now.getTime() - 20 * 86400_000));
       const rows = await db.select().from(orders)
         .where(and(eq(orders.storeId, store.id), gte(orders.createdAt, since), ne(orders.status, "cancelled"), isNull(orders.cancelledAt)))
@@ -149,7 +156,8 @@ export async function runOrderAlerts(now = new Date()) {
         if (!/^[6-9]\d{9}$/.test(phone)) continue;
         const step = nextStep(o, cfg, now);
         if (!step) continue;
-        try { if (await send(store, w, o, step, phone)) sent++; } catch (e) { console.error(`[wa-alerts] store ${store.id} order ${o.id}:`, e instanceof Error ? e.message : e); }
+        if (failing.has(store.id) && Date.now() - failing.get(store.id)! < 30 * 60_000) break;
+        try { if (await send(store, w, o, step, phone)) { sent++; failing.delete(store.id); } } catch (e) { console.error(`[wa-alerts] store ${store.id} order ${o.id}:`, e instanceof Error ? e.message : e); }
         if (sent >= 200) break; // spread a big backlog over runs
       }
     }
