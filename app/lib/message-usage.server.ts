@@ -25,17 +25,20 @@ function source(storeId: number) {
 
 /** OTP sends that cost nothing (the free resend), so the list shows every send of a request. */
 function freeSends(storeId: number) {
+  // Only resends (another code went to the same number in the 15 minutes before) that weren't charged
   return sql`(
     select 'f' || s.id as id, 'otp' as type, 0::bigint as amount, null::text as note, s.id as ref_id, s.created_at
     from (
-      select id, created_at, session_id from checkout_otps where store_id = ${storeId}
+      select id, created_at, session_id, right(regexp_replace(phone, '\\D', '', 'g'), 10) as p from checkout_otps where store_id = ${storeId}
       union all
-      select id, created_at, null from customer_otps where store_id = ${storeId} and channel = 'phone'
+      select id, created_at, null, right(regexp_replace(target, '\\D', '', 'g'), 10) from customer_otps where store_id = ${storeId} and channel = 'phone'
     ) s
     where s.created_at >= '2026-11-19T00:00:00+05:30'::timestamptz
       and not exists (select 1 from wallet_transactions t where t.ref_id in (s.id, 'moved:' || s.id))
       and not exists (select 1 from billing_usage u where u.ref_id = s.id)
       and not exists (select 1 from orders o where s.session_id is not null and o.session_id = s.session_id and o.store_id <> ${storeId} and o.manual_tags ? 'Order from outsource')
+      and (exists (select 1 from checkout_otps e where e.store_id = ${storeId} and e.id <> s.id and right(regexp_replace(e.phone, '\\D', '', 'g'), 10) = s.p and e.created_at < s.created_at and e.created_at >= s.created_at - interval '15 minutes')
+        or exists (select 1 from customer_otps e where e.store_id = ${storeId} and e.id <> s.id and e.channel = 'phone' and right(regexp_replace(e.target, '\\D', '', 'g'), 10) = s.p and e.created_at < s.created_at and e.created_at >= s.created_at - interval '15 minutes'))
   )`;
 }
 
@@ -69,7 +72,7 @@ export async function messageUsage(storeId: number, range: Range, filter: MsgFil
       where x.type in (${inList(types)}) and ${when}
     ),
     k as (
-      select x.*, case when x.type = 'otp' then x.type || ':' || coalesce(right(regexp_replace(x.phone_key, '\\D', '', 'g'), 10), x.note, x.id) || ':' || coalesce(x.kind, '') else x.id end as gkey
+      select x.*, case when x.type = 'otp' then x.type || ':' || coalesce(right(regexp_replace(x.phone_key, '\\D', '', 'g'), 10), x.note, x.id) else x.id end as gkey
       from x
     ),
     b as (
