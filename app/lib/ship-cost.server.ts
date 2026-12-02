@@ -29,14 +29,15 @@ export async function pickupPin(store: Store) {
 export async function chargeableGrams(store: Store, o: Pick<Order, "items">): Promise<number | null> {
   const lines = o.items.filter((l) => !l.digital);
   if (!lines.length) return null;
-  const ids = lines.map((l) => variantNum(l.variantId)).filter((n) => Number.isFinite(n) && n > 0);
+  // Growpefy Store variants only ("gp:123"); Shopify ids are far beyond int range
+  const ids = lines.filter((l) => /^gp:\d+$/.test(String(l.variantId))).map((l) => variantNum(l.variantId)).filter((n) => Number.isSafeInteger(n) && n > 0 && n < 2_147_483_647);
   const vs = ids.length ? await db.select({ id: catalogVariants.id, w: catalogVariants.weightGrams, extra: catalogItems.extra }).from(catalogVariants)
     .innerJoin(catalogItems, eq(catalogItems.id, catalogVariants.itemId)).where(and(eq(catalogVariants.storeId, store.id), inArray(catalogVariants.id, ids))) : [];
   const byId = new Map(vs.map((v) => [v.id, v]));
   const def = store.package ?? {};
   let total = 0;
   for (const l of lines) {
-    const v = byId.get(variantNum(l.variantId));
+    const v = /^gp:\d+$/.test(String(l.variantId)) ? byId.get(variantNum(l.variantId)) : undefined;
     const dims = (v?.extra as { dims?: { l?: number | null; w?: number | null; h?: number | null } } | undefined)?.dims;
     const L = Number(dims?.l) || def.l, B = Number(dims?.w) || def.b, H = Number(dims?.h) || def.h;
     const W = v?.w || def.weightG;
