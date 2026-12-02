@@ -14,8 +14,8 @@ import { dropshipAlertCount, startDropshipWatcher } from "~/lib/dropship.server"
 import { startRecoveryWatcher } from "~/lib/recovery.server";
 import { startWelcomeWatcher } from "~/lib/welcome.server";
 import { startNativeOrdersWatcher } from "~/lib/native-orders.server";
-import { db, stores as storesTable, storeThemes } from "~/db.server";
-import { and, inArray, isNotNull, sql } from "drizzle-orm";
+import { db, stores as storesTable, storeThemes, teamMembers } from "~/db.server";
+import { and, eq, inArray, isNotNull, sql } from "drizzle-orm";
 import { selectCookie, selectedStore } from "~/lib/selection.server";
 import { supportBadge } from "~/lib/support.server";
 import { upcomingDemos } from "~/lib/leads.server";
@@ -83,6 +83,10 @@ export async function loader({ request }: LoaderFunctionArgs) {
   const demos = admin && can(viewer, "leads") ? await upcomingDemos(5).catch(() => []) : [];
   const nextDemo: NextDemo | null = demos[0] ? { ...demos[0], more: demos.length - 1 } : null;
   const team = viewer.role === "admin" ? viewer.staff : viewer.member;
+  // A store employee sees their own monthly salary and incentive (set by the owner on P&L Analytics)
+  const myPay = viewer.role === "owner" && viewer.member
+    ? await db.select({ s: teamMembers.salaryPaise, i: teamMembers.incentivePaise }).from(teamMembers).where(eq(teamMembers.id, viewer.member.id)).limit(1).then((r) => (r[0]?.s || r[0]?.i ? { salary: r[0].s ?? 0, incentive: r[0].i ?? 0 } : null)).catch(() => null)
+    : null;
   // Store's own WhatsApp connected: its inbox moves to the main menu with an unread count
   const sel = list.find((s) => s.id === selected) ?? (list.length === 1 ? list[0] : null);
   const inboxUnread = sel && ownConnected(sel.waOwn) && can(viewer, "inbox") ? await unreadCount(sel.id).catch(() => 0) : 0;
@@ -95,6 +99,7 @@ export async function loader({ request }: LoaderFunctionArgs) {
       person: team?.name ?? (admin ? "Super admin" : viewer.name),
       perms: team ? team.perms : null, // null = everything (super admin / store owner)
       isTeam: Boolean(team),
+      pay: myPay,
     },
     idleMs: IDLE_MS,
     stores: list.map((s) => ({ id: s.id, name: s.name, active: s.active, logoUrl: s.logoUrl, domain: s.shopDomain, profitEnabled: s.profitEnabled, storefront: s.storefrontEnabled, platform: s.platform, businessType: s.businessType, usageBilling: s.usageBilling, ownerId: s.ownerId, live: isLive(s), waOwn: ownConnected(s.waOwn), ai: aiEnabledFor(s) })),
@@ -167,7 +172,7 @@ export default function DashboardLayout() {
     { label: "Shipping", to: storeHref("logistics"), icon: "shipping", match: /\/(logistics|rto-shield|rto|ship-failed|remittance)$|next=(logistics|rto-shield|rto|ship-failed|remittance)\b/, show: may("rto"), children: [
       { label: "Shipments", to: storeHref("logistics"), match: /\/logistics(\/label-design)?$|next=logistics/, show: true },
       { label: "Failed shipping", to: storeHref("ship-failed"), match: /\/ship-failed$|next=ship-failed/, show: true },
-      { label: "Remittance", to: storeHref("remittance"), match: /\/remittance$|next=remittance/, show: true },
+      { label: "P&L Analytics", to: storeHref("remittance"), match: /\/remittance$|next=remittance/, show: true },
       { label: "RTO Shield", to: storeHref("rto-shield"), match: /\/rto-shield$|next=rto-shield/, show: true },
       { label: "RTO Suite", to: storeHref("rto"), match: /\/rto$|next=rto\b/, show: true },
     ] },
@@ -534,7 +539,7 @@ function IdleLogout({ idleMs: IDLE_MS }: { idleMs: number }) {
 }
 
 /** Bottom of the menu: the store (switch, connect another) and the person (account, security, log out). */
-function AccountMenu({ stores, current, here, isAdmin, viewer }: { stores: StoreItem[]; current: StoreItem | null; here: string; isAdmin: boolean; viewer: { person: string; email: string; isTeam: boolean } }) {
+function AccountMenu({ stores, current, here, isAdmin, viewer }: { stores: StoreItem[]; current: StoreItem | null; here: string; isAdmin: boolean; viewer: { person: string; email: string; isTeam: boolean; pay?: { salary: number; incentive: number } | null } }) {
   const [open, setOpen] = useState(false);
   const [q, setQ] = useState("");
   const ref = useRef<HTMLDivElement>(null);
@@ -553,6 +558,12 @@ function AccountMenu({ stores, current, here, isAdmin, viewer }: { stores: Store
 
   return (
     <div className="account-trigger relative border-t p-2" ref={ref}>
+      {viewer.pay && (
+        <div className="mb-1.5 rounded-lg bg-white/[.06] px-2.5 py-2" title="Your pay this month, set by your manager">
+          <p className="text-[10.5px] uppercase tracking-wide text-[#8a8a8a]">My pay this month</p>
+          <p className="num text-[13px] font-semibold text-white">₹{(viewer.pay.salary / 100).toLocaleString("en-IN")}{viewer.pay.incentive > 0 && <span className="text-[#2dd496]"> + ₹{(viewer.pay.incentive / 100).toLocaleString("en-IN")} incentive</span>}</p>
+        </div>
+      )}
       <button type="button" onClick={() => setOpen((o) => !o)} aria-expanded={open} aria-haspopup="menu"
         className="flex w-full items-center gap-2.5 rounded-lg px-1.5 py-1.5 text-left transition hover:bg-white/[.06]">
         {current || !isAdmin ? <Avatar store={current ?? (stores.length === 1 ? stores[0] : null)} /> : <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md bg-[#2dd496] text-[12px] font-bold text-[#0b1513]">G</span>}

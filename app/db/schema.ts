@@ -942,7 +942,7 @@ export type RtoSave = { verdict?: "wants" | "refused" | "no_answer"; by?: string
 /** Parcel size used for courier rates: grams and centimetres, and the pickup pincode. */
 export type PackageSize = { weightG?: number; l?: number; b?: number; h?: number; pickupPin?: string };
 /** P&L settings: packing cost per shipment. */
-export type PnlSettings = { packingPaise?: number };
+export type PnlSettings = { packingPaise?: number; codDays?: number };
 export const orders = pgTable(
   "orders",
   {
