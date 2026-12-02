@@ -155,11 +155,3 @@ export async function rewriteExisting(store: Store, id: number) {
   await db.update(ofdTickets).set({ parts: r.parts }).where(eq(ofdTickets.id, t.id));
   return { ok: "Ticket rewritten." };
 }
-
-let tested = false;
-/** One-off check (delete after use): does the rewrite work on the server? */
-export async function testRewrite() {
-  if (tested) return; tested = true;
-  const r = await rewriteTicket("customer bol raha delivery boy ne call nahi kiya aur fake attempt daal diya, kal subah 10 baje ke baad bhejo", { awb: "4559651011818", order: "#ZA1273", courier: "Delhivery", status: "Out for delivery", ndrReason: null });
-  console.log(`[ofd-ticket-test] ${JSON.stringify(r)}`);
-}
