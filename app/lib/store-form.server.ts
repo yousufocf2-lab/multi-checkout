@@ -10,7 +10,7 @@ export type StoreInput = Pick<
   | "adminToken" | "clientId" | "clientSecret" | "apiVersion"
   | "payuKey" | "payuSalt" | "payuMode" | "payuViaStorefront" | "gateways"
   | "codEnabled" | "codCooldownHours" | "codBlockAfterPrepaid"
-  | "metaAdAccountId" | "metaAccessToken" | "metaPixelId" | "metaCapiToken" | "metaApiVersion" | "metaFireCodPurchase"
+  | "metaAdAccountId" | "metaAccessToken" | "metaPixelId" | "metaCapiToken" | "metaApiVersion" | "metaFireCodPurchase" | "metaDelivered"
   | "supportPhone" | "popupCheckout" | "proxyCheckout"
 >;
 
@@ -60,6 +60,7 @@ export function parseStoreForm(fd: FormData, existing?: Store) {
     metaCapiToken: secret("metaCapiToken", existing?.metaCapiToken),
     metaApiVersion: /^v\d+\.\d+$/.test(s("metaApiVersion")) ? s("metaApiVersion") : "v23.0",
     metaFireCodPurchase: on("metaFireCodPurchase"),
+    metaDelivered: on("metaDelivered"),
     supportPhone: s("supportPhone") || null,
     popupCheckout: on("popupCheckout"),
     // New stores start on (the form's default); WooCommerce doesn't use it

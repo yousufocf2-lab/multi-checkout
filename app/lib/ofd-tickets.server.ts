@@ -64,7 +64,7 @@ export async function rewriteTicket(note: string, ctx: { awb: string | null; ord
   }
 }
 
-export async function createTicket(store: Store, orderId: string, me: number | null, by: string, noteIn: string) {
+export async function createTicket(store: Store, orderId: string, me: number | null, by: string, noteIn: string, opts: { any?: boolean } = {}) {
   const note = noteIn.replace(/\s+/g, " ").trim().slice(0, 1000);
   if (note.length < 3) return { error: "Write what the customer said." };
   const [o] = await db.select({
@@ -72,10 +72,11 @@ export async function createTicket(store: Store, orderId: string, me: number | n
     ndrReason: orders.ndrReason, assigned: orders.ofdAssignedTo,
   }).from(orders).where(and(eq(orders.id, orderId), eq(orders.storeId, store.id))).limit(1);
   if (!o) return { error: "Order not found." };
-  if (o.ship !== "out_for_delivery" && o.ship !== "ndr") return { error: "Tickets are only for parcels out for delivery or in NDR." };
-  if (me != null && o.assigned !== me) return { error: "This parcel is assigned to someone else." };
+  // Parcel alerts (RTO just started, stuck parcels) raise tickets on any live shipment
+  if (!opts.any && o.ship !== "out_for_delivery" && o.ship !== "ndr") return { error: "Tickets are only for parcels out for delivery or in NDR." };
+  if (!opts.any && me != null && o.assigned !== me) return { error: "This parcel is assigned to someone else." };
   const courier = (o.courier ? courierById(o.courier)?.name : null) ?? "Courier";
-  const r = await rewriteTicket(note, { awb: o.awb, order: o.name ?? `#${o.id.slice(-6).toUpperCase()}`, courier, status: o.raw || o.ship, ndrReason: o.ndrReason });
+  const r = await rewriteTicket(note, { awb: o.awb, order: o.name ?? `#${o.id.slice(-6).toUpperCase()}`, courier, status: o.raw || o.ship || "", ndrReason: o.ndrReason });
   const [t] = await db.insert(ofdTickets).values({ storeId: store.id, orderId: o.id, memberId: me, actor: by, original: note, parts: r.parts }).returning();
   return { ok: r.ai ? "Ticket ready. Copy it into the courier's form." : "Ticket saved (AI unavailable, your note is used as is).", ticket: { id: t.id, parts: t.parts } };
 }

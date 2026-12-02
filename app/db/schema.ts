@@ -315,6 +315,7 @@ export const stores = pgTable("stores", {
   metaCapiToken: text("meta_capi_token"), // optional; falls back to metaAccessToken
   metaApiVersion: text("meta_api_version").notNull().default("v23.0"),
   metaFireCodPurchase: boolean("meta_fire_cod_purchase").notNull().default(true),
+  metaDelivered: boolean("meta_delivered").notNull().default(false), // "Delivered" event to the pixel when the courier delivers
   // Facebook & Instagram catalog (Growpefy Store products): only changed products are sent to Meta
   metaCatalogId: text("meta_catalog_id"),
   metaCatalogOn: boolean("meta_catalog_on").notNull().default(false),

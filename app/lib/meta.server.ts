@@ -392,3 +392,36 @@ export async function fetchSpend(store: Store, range: DateRange, granularity: "h
   spendCache.set(key, { at: Date.now(), value });
   return value;
 }
+
+// ---------------- Conversions API (Delivered) ----------------
+
+/** "Delivered" custom event when the courier delivers, to the pixel of the store whose ads brought the order. */
+export async function sendCapiDelivered(store: Store, order: Order) {
+  if (!store.metaDelivered || !store.metaPixelId || !(store.metaCapiToken || store.metaAccessToken) || !order.deliveredAt) return false;
+  const at = new Date(order.deliveredAt).getTime();
+  if (Date.now() - at > 6.9 * 86_400_000) return false; // Meta takes events up to 7 days old
+  const c = order.customer;
+  const t = order.tracking ?? {};
+  const body = {
+    data: [{
+      event_name: "Delivered",
+      event_time: Math.floor(at / 1000),
+      event_id: `${order.id}:delivered`,
+      action_source: "website",
+      event_source_url: t.sourceUrl,
+      user_data: {
+        ph: [sha(`91${c.phone}`)], fn: c.firstName ? [sha(c.firstName)] : undefined, ln: c.lastName ? [sha(c.lastName)] : undefined,
+        em: c.email ? [sha(c.email)] : undefined, ct: c.city ? [sha(c.city.replace(/\s+/g, ""))] : undefined, st: c.state ? [sha(c.state)] : undefined,
+        zp: c.pincode ? [sha(c.pincode)] : undefined, country: [sha("in")], external_id: [sha(c.phone)],
+        client_ip_address: t.ip, client_user_agent: t.ua, fbp: t.fbp, fbc: t.fbc,
+      },
+      custom_data: { currency: "INR", value: purchaseValue(order), order_id: order.id, payment_method: order.paymentMethod },
+    }],
+  };
+  const token = store.metaCapiToken || store.metaAccessToken!;
+  const res = await safeFetch(`${graphBase(store)}/${store.metaPixelId}/events?access_token=${encodeURIComponent(token)}`, {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
+  });
+  if (!res.ok) throw new MetaError(scrubToken(`CAPI Delivered ${res.status}: ${await res.text()}`));
+  return true;
+}

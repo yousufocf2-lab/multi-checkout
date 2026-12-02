@@ -32,6 +32,8 @@ import { OFD_TABS, ofdBoard, ofdCallersFor, reassignOfd, reattemptOrders, record
 import { createTicket, rewriteExisting, ticketBoard, updateTicket, TICKET_FILTERS, type TicketFilter } from "~/lib/ofd-tickets.server";
 import { TicketList } from "~/components/OfdTickets";
 import { OfdCalls } from "~/components/OfdCalls";
+import { ParcelAlerts } from "~/components/ParcelAlerts";
+import { alertBoard, alertCounts, ndrVerdict, rtoVerdict, stuckTicket } from "~/lib/parcel-alerts.server";
 
 /** The caller's own team-member id, or null for the owner / managers (they see everything). */
 async function whoAmI(viewer: Viewer, store: Parameters<typeof callersFor>[0]) {
@@ -64,11 +66,16 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
   const modes = { orders: manager || me !== null, abandoned: manager || abMe !== null, ofd: manager || ofdMe !== null };
   if (!modes.orders && !modes.abandoned && !modes.ofd) throw new Response("Not allowed", { status: 403 });
   const query = (sp.get("q") ?? "").trim().slice(0, 100);
+  const alerts = modes.ofd ? await alertCounts(store.id, ofdMe).catch(() => 0) : 0;
+  // Parcel alerts: doubtful NDRs, RTO just started, stuck parcels
+  if (sp.get("mode") === "alerts" && modes.ofd) {
+    return json({ mode: "alerts" as const, modes, alerts, manager, capped: !isPrincipal(viewer), board: await alertBoard(store, ofdMe) });
+  }
   // Courier tickets written on delivery-day calls (everyone with delivery-day calls sees all of them)
   if (sp.get("mode") === "tickets" && modes.ofd) {
     const filter = (TICKET_FILTERS as string[]).includes(sp.get("t") ?? "") ? (sp.get("t") as TicketFilter) : "open";
     const tickets = await ticketBoard(store, filter, query);
-    return json({ mode: "tickets" as const, modes, manager, capped: !isPrincipal(viewer), filter, query, tickets });
+    return json({ mode: "tickets" as const, modes, alerts, manager, capped: !isPrincipal(viewer), filter, query, tickets });
   }
   // Out for delivery calling: Ready / Follow-up / Denied, NDR re-attempts and the delivery outcome charts
   if ((sp.get("mode") === "ofd" && modes.ofd) || (!modes.orders && !modes.abandoned)) {
@@ -78,13 +85,13 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
     const from = range.preset === "max" ? null : new Date(`${range.since}T00:00:00+05:30`);
     const to = range.preset === "max" ? null : new Date(new Date(`${range.until}T00:00:00+05:30`).getTime() + 86400_000);
     const ofd = await ofdBoard(store, ofdMe, ofdTab, from, to, query);
-    return json({ mode: "ofd" as const, modes, manager, capped: !isPrincipal(viewer), ofdTab, query, range, ofd });
+    return json({ mode: "ofd" as const, modes, alerts, manager, capped: !isPrincipal(viewer), ofdTab, query, range, ofd });
   }
   // Abandoned checkout calling: its own tabs and cards
   if ((sp.get("mode") === "abandoned" && modes.abandoned) || !modes.orders) {
     const abTab = [...ABANDON_TABS, "team"].includes(sp.get("tab") as AbandonTab) ? (sp.get("tab") as AbandonTab | "team") : "to_call";
     const ab = await abandonBoard(store, abMe, abTab === "team" ? "all" : abTab, query);
-    return json({ mode: "abandoned" as const, modes, manager, capped: !isPrincipal(viewer), abTab, query, ab: abTab === "team" ? { ...ab, items: [] } : ab });
+    return json({ mode: "abandoned" as const, modes, alerts, manager, capped: !isPrincipal(viewer), abTab, query, ab: abTab === "team" ? { ...ab, items: [] } : ab });
   }
   const tab = [...CALL_TABS, "team"].includes(sp.get("tab") as CallTab) ? (sp.get("tab") as CallTab | "team") : "to_call";
   if (!sp.get("range")) sp.set("range", "today");
@@ -97,7 +104,7 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
   const member = Number(sp.get("member")) || null;
   const rule = shipRuleOf(store);
   return json({
-    mode: "orders" as const, modes, capped: !isPrincipal(viewer),
+    mode: "orders" as const, modes, alerts, capped: !isPrincipal(viewer),
     base: storePath(store.id), tab, me, manager, rule, range, query, activity: manager ? activity : { ...activity, warnings: 0 }, showSkips, providerLabel,
     board: tab === "team" ? { ...board, orders: [] } : { ...board, orders: board.orders.map((o) => ({ ...o, attempts: attempts[o.id] ?? 0 })) },
     teammate: manager && tab === "team" && member && board.team.some((t) => t.id === member)
@@ -114,6 +121,15 @@ export async function action({ request, params }: ActionFunctionArgs) {
   const intent = String(fd.get("intent") ?? "");
   const id = String(fd.get("orderId") ?? "");
   const by = byName(viewer);
+  if (intent.startsWith("alert-")) {
+    const ofdMe = await whoAmIOfd(viewer, store);
+    const mgr = ofdMe === null && can(viewer, "orders");
+    if (ofdMe === null && !mgr) return json({ ok: null, error: "Not allowed" }, { status: 403 });
+    const r = intent === "alert-ndr-fake" || intent === "alert-ndr-genuine" ? await ndrVerdict(store, id, ofdMe, by, intent === "alert-ndr-fake" ? "fake" : "genuine")
+      : intent === "alert-rto-wants" || intent === "alert-rto-refused" || intent === "alert-rto-noanswer" ? await rtoVerdict(store, id, ofdMe, by, intent === "alert-rto-wants" ? "wants" : intent === "alert-rto-refused" ? "refused" : "no_answer")
+        : intent === "alert-stuck" ? await stuckTicket(store, id, ofdMe, by) : { error: "Unknown action" };
+    return json("error" in r && r.error ? { ok: null, error: r.error } : { ok: ("ok" in r ? r.ok : null) ?? "Done", error: null });
+  }
   if (intent.startsWith("ofd-")) {
     const ofdMe = await whoAmIOfd(viewer, store);
     const ofdManager = ofdMe === null && (await whoAmI(viewer, store)) === null && (await whoAmIAbandoned(viewer, store)) === null && can(viewer, "orders");
@@ -280,13 +296,13 @@ const ago = (iso: string) => {
 const at = (iso: string) => new Date(iso).toLocaleString("en-IN", { timeZone: "Asia/Kolkata", day: "numeric", month: "short", hour: "numeric", minute: "2-digit" });
 
 /** Orders / Abandoned checkouts switch, for people on both calling teams (and the owner). */
-function ModeSwitch({ mode, modes }: { mode: "orders" | "abandoned" | "ofd" | "tickets"; modes: { orders: boolean; abandoned: boolean; ofd: boolean } }) {
-  const list = ([["orders", "Orders", "?"], ["abandoned", "Abandoned checkouts", "?mode=abandoned"], ["ofd", "Out for delivery", "?mode=ofd"], ["tickets", "Tickets", "?mode=tickets"]] as const)
-    .filter(([id]) => modes[id === "tickets" ? "ofd" : id]);
+function ModeSwitch({ mode, modes, alerts = 0 }: { mode: "orders" | "abandoned" | "ofd" | "tickets" | "alerts"; modes: { orders: boolean; abandoned: boolean; ofd: boolean }; alerts?: number }) {
+  const list = ([["orders", "Orders", "?"], ["abandoned", "Abandoned checkouts", "?mode=abandoned"], ["ofd", "Out for delivery", "?mode=ofd"], ["alerts", "Parcel alerts", "?mode=alerts"], ["tickets", "Tickets", "?mode=tickets"]] as const)
+    .filter(([id]) => modes[id === "tickets" || id === "alerts" ? "ofd" : id]);
   if (list.length < 2) return null;
   return <nav aria-label="Calling" className="inline-flex max-w-full overflow-x-auto rounded-xl bg-black/[.05] p-1">
     {list.map(([id, label, to]) => (
-      <Link key={id} to={to} aria-current={mode === id ? "page" : undefined} className={`rounded-lg px-3.5 py-1.5 text-[13px] font-semibold ${mode === id ? "bg-white text-ink shadow-sm" : "text-ink-soft hover:text-ink"}`}>{label}</Link>
+      <Link key={id} to={to} aria-current={mode === id ? "page" : undefined} className={`whitespace-nowrap rounded-lg px-3.5 py-1.5 text-[13px] font-semibold ${mode === id ? "bg-white text-ink shadow-sm" : "text-ink-soft hover:text-ink"}`}>{label}{id === "alerts" && alerts > 0 && <span className="ml-1.5 rounded-full bg-[#d92d20] px-1.5 py-px text-[10.5px] text-white">{alerts}</span>}</Link>
     ))}
   </nav>;
 }
@@ -296,7 +312,28 @@ export default function Calls() {
   if (data.mode === "abandoned") return <AbandonedPage d={data} />;
   if (data.mode === "ofd") return <OfdPage d={data} />;
   if (data.mode === "tickets") return <TicketsPage d={data} />;
+  if (data.mode === "alerts") return <AlertsPage d={data} />;
   return <OrdersPage d={data} />;
+}
+
+function AlertsPage({ d }: { d: Extract<ReturnType<typeof useLoaderData<typeof loader>>, { mode: "alerts" }> }) {
+  const revalidator = useRevalidator();
+  const [toast, setToast] = useState<{ ok?: string | null; error?: string | null } | null>(null);
+  useEffect(() => { if (!toast) return; const t = setTimeout(() => setToast(null), 3500); return () => clearTimeout(t); }, [toast]);
+  useEffect(() => {
+    const t = setInterval(() => { if (document.visibilityState === "visible" && revalidator.state === "idle" && !document.querySelector("[data-ofd-busy]")) revalidator.revalidate(); }, 60_000);
+    return () => clearInterval(t);
+  }, [revalidator]);
+  return (
+    <div className="mx-auto w-full max-w-6xl space-y-5 pb-8">
+      <style>{CSS}</style>
+      <ModeSwitch mode="alerts" modes={d.modes} alerts={d.alerts} />
+      <ParcelAlerts data={d.board} onToast={setToast} />
+      {toast && (toast.ok || toast.error) && (
+        <div className={`cl-pop fixed bottom-5 left-1/2 z-[80] max-w-[90vw] -translate-x-1/2 rounded-lg px-3.5 py-2 text-[13px] font-medium text-white shadow-lg ${toast.error ? "bg-[#b42318]" : "bg-[#1a1a1a]"}`} role="status">{toast.error ?? toast.ok}</div>
+      )}
+    </div>
+  );
 }
 
 function TicketsPage({ d }: { d: Extract<ReturnType<typeof useLoaderData<typeof loader>>, { mode: "tickets" }> }) {
@@ -305,7 +342,7 @@ function TicketsPage({ d }: { d: Extract<ReturnType<typeof useLoaderData<typeof 
   return (
     <div className="mx-auto w-full max-w-6xl space-y-5 pb-8">
       <style>{CSS}</style>
-      <ModeSwitch mode="tickets" modes={d.modes} />
+      <ModeSwitch mode="tickets" modes={d.modes} alerts={d.alerts} />
       <TicketList data={d.tickets} filter={d.filter} query={d.query} onToast={setToast} />
       {toast && (toast.ok || toast.error) && (
         <div className={`cl-pop fixed bottom-5 left-1/2 z-[80] max-w-[90vw] -translate-x-1/2 rounded-lg px-3.5 py-2 text-[13px] font-medium text-white shadow-lg ${toast.error ? "bg-[#b42318]" : "bg-[#1a1a1a]"}`} role="status">{toast.error ?? toast.ok}</div>
@@ -325,7 +362,7 @@ function OfdPage({ d }: { d: Extract<ReturnType<typeof useLoaderData<typeof load
   return (
     <div className="mx-auto w-full max-w-6xl space-y-5 pb-8">
       <style>{CSS}</style>
-      <ModeSwitch mode="ofd" modes={d.modes} />
+      <ModeSwitch mode="ofd" modes={d.modes} alerts={d.alerts} />
       <OfdCalls data={d.ofd} tab={d.ofdTab} manager={d.manager} query={d.query} range={d.range} onToast={setToast} />
       {toast && (toast.ok || toast.error) && (
         <div className={`cl-pop fixed bottom-5 left-1/2 z-[80] max-w-[90vw] -translate-x-1/2 rounded-lg px-3.5 py-2 text-[13px] font-medium text-white shadow-lg ${toast.error ? "bg-[#b42318]" : "bg-[#1a1a1a]"}`} role="status">{toast.error ?? toast.ok}</div>
@@ -345,7 +382,7 @@ function AbandonedPage({ d }: { d: Extract<ReturnType<typeof useLoaderData<typeo
   return (
     <div className="mx-auto w-full max-w-6xl space-y-5 pb-8">
       <style>{CSS}</style>
-      <ModeSwitch mode="abandoned" modes={d.modes} />
+      <ModeSwitch mode="abandoned" modes={d.modes} alerts={d.alerts} />
       <AbandonedCalls data={d.ab} tab={d.abTab} manager={d.manager} capped={d.capped} query={d.query} onToast={setToast} />
       {toast && (toast.ok || toast.error) && (
         <div className={`cl-pop fixed bottom-5 left-1/2 z-[80] max-w-[90vw] -translate-x-1/2 rounded-lg px-3.5 py-2 text-[13px] font-medium text-white shadow-lg ${toast.error ? "bg-[#b42318]" : "bg-[#1a1a1a]"}`} role="status">{toast.error ?? toast.ok}</div>
@@ -417,7 +454,7 @@ function OrdersPage({ d }: { d: D }) {
 
   if (!d.board.team.length && d.manager) {
     return <div className="mx-auto w-full max-w-6xl space-y-5 pb-8">
-      <ModeSwitch mode="orders" modes={d.modes} />
+      <ModeSwitch mode="orders" modes={d.modes} alerts={d.alerts} />
       <EmptyState title="Add your calling team" action={<Link to="/dashboard/team" className="btn-primary">Add a team member</Link>}>
         Give team members the "Order confirmation (calling)" role. New orders are then shared out between them in turn, and they call customers to confirm, follow up or cancel.
       </EmptyState>
@@ -427,7 +464,7 @@ function OrdersPage({ d }: { d: D }) {
   return (
     <div className="mx-auto w-full max-w-6xl space-y-5 pb-8">
       <style>{CSS}</style>
-      <ModeSwitch mode="orders" modes={d.modes} />
+      <ModeSwitch mode="orders" modes={d.modes} alerts={d.alerts} />
       {/* Owner / managers only: the calling team never sees these */}
       {d.manager && <section aria-label="Calling activity" className="grid grid-cols-2 gap-3">
         <QueueMetric label="Call attempts" value={d.activity.attempts} note="Each copy of a customer's number counts as one attempt" />

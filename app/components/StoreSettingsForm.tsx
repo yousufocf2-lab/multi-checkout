@@ -9,7 +9,7 @@ export type StoreFormValues = {
   clientId?: string | null; apiVersion?: string; hasAdminToken?: boolean; hasClientSecret?: boolean;
   payuViaStorefront?: boolean; gatewayViews?: GatewayView[]; webhookBase?: string;
   codEnabled?: boolean; codCooldownHours?: number; codBlockAfterPrepaid?: boolean;
-  metaAdAccountId?: string | null; metaPixelId?: string | null; metaApiVersion?: string; metaFireCodPurchase?: boolean;
+  metaAdAccountId?: string | null; metaPixelId?: string | null; metaApiVersion?: string; metaFireCodPurchase?: boolean; metaDelivered?: boolean;
   hasMetaToken?: boolean; hasCapiToken?: boolean;
   id?: number; googleConnected?: boolean; googleAdsCustomerId?: string | null; googleConversionActionName?: string | null; googleTagId?: string | null;
   logoUrl?: string | null; primaryColor?: string; supportPhone?: string | null; popupCheckout?: boolean; proxyCheckout?: boolean;
@@ -129,6 +129,7 @@ export function StoreSettingsForm({ values = {}, errors = {}, submitLabel, isNew
         </div>
         <div className="mt-4 space-y-3 border-t border-rule pt-4">
           <Toggle name="metaFireCodPurchase" label="Count COD orders as purchases" description="Sends a Purchase event when a COD order is placed, not only when paid online." defaultChecked={v.metaFireCodPurchase ?? true} />
+          <Toggle name="metaDelivered" label="Send Delivered events" description={"Sends a \"Delivered\" event when the courier delivers the order. In Ads Manager, make a custom conversion on it to optimise ads for orders that actually get delivered."} defaultChecked={v.metaDelivered ?? false} />
           {v.hasMetaToken && <Toggle name="clearMetaToken" label="Remove saved Meta token" />}
         </div>
       </Section>
