@@ -2,6 +2,7 @@ import type { HeadersFunction, LinksFunction, LoaderFunctionArgs, MetaFunction }
 import { json, redirect } from "@remix-run/node";
 import { Form, Link, NavLink, Outlet, useLoaderData, useLocation, useNavigate, useNavigation, type ShouldRevalidateFunction } from "@remix-run/react";
 import { useEffect, useRef, useState } from "react";
+import { AutoRefresh } from "~/components/AutoRefresh";
 import { BrandIcon, BrandLockup, BusyOverlay } from "~/components/Brand";
 import { Icon, type IconName } from "~/components/Icons";
 import { useBodyScrollLock } from "~/components/useBodyScrollLock";
@@ -343,6 +344,7 @@ export default function DashboardLayout() {
         {nextDemo && <DemoBar demo={nextDemo} login={login} />}
         {viewer.role === "owner" && (!viewer.perms || viewer.perms.includes("confirm")) && <FollowUpAlert />}
         {idleMs > 0 && <IdleLogout idleMs={idleMs} />}
+        {viewer.isTeam && <AutoRefresh />}
         <div className={`mx-auto px-4 pb-24 pt-5 sm:px-7 lg:px-8 lg:pb-12 lg:pt-7 ${inSettings ? "max-w-[960px]" : "max-w-[1320px]"}`}>
           {kycPending && (
             <div className="mb-4 flex flex-wrap items-center gap-3 rounded-xl bg-[#fff1e3] px-4 py-2.5 text-[13px] text-[#5e4200] shadow-[0_0_0_1px_rgba(178,132,0,.25)]">
