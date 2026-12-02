@@ -256,7 +256,7 @@ export default function Catalog() {
                             <Link to={String(i.id)} className="flex items-center gap-3">
                               {i.image ? <img src={`${i.image}${i.image.includes("?") ? "&" : "?"}width=96`} alt="" className="h-10 w-10 shrink-0 rounded-lg object-cover shadow-[0_0_0_1px_rgba(0,0,0,.06)]" loading="lazy" />
                                 : <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-paper-sunk"><Icon name="tag" className="h-4 w-4 text-ink-faint" /></span>}
-                              <span className="min-w-0"><span className="line-clamp-2 font-semibold text-ink hover:underline">{i.title}</span>{i.source === "shopify" && <span className="text-[11.5px] text-ink-faint">From Shopify</span>}</span>
+                              <span className="min-w-0"><span className="line-clamp-2 font-semibold text-ink hover:underline">{i.title}</span></span>
                             </Link>
                           </td>
                           <td><span className={`inline-flex rounded-md px-1.5 py-0.5 text-[11.5px] font-medium ${PILL[i.status]}`}>{i.status[0].toUpperCase() + i.status.slice(1)}</span></td>
