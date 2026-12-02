@@ -42,7 +42,7 @@ export default function CourierPush() {
   const at = d.lastAt ? new Date(d.lastAt).toLocaleString("en-IN", { timeZone: "Asia/Kolkata", day: "numeric", month: "short", hour: "numeric", minute: "2-digit" }) : null;
   return (
     <div className="mx-auto max-w-3xl">
-      <PageHeader title="Courier webhooks" description="Delhivery pushes every scan here, so shipment statuses update within seconds instead of the regular check. Stores never see this page." />
+      <PageHeader title="Courier webhooks" description="Delhivery pushes every scan here, so Fusion Prime shipment statuses update within seconds. Other stores keep the regular check. Stores never see this page." />
       <section className="panel space-y-4 p-5">
         <div className="flex items-center gap-2">
           <h2 className="text-[15px] font-semibold">Delhivery scan push</h2>

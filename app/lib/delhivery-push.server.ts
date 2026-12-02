@@ -51,11 +51,14 @@ export function awbsIn(body: unknown): string[] {
   return [...out];
 }
 
+/** Only these stores use the scan push (Fusion Prime). Other stores keep the regular sync. */
+const PUSH_STORES = [8];
+
 /** Re-tracks the pushed AWBs, store by store. */
 export async function handlePush(awbs: string[]) {
   if (!awbs.length) return { matched: 0, updated: 0 };
   const rows = await db.select({ id: orders.id, storeId: orders.storeId }).from(orders)
-    .where(and(inArray(orders.awb, awbs.slice(0, 500)), sql`${orders.courier} ilike 'delhivery%'`));
+    .where(and(inArray(orders.storeId, PUSH_STORES), inArray(orders.awb, awbs.slice(0, 500)), sql`${orders.courier} ilike 'delhivery%'`));
   const byStore = new Map<number, string[]>();
   for (const r of rows) byStore.set(r.storeId, [...(byStore.get(r.storeId) ?? []), r.id]);
   let updated = 0;
