@@ -50,7 +50,7 @@ export async function action({ request, params }: ActionFunctionArgs) {
   return json({ ok: null, error: "Unknown action" }, { status: 400 });
 }
 
-const inr = (v: number) => "₹" + Math.round(v).toLocaleString("en-IN");
+const inr = (v: number) => (v < 0 ? "−" : "") + "₹" + Math.abs(Math.round(v)).toLocaleString("en-IN");
 const when = (iso: string) => new Date(iso).toLocaleDateString("en-IN", { timeZone: "Asia/Kolkata", day: "numeric", month: "short", year: "numeric" });
 
 export default function Remittance() {
