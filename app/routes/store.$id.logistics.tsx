@@ -24,6 +24,7 @@ import { callersFor } from "~/lib/calls.server";
 import { eq } from "drizzle-orm";
 import { disablePush, enablePush, pushEndpoint } from "~/lib/delhivery-push.server";
 import { pickupPin, resetShipCosts } from "~/lib/ship-cost.server";
+import { reportCard } from "~/lib/risk.server";
 
 const maskEmail = (e?: string) => (e ? e.replace(/^(.{2})[^@]*/, "$1•••") : null);
 
@@ -47,6 +48,7 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
     storeId: store.id,
     labelsOk: isPrincipal(viewer), // shipping labels: owner / super admin only, never team logins
     pushOk: isPrincipal(viewer), // courier webhook token: owner / super admin only
+    report: await reportCard(store.id).catch(() => ({ hubs: [], pins: [] })),
     pkg: { ...(store.package ?? {}), pickupPin: store.package?.pickupPin ?? (await pickupPin(store)) ?? "" },
     pushUrl: pushEndpoint(),
     me: { name: viewer.name, email: viewer.email.includes("@") ? viewer.email : "" },
@@ -206,6 +208,7 @@ export default function Logistics() {
       )}
 
       {has && <Shipments d={d} onPackage={() => setSheet({ tab: "package" })} />}
+      {has && (d.report.hubs.length > 0 || d.report.pins.length > 0) && <ReportCard d={d} />}
 
       {sheet && "tab" in sheet && <SettingsSheet d={d} tab={sheet.tab} setTab={(t) => setSheet({ tab: t })} onClose={() => setSheet(null)}
         onAdd={() => setSheet({ catalog: true })} onEdit={(a) => setSheet({ connect: a.courier, accountId: a.id })} />}
@@ -453,6 +456,50 @@ function PackageSettings({ d }: { d: D }) {
       {f.data?.error && <p className="text-[12px] text-[#b42318]">{f.data.error}</p>}
       {f.data?.ok && f.state === "idle" && <p className="text-[12px] text-[#067647]">{f.data.ok}</p>}
     </f.Form>
+  );
+}
+
+/** Delivery report card: the store's own results by delivery centre and pincode (90 days), next to the network's. */
+function ReportCard({ d }: { d: D }) {
+  const [tab, setTab] = useState<"hubs" | "pins">("hubs");
+  const [all, setAll] = useState(false);
+  const rows = (tab === "hubs" ? d.report.hubs : d.report.pins);
+  const shown = all ? rows : rows.slice(0, 10);
+  return (
+    <section className="panel overflow-hidden">
+      <div className="flex flex-wrap items-center justify-between gap-3 px-5 pb-2 pt-4">
+        <div>
+          <h2 className="text-[15px] font-semibold">Delivery report card</h2>
+          <p className="text-[12px] text-ink-soft">Your last 90 days by {tab === "hubs" ? "delivery centre" : "pincode"}, next to every Growpefy store's result on the same courier. Worst first.</p>
+        </div>
+        <div className="inline-flex rounded-lg bg-black/[.05] p-0.5 text-[12.5px] font-semibold">
+          {(["hubs", "pins"] as const).map((t) => <button key={t} type="button" onClick={() => { setTab(t); setAll(false); }} className={`rounded-md px-3 py-1 ${tab === t ? "bg-white shadow-sm" : "text-ink-soft"}`}>{t === "hubs" ? "Delivery centres" : "Pincodes"}</button>)}
+        </div>
+      </div>
+      <div className="overflow-x-auto">
+        <table className="w-full min-w-[640px] text-[12.5px]">
+          <thead><tr className="border-y border-rule bg-[#fafafa] text-left text-[11.5px] text-ink-soft">
+            <th className="px-5 py-2 font-medium">{tab === "hubs" ? "Delivery centre" : "Pincode"}</th><th className="px-3 py-2 font-medium">Courier</th>
+            <th className="px-3 py-2 text-right font-medium">Shipments</th><th className="px-3 py-2 text-right font-medium">Delivered</th><th className="px-3 py-2 text-right font-medium">RTO</th>
+            <th className="px-3 py-2 text-right font-medium">Avg days</th><th className="px-5 py-2 text-right font-medium">All stores</th>
+          </tr></thead>
+          <tbody className="divide-y divide-rule">
+            {shown.map((r) => r && (
+              <tr key={`${r.courier}-${r.key}`}>
+                <td className="px-5 py-2"><span className="font-medium">{tab === "hubs" ? r.key.replace(/_/g, " ") : r.key}</span>{r.city && <span className="ml-1.5 text-ink-faint">{r.city}</span>}</td>
+                <td className="px-3">{r.courier}</td>
+                <td className="num px-3 text-right">{r.total}</td>
+                <td className={`num px-3 text-right font-medium ${r.rate < 40 ? "text-[#b42318]" : r.rate < 55 ? "text-[#b54708]" : "text-[#067647]"}`}>{r.rate}%</td>
+                <td className="num px-3 text-right">{r.rto}</td>
+                <td className="num px-3 text-right text-ink-soft">{r.days ?? "—"}</td>
+                <td className="px-5 text-right">{r.netRate == null ? "—" : <span className="inline-flex items-center gap-1.5"><span className="num">{r.netRate}% of {r.netTotal}</span>{r.flag && <span className={`rounded px-1.5 py-px text-[10.5px] font-semibold ${r.flag === "high" ? "bg-[#d92d20] text-white" : "bg-[#fef0c7] text-[#93370d]"}`}>{r.flag === "high" ? "High risk" : "Risky"}</span>}</span>}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      {rows.length > 10 && <button type="button" onClick={() => setAll(!all)} className="w-full border-t border-rule py-2.5 text-[12.5px] font-medium text-[#005bd3] hover:bg-[#fafafa]">{all ? "Show less" : `Show all ${rows.length}`}</button>}
+    </section>
   );
 }
 

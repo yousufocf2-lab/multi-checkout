@@ -1,5 +1,6 @@
 // Calling team: employees who phone customers to confirm orders. New orders are shared out round-robin;
 // each caller sees full details (with the mobile number) only for their own orders, and a summary of teammates' work.
+import { riskFor } from "./risk.server";
 import { OUTSOURCE_TAG } from "./order-route";
 import { and, asc, desc, eq, gte, inArray, isNull, lt, or, sql, type SQL } from "drizzle-orm";
 import { db, orderCallEvents, orders, stores, teamMembers, type Order, type OrderEvent, type Store } from "~/db.server";
@@ -138,7 +139,10 @@ export async function callBoard(store: Store, me: number | null, tab: CallTab, s
   const byM = new Map(stats.map((r) => [r.m, r]));
 
   const nameOf = new Map(team.map((t) => [t.id, t.name]));
+  // Network risk: this mobile number's returns on every store, and the courier's record on this pincode / hub
+  const risks = await riskFor(store.id, list.map((o) => ({ id: o.id, phone: o.customer.phone, pin: o.customer.pincode, courier: o.courier }))).catch(() => new Map());
   const full = (o: Mine & { tab: CallTab }) => ({
+    risk: risks.get(o.id) ?? null,
     id: o.id, name: o.shopifyOrderName ?? `#${o.id.slice(-6).toUpperCase()}`, at: o.createdAt.toISOString(), method: o.paymentMethod, status: o.status,
     outsource: (o.manualTags ?? []).includes(OUTSOURCE_TAG),
     total: o.total, toCollect: o.paymentMethod === "cod" ? o.total : o.paymentMethod === "partial" ? o.total - (o.amountPaid ?? o.advance ?? 0) : 0,
