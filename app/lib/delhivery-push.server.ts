@@ -1,36 +1,40 @@
-// Delhivery scan push (webhook): Delhivery POSTs every new scan to /webhooks/delhivery with our secret token.
-// We don't trust the pushed status as-is: each AWB is tracked again through the store's own Delhivery account,
-// so attempts, NDR reason, delivery dates and the rest come out exactly as with the regular sync.
+// Delhivery scan push (webhook). Each store turns it on for its own Delhivery account (Shipping → Couriers →
+// Edit): the account gets a secret token, the store sends Delhivery the endpoint + header, and Delhivery POSTs
+// every new scan to /webhooks/delhivery. The token says which account (and so which store) the scan is for.
+// We don't trust the pushed status as-is: each AWB is tracked again through that account, so attempts, NDR
+// reason, delivery dates and the rest come out exactly as with the regular sync.
 import { randomBytes, timingSafeEqual } from "node:crypto";
-import { and, eq, inArray, sql } from "drizzle-orm";
-import { db, orders, platformSettings, stores, type DelhiveryPush } from "~/db.server";
+import { and, eq, inArray, isNotNull, sql } from "drizzle-orm";
+import { courierAccounts, db, orders, stores, type CourierPush } from "~/db.server";
+import { env } from "./env.server";
 import { syncOrdersNow } from "./logistics.server";
 
-export async function pushSettings(): Promise<DelhiveryPush> {
-  const [row] = await db.select({ s: platformSettings.specialLogic }).from(platformSettings).where(eq(platformSettings.id, 1)).limit(1);
-  return row?.s?.delhiveryPush ?? {};
+export const pushEndpoint = () => `${env.appUrl.replace(/\/+$/, "")}/webhooks/delhivery`;
+
+/** Makes (or with `fresh`, replaces) the account's token. Only the store's own Delhivery accounts. */
+export async function enablePush(storeId: number, accountId: number, fresh = false) {
+  const [a] = await db.select({ id: courierAccounts.id, push: courierAccounts.push }).from(courierAccounts)
+    .where(and(eq(courierAccounts.id, accountId), eq(courierAccounts.storeId, storeId), eq(courierAccounts.courier, "delhivery"))).limit(1);
+  if (!a) return false;
+  if (a.push?.token && !fresh) return true;
+  const push: CourierPush = fresh ? { token: randomBytes(24).toString("base64url") } : { ...(a.push ?? {}), token: randomBytes(24).toString("base64url") };
+  await db.update(courierAccounts).set({ push }).where(eq(courierAccounts.id, a.id));
+  return true;
 }
 
-async function savePush(patch: Partial<DelhiveryPush>) {
-  await db.transaction(async (tx) => {
-    const [row] = await tx.select({ s: platformSettings.specialLogic }).from(platformSettings).where(eq(platformSettings.id, 1)).for("update");
-    const cur = row?.s ?? {};
-    await tx.update(platformSettings).set({ specialLogic: { ...cur, delhiveryPush: { ...(cur.delhiveryPush ?? {}), ...patch } }, updatedAt: new Date() }).where(eq(platformSettings.id, 1));
-  });
+export async function disablePush(storeId: number, accountId: number) {
+  await db.update(courierAccounts).set({ push: null }).where(and(eq(courierAccounts.id, accountId), eq(courierAccounts.storeId, storeId)));
 }
 
-/** The token, made on first use. `fresh` replaces it (Delhivery must then be told the new one). */
-export async function pushToken(fresh = false) {
-  const cur = await pushSettings();
-  if (cur.token && !fresh) return cur.token;
-  const token = randomBytes(24).toString("base64url");
-  await savePush({ token });
-  return token;
-}
+const same = (a: string, b: string) => { const x = Buffer.from(a), y = Buffer.from(b); return x.length === y.length && timingSafeEqual(x, y); };
 
-export function tokenMatches(given: string, expected: string) {
-  const a = Buffer.from(given), b = Buffer.from(expected);
-  return a.length === b.length && timingSafeEqual(a, b);
+/** The Delhivery account a token belongs to. */
+export async function accountForToken(token: string) {
+  if (!token || token.length < 20) return null;
+  const rows = await db.select({ id: courierAccounts.id, storeId: courierAccounts.storeId, push: courierAccounts.push }).from(courierAccounts)
+    .where(and(eq(courierAccounts.courier, "delhivery"), isNotNull(courierAccounts.push), sql`${courierAccounts.push}->>'token' = ${token}`)).limit(1);
+  const a = rows[0];
+  return a && a.push?.token && same(a.push.token, token) ? a : null;
 }
 
 /** AWBs in a pushed body: one scan object, a list, or { Shipment: {...} } wrappers. */
@@ -51,25 +55,22 @@ export function awbsIn(body: unknown): string[] {
   return [...out];
 }
 
-/** Only these stores use the scan push (Fusion Prime). Other stores keep the regular sync. */
-const PUSH_STORES = [8];
-
-/** Re-tracks the pushed AWBs, store by store. */
-export async function handlePush(awbs: string[]) {
+/** Re-tracks the pushed AWBs of this account's store, and notes when scans came in. */
+export async function handlePush(acc: { id: number; storeId: number }, awbs: string[]) {
   if (!awbs.length) return { matched: 0, updated: 0 };
-  const rows = await db.select({ id: orders.id, storeId: orders.storeId }).from(orders)
-    .where(and(inArray(orders.storeId, PUSH_STORES), inArray(orders.awb, awbs.slice(0, 500)), sql`${orders.courier} ilike 'delhivery%'`));
-  const byStore = new Map<number, string[]>();
-  for (const r of rows) byStore.set(r.storeId, [...(byStore.get(r.storeId) ?? []), r.id]);
+  const rows = await db.select({ id: orders.id }).from(orders)
+    .where(and(eq(orders.storeId, acc.storeId), inArray(orders.awb, awbs.slice(0, 500)), sql`${orders.courier} ilike 'delhivery%'`));
   let updated = 0;
-  for (const [storeId, ids] of byStore) {
-    const [store] = await db.select().from(stores).where(eq(stores.id, storeId)).limit(1);
-    if (!store) continue;
-    const r = await syncOrdersNow(store, ids).catch((e) => ({ checked: 0, updated: 0, error: e instanceof Error ? e.message : String(e) }));
-    updated += r.updated;
-    if (r.error) console.error(`[delhivery-push] store ${storeId}: ${r.error}`);
+  if (rows.length) {
+    const [store] = await db.select().from(stores).where(eq(stores.id, acc.storeId)).limit(1);
+    if (store) {
+      const r = await syncOrdersNow(store, rows.map((x) => x.id)).catch((e) => ({ checked: 0, updated: 0, error: e instanceof Error ? e.message : String(e) }));
+      updated = r.updated;
+      if (r.error) console.error(`[delhivery-push] store ${acc.storeId}: ${r.error}`);
+    }
   }
-  const cur = await pushSettings();
-  await savePush({ lastAt: new Date().toISOString(), count: (cur.count ?? 0) + awbs.length, lastAwb: awbs[0] });
+  await db.update(courierAccounts).set({
+    push: sql`coalesce(${courierAccounts.push}, '{}'::jsonb) || jsonb_build_object('lastAt', ${new Date().toISOString()}::text, 'lastAwb', ${awbs[0]}::text, 'count', coalesce((${courierAccounts.push}->>'count')::int, 0) + ${awbs.length}::int)`,
+  }).where(eq(courierAccounts.id, acc.id));
   return { matched: rows.length, updated };
 }

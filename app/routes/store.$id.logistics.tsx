@@ -22,6 +22,7 @@ import { db, stores } from "~/db.server";
 import { cleanShipRule, shipRuleOf, type ShipRule } from "~/lib/ship-rule";
 import { callersFor } from "~/lib/calls.server";
 import { eq } from "drizzle-orm";
+import { disablePush, enablePush, pushEndpoint } from "~/lib/delhivery-push.server";
 
 const maskEmail = (e?: string) => (e ? e.replace(/^(.{2})[^@]*/, "$1•••") : null);
 
@@ -44,6 +45,9 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
   return json({
     storeId: store.id,
     labelsOk: isPrincipal(viewer), // shipping labels: owner / super admin only, never team logins
+    pushOk: isPrincipal(viewer), // courier webhook token: owner / super admin only
+    pushUrl: pushEndpoint(),
+    me: { name: viewer.name, email: viewer.email.includes("@") ? viewer.email : "" },
     rule: shipRuleOf(store),
     waConfirm: store.confirmEnabled && store.confirmWhatsapp,
     callers: await callersFor(store).then((l) => l.length).catch(() => 0),
@@ -61,6 +65,10 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
       srPick: a.creds.srPick ?? "cheapest",
       secret: a.courier === "shipnex" || a.courier === "shiprocket" ? a.creds.token ?? null : null,
       lastSyncAt: a.lastSyncAt?.toISOString() ?? null,
+      push: a.courier === "delhivery" && !a.creds.viaShopify ? {
+        on: Boolean(a.push?.token), token: isPrincipal(viewer) ? a.push?.token ?? null : null,
+        lastAt: a.push?.lastAt ?? null, count: a.push?.count ?? 0, lastAwb: a.push?.lastAwb ?? null,
+      } : null,
     })),
     summary, activity,
     labels: { ...labels, on: accounts.some((a) => (a.courier === "delhivery" || a.courier === "shiprocket") && a.status === "connected" && !a.creds.viaShopify) },
@@ -104,6 +112,13 @@ export async function action({ request, params }: ActionFunctionArgs) {
     try { order = JSON.parse(String(fd.get("order") ?? "[]")); patch = JSON.parse(String(fd.get("patch") ?? "{}")); } catch { /* keep */ }
     await arrangeCouriers(store.id, order.map(Number).filter(Boolean), patch);
     return json<R>({ ok: "Courier order saved.", error: null });
+  }
+  if (intent === "push-on" || intent === "push-new" || intent === "push-off") {
+    if (!isPrincipal(await requireViewer(request))) return json<R>({ ok: null, error: "Only the store owner can change this." }, { status: 403 });
+    if (!accountId) return json<R>({ ok: null, error: "Pick an account." }, { status: 400 });
+    if (intent === "push-off") await disablePush(store.id, accountId);
+    else if (!(await enablePush(store.id, accountId, intent === "push-new"))) return json<R>({ ok: null, error: "Live scans work with a Delhivery API account." }, { status: 400 });
+    return json<R>({ ok: intent === "push-off" ? "Live scans turned off." : intent === "push-new" ? "New token made. Send it to Delhivery." : "Live scans set up. Now send the form to Delhivery.", error: null });
   }
   if (intent === "disconnect") {
     await disconnectCourier(store.id, accountId ?? courier);
@@ -186,7 +201,7 @@ export default function Logistics() {
         const c = courierInfo(sheet.connect);
         if (!c) return null;
         const a = sheet.accountId ? d.accounts.find((x) => x.id === sheet.accountId) : undefined;
-        return <ConnectSheet c={c} a={a} error={r?.courier === c.id ? r.error : null} hookUrl={c.id === "shiprocket" ? d.srHookUrl : d.hookUrl} onClose={() => setSheet(has ? { tab: "couriers" } : null)} />;
+        return <ConnectSheet c={c} a={a} error={r?.courier === c.id ? r.error : null} hookUrl={c.id === "shiprocket" ? d.srHookUrl : d.hookUrl} push={{ ok: d.pushOk, url: d.pushUrl, storeId: d.storeId, me: d.me }} onClose={() => setSheet(has ? { tab: "couriers" } : null)} />;
       })()}
     </div>
   );
@@ -427,6 +442,7 @@ function CourierAccounts({ d, onAdd, onEdit }: { d: D; onAdd: () => void; onEdit
                 </div>
               </div>
               <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1.5 pl-[34px] text-[12px]">
+                {a.push?.on && <span className={`rounded px-1.5 py-px text-[10.5px] font-semibold ${a.push.lastAt ? "bg-[#ecfdf3] text-[#067647]" : "bg-[#fef0c7] text-[#93370d]"}`}>{a.push.lastAt ? "Live scans" : "Live scans: waiting"}</span>}
                 <span className={a.status === "connected" ? "text-ink-faint" : "font-medium text-[#b42318]"}>{a.status === "connected" ? [a.who, a.pickupName ? `Pickup: ${a.pickupName}` : null, ago(a.lastSyncAt)].filter(Boolean).join(" · ") : "Needs attention"}</span>
                 {a.books && (
                   <label className="flex cursor-pointer items-center gap-1.5 text-ink-soft"><input type="checkbox" checked={a.autoShip} onChange={(e) => setList((l) => l.map((x) => (x.id === a.id ? { ...x, autoShip: e.target.checked } : x)))} className="h-3.5 w-3.5 accent-[rgb(var(--brand))]" />Books orders</label>
@@ -511,7 +527,7 @@ function Catalog({ onPick, onClose }: { onPick: (id: string) => void; onClose: (
   );
 }
 
-function ConnectSheet({ c, a, error, hookUrl, onClose }: { c: CourierInfo; a?: Acc; error: string | null; hookUrl: string; onClose: () => void }) {
+function ConnectSheet({ c, a, error, hookUrl, push, onClose }: { c: CourierInfo; a?: Acc; error: string | null; hookUrl: string; push: { ok: boolean; url: string; storeId: number; me: { name: string; email: string } }; onClose: () => void }) {
   const nav = useNavigation();
   const busy = nav.state === "submitting" && nav.formData?.get("intent") === "connect";
   useEffect(() => {
@@ -600,6 +616,7 @@ function ConnectSheet({ c, a, error, hookUrl, onClose }: { c: CourierInfo; a?: A
             )}
             <p className="flex items-center gap-1.5 text-[11px] text-ink-faint"><Icon name="shield" className="h-3.5 w-3.5" />{c.kind === "api" ? "Passwords are encrypted." : "Read-only. Remove any time."}</p>
           </Form>
+          {a?.push && push.ok && <LiveScans a={a} push={push} />}
           {c.kind === "api" && !a && (
             <Form method="post" className="rounded-xl border border-dashed border-rule-strong p-3.5 sm:col-span-2">
               <input type="hidden" name="courier" value={c.id} />
@@ -615,6 +632,60 @@ function ConnectSheet({ c, a, error, hookUrl, onClose }: { c: CourierInfo; a?: A
           )}
         </div>
       </div>
+    </div>
+  );
+}
+
+/** Delhivery scan push for one account: set up, what to send Delhivery, and whether scans are coming in. */
+function LiveScans({ a, push }: { a: Acc; push: { url: string; storeId: number; me: { name: string; email: string } } }) {
+  const f = useFetcher<R>();
+  const p = a.push!;
+  const busy = f.state !== "idle";
+  const at = p.lastAt ? new Date(p.lastAt).toLocaleString("en-IN", { timeZone: "Asia/Kolkata", day: "numeric", month: "short", hour: "numeric", minute: "2-digit" }) : null;
+  const send = (intent: string, ask?: string) => { if (ask && !window.confirm(ask)) return; f.submit({ intent, accountId: String(a.id), courier: a.courier }, { method: "post" }); };
+  const mail = `Hi Team,\n\nPlease enable the B2C scan push (webhook) for our account ${a.clientName ?? "<client name>"}. The filled Scan Push webhook requirement document is attached.\n\nThanks`;
+  return (
+    <div className="space-y-3 rounded-xl p-4 shadow-[inset_0_0_0_1px_#e3e3e3] sm:col-span-2">
+      <div className="flex flex-wrap items-center gap-2">
+        <p className="text-sm font-semibold">Live scans (Delhivery webhook)</p>
+        {p.on && <span className={`rounded-full px-2 py-0.5 text-[11px] font-semibold ${p.lastAt ? "bg-[#ecfdf3] text-[#067647]" : "bg-[#fef0c7] text-[#93370d]"}`}>{p.lastAt ? "Receiving" : "Waiting for Delhivery"}</span>}
+      </div>
+      <p className="text-xs text-ink-soft">Delhivery sends every scan to Growpefy the moment it happens, so OFD, NDR, delivered and RTO show up within seconds instead of at the next check.</p>
+      {!p.on ? (
+        <button type="button" onClick={() => send("push-on")} disabled={busy} className="btn-primary h-9 px-4 text-[13px]">{busy ? "Setting up…" : "Set up live scans"}</button>
+      ) : (
+        <>
+          <ol className="space-y-1.5 text-xs text-ink-soft">
+            <li><b className="text-ink">1.</b> Download the filled form below (Delhivery's Scan Push requirement document).</li>
+            <li><b className="text-ink">2.</b> Email it to <b className="text-ink">lastmile-integration@delhivery.com</b>. Copy your Delhivery account manager if you have one.</li>
+            <li><b className="text-ink">3.</b> When Delhivery turns it on, this box shows <b className="text-ink">Receiving</b> with the last scan time.</li>
+          </ol>
+          <div className="grid gap-2 sm:grid-cols-2">
+            <Copy label="Endpoint (POST, JSON)" value={push.url} />
+            <Copy label="Header" value={`Authorization: Bearer ${p.token ?? ""}`} />
+          </div>
+          <form method="get" action={`${storePath(push.storeId)}/logistics/delhivery-form`} className="space-y-2 rounded-lg bg-paper p-3">
+            <input type="hidden" name="account" value={a.id} />
+            <p className="text-xs font-semibold">Filled form for Delhivery</p>
+            <div className="grid gap-2 sm:grid-cols-2">
+              <label className="block text-[11px]"><span className="mb-0.5 block font-medium">Delhivery client name</span><input name="client" defaultValue={a.clientName ?? ""} placeholder="e.g. f0e33b-YourStore-do" required className="input h-9 text-[13px]" /></label>
+              <label className="block text-[11px]"><span className="mb-0.5 block font-medium">Contact name</span><input name="name" defaultValue={push.me.name} required className="input h-9 text-[13px]" /></label>
+              <label className="block text-[11px]"><span className="mb-0.5 block font-medium">Contact email</span><input name="email" type="email" defaultValue={push.me.email} required className="input h-9 text-[13px]" /></label>
+              <label className="block text-[11px]"><span className="mb-0.5 block font-medium">Contact phone</span><input name="phone" inputMode="tel" placeholder="10-digit mobile" required className="input h-9 text-[13px]" /></label>
+            </div>
+            <p className="text-[11px] text-ink-faint">Client name is shown at the top right of Delhivery One, under your account type.</p>
+            <button type="submit" className="btn-secondary h-9 px-4 text-[13px]"><Icon name="download" className="h-4 w-4" />Download form (PDF)</button>
+          </form>
+          <Copy label="Email text" value={mail} />
+          <p className="text-[11.5px] text-ink-soft">{at ? <>Last scan {at} · {p.count.toLocaleString("en-IN")} scan{p.count === 1 ? "" : "s"} so far{p.lastAwb ? <> · AWB <span className="font-mono">{p.lastAwb}</span></> : null}</> : "No scans yet."}</p>
+          <div className="flex flex-wrap gap-3 text-[12px]">
+            <button type="button" disabled={busy} onClick={() => send("push-new", "Make a new token? Scans stop until Delhivery gets the new header.")} className="font-medium text-[#005bd3] hover:underline">Make a new token</button>
+            <button type="button" disabled={busy} onClick={() => send("push-off", "Turn off live scans? Scans Delhivery sends will be refused. Ask Delhivery to stop them too.")} className="font-medium text-[#b42318] hover:underline">Turn off</button>
+          </div>
+        </>
+      )}
+      {f.data?.error && <p className="text-[12px] text-[#b42318]">{f.data.error}</p>}
+      {f.data?.ok && f.state === "idle" && <p className="text-[12px] text-[#067647]">{f.data.ok}</p>}
     </div>
   );
 }

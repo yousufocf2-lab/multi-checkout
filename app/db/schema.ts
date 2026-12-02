@@ -603,6 +603,8 @@ export type CourierCreds = { token?: string; clientName?: string; email?: string
   pickupName?: string;
   /** Shiprocket: which courier gets the AWB. cheapest (default) | recommended (Shiprocket's pick) | fastest | manual (choose in the panel). */
   srPick?: "cheapest" | "recommended" | "fastest" | "manual" };
+/** Scan push (courier webhook): the secret the courier sends, and when scans last came in. */
+export type CourierPush = { token?: string; lastAt?: string; count?: number; lastAwb?: string };
 export const courierAccounts = pgTable(
   "courier_accounts",
   {
@@ -616,6 +618,7 @@ export const courierAccounts = pgTable(
     status: text("status").notNull().default("connected"), // connected | error
     lastError: text("last_error"),
     lastSyncAt: timestamp("last_sync_at", { withTimezone: true }),
+    push: jsonb("push").$type<CourierPush>(), // Delhivery scan push (webhook) for this account
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [index("courier_accounts_store_idx").on(t.storeId, t.priority)],
@@ -1151,9 +1154,7 @@ export type StoreConnectGroup = {
 };
 /** Order routing (super admin): every Nth order of one store goes to another store as a COD order. */
 export type OrderRoute = { on: boolean; from: number; to: number; every: number; count: number; routed: number; onlyMeta: boolean };
-export type SpecialLogic = { storeConnect?: { groups?: StoreConnectGroup[] }; orderRoute?: OrderRoute; delhiveryPush?: DelhiveryPush };
-/** Delhivery scan push (webhook): the shared secret Delhivery sends, and when scans last came in. */
-export type DelhiveryPush = { token?: string; lastAt?: string; count?: number; lastAwb?: string };
+export type SpecialLogic = { storeConnect?: { groups?: StoreConnectGroup[] }; orderRoute?: OrderRoute };
 
 /** One row (id = 1): default rate card, our business details for invoices, our PayU account for recharges. */
 export const platformSettings = pgTable("platform_settings", {
