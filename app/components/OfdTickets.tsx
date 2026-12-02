@@ -136,6 +136,7 @@ function TicketRow({ t, onToast }: { t: Ticket; onToast: (r: Res) => void }) {
           {t.status === "open" && <button type="button" disabled={busy} onClick={() => send("ofd-ticket-raise")} className="h-9 rounded-lg bg-[#1a1a1a] px-3 text-[13px] font-semibold text-white disabled:opacity-50">Mark raised</button>}
           {t.status === "raised" && t.raisedBy && <span className="text-[11.5px] text-ink-faint">Raised by {t.raisedBy}{t.raisedAt ? `, ${at(t.raisedAt)}` : ""}</span>}
           <span className="flex-1" />
+          <button type="button" disabled={busy} onClick={() => send("ofd-ticket-rewrite")} className="h-9 rounded-lg bg-white px-3 text-[13px] font-semibold text-[#3442b8] shadow-[inset_0_0_0_1px_#c7d7fe] hover:bg-[#f5f7ff] disabled:opacity-50">{busy ? "…" : "Rewrite with AI"}</button>
           <button type="button" disabled={busy} onClick={() => send("ofd-ticket-solve")} className="h-9 rounded-lg bg-white px-3 text-[13px] font-semibold text-[#067647] shadow-[inset_0_0_0_1px_#abefc6] hover:bg-[#ecfdf3] disabled:opacity-50">Mark solved</button>
         </div>
       ) : (

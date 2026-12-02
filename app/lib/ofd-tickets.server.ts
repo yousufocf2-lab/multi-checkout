@@ -34,7 +34,8 @@ export async function rewriteTicket(note: string, ctx: { awb: string | null; ord
     "Output: the same problem in clear, polite, professional English, as few words as possible. Mention the AWB once. State what happened and what we want the courier to do (e.g. re-attempt delivery, call the customer first, deliver to the correct address, check the delivery agent).",
     "Do not invent facts that are not in the note or the details. No greetings, no sign-off, no customer phone numbers.",
     `Each part must be at most ${TICKET_MAX} characters including spaces. Use one part if it fits; only if it truly doesn't, use 2 or at most 3 parts, each complete on its own.`,
-    'Reply with JSON only: {"parts": ["...", "..."]}',
+    "Reply with only the ticket text, nothing else: no JSON, no quotes, no headings, no notes.",
+    "If you need more than one part, put a line with only --- between the parts.",
   ].join("\n");
   const user = `Details: AWB ${ctx.awb ?? "not available"} · order ${ctx.order} · courier ${ctx.courier} · status ${ctx.status}${ctx.ndrReason ? ` · courier's last remark: ${ctx.ndrReason}` : ""}\nStaff note: ${note}`;
   try {
@@ -44,12 +45,16 @@ export async function rewriteTicket(note: string, ctx: { awb: string | null; ord
       body: JSON.stringify({ model: aiModel(), max_tokens: 600, system, messages: [{ role: "user", content: user }] }),
       signal: AbortSignal.timeout(30_000),
     });
-    const j = (await res.json().catch(() => ({}))) as { content?: { type: string; text?: string }[]; error?: { message?: string } };
+    const j = (await res.json().catch(() => ({}))) as { content?: { type: string; text?: string }[]; stop_reason?: string; error?: { message?: string } };
     const text = (j.content ?? []).filter((b) => b.type === "text").map((b) => b.text ?? "").join("").trim();
-    const m = /\{[\s\S]*\}/.exec(text);
-    const parsed = m ? (JSON.parse(m[0]) as { parts?: unknown }) : null;
-    const parts = Array.isArray(parsed?.parts) ? parsed.parts.map((p) => String(p).replace(/\s+/g, " ").trim()).filter(Boolean) : [];
-    if (!parts.length) throw new Error(j.error?.message ?? "no parts");
+    if (!text) throw new Error(`empty reply (${res.status} ${j.error?.message ?? j.stop_reason ?? ""})`);
+    // Plain text; parts split by a line of ---. A JSON reply (older prompt habit) is read too.
+    let parts: string[] = [];
+    const m = /\{[\s\S]*"parts"[\s\S]*\}/.exec(text);
+    if (m) { try { const p = JSON.parse(m[0]) as { parts?: unknown }; if (Array.isArray(p.parts)) parts = p.parts.map(String); } catch { /* not JSON */ } }
+    if (!parts.length) parts = text.split(/\n\s*-{3,}\s*\n/);
+    parts = parts.map((p) => p.replace(/^["'`]+|["'`]+$/g, "").replace(/\s+/g, " ").trim()).filter(Boolean);
+    if (!parts.length) throw new Error(`no parts in: ${text.slice(0, 200)}`);
     // Hold the limit even if the model ran over
     const fixed = parts.flatMap((p) => (p.length > TICKET_MAX ? splitParts(p) : [p])).slice(0, 3);
     return { parts: fixed, ai: true };
@@ -137,4 +142,24 @@ export async function openTicketsFor(storeId: number, orderIds: string[]) {
   const rows = await db.select({ o: ofdTickets.orderId, n: sql<number>`count(*)::int` }).from(ofdTickets)
     .where(and(eq(ofdTickets.storeId, storeId), inArray(ofdTickets.orderId, orderIds), sql`${ofdTickets.status} <> 'solved'`)).groupBy(ofdTickets.orderId);
   return new Map(rows.map((r) => [r.o, r.n]));
+}
+
+/** Writes the English version again from the original note (e.g. the AI was down the first time). */
+export async function rewriteExisting(store: Store, id: number) {
+  const [t] = await db.select({ id: ofdTickets.id, original: ofdTickets.original, orderId: ofdTickets.orderId }).from(ofdTickets).where(and(eq(ofdTickets.id, id), eq(ofdTickets.storeId, store.id))).limit(1);
+  if (!t) return { error: "Ticket not found." };
+  const [o] = await db.select({ name: orders.shopifyOrderName, awb: orders.awb, courier: orders.courier, ship: orders.shipStatus, raw: orders.shipStatusRaw, ndrReason: orders.ndrReason })
+    .from(orders).where(eq(orders.id, t.orderId)).limit(1);
+  const r = await rewriteTicket(t.original, { awb: o?.awb ?? null, order: o?.name ?? `#${t.orderId.slice(-6).toUpperCase()}`, courier: (o?.courier ? courierById(o.courier)?.name : null) ?? "Courier", status: o?.raw || o?.ship || "", ndrReason: o?.ndrReason ?? null });
+  if (!r.ai) return { error: "The AI couldn't write it right now. Try again in a minute." };
+  await db.update(ofdTickets).set({ parts: r.parts }).where(eq(ofdTickets.id, t.id));
+  return { ok: "Ticket rewritten." };
+}
+
+let tested = false;
+/** One-off check (delete after use): does the rewrite work on the server? */
+export async function testRewrite() {
+  if (tested) return; tested = true;
+  const r = await rewriteTicket("customer bol raha delivery boy ne call nahi kiya aur fake attempt daal diya, kal subah 10 baje ke baad bhejo", { awb: "4559651011818", order: "#ZA1273", courier: "Delhivery", status: "Out for delivery", ndrReason: null });
+  console.log(`[ofd-ticket-test] ${JSON.stringify(r)}`);
 }

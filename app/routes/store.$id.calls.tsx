@@ -29,7 +29,7 @@ import {
 } from "~/lib/abandoned-calls.server";
 import { searchDraftProducts } from "~/lib/drafts.server";
 import { OFD_TABS, ofdBoard, ofdCallersFor, reassignOfd, reattemptOrders, recordOfdCall, syncOfdNow, type OfdTab } from "~/lib/ofd-calls.server";
-import { createTicket, ticketBoard, updateTicket, TICKET_FILTERS, type TicketFilter } from "~/lib/ofd-tickets.server";
+import { createTicket, rewriteExisting, ticketBoard, updateTicket, TICKET_FILTERS, type TicketFilter } from "~/lib/ofd-tickets.server";
 import { TicketList } from "~/components/OfdTickets";
 import { OfdCalls } from "~/components/OfdCalls";
 
@@ -140,6 +140,7 @@ export async function action({ request, params }: ActionFunctionArgs) {
       const r = await createTicket(store, id, ofdMe, by, String(fd.get("note") ?? ""));
       return "error" in r ? out({ error: r.error }) : json({ ok: r.ok, error: null, ticket: r.ticket });
     }
+    if (intent === "ofd-ticket-rewrite") return out(await rewriteExisting(store, Number(fd.get("ticketId"))));
     if (intent === "ofd-ticket-raise" || intent === "ofd-ticket-solve" || intent === "ofd-ticket-reopen") {
       const act = intent === "ofd-ticket-raise" ? "raise" : intent === "ofd-ticket-solve" ? "solve" : "reopen";
       return out(await updateTicket(store, Number(fd.get("ticketId")), by, act, String(fd.get("courierTicket") ?? "")));
