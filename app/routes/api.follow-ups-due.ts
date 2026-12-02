@@ -11,6 +11,6 @@ export async function loader({ request }: LoaderFunctionArgs) {
 export async function action({ request }: ActionFunctionArgs) {
   const viewer = await requireViewer(request);
   const fd = await request.formData();
-  const r = await followUpAttempt(viewer, String(fd.get("orderId") ?? ""));
+  const r = await followUpAttempt(viewer, String(fd.get("orderId") ?? ""), fd.get("kind") === "ofd" ? "ofd" : "confirm");
   return json(r, { status: "error" in r ? 400 : 200 });
 }

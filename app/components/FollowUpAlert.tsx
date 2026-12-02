@@ -1,10 +1,10 @@
-// Yellow, nudging reminder when a follow-up call is due. One order at a time (the oldest due first); calling or
+// Yellow, nudging reminder when a follow-up call is due (order confirmation or delivery-day calls). One order at a time (the oldest due first); calling or
 // copying the number from it is a call attempt and brings up the next one. Shows on every dashboard page.
 import { Link } from "@remix-run/react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Icon } from "~/components/Icons";
 
-type Due = { id: string; name: string; customer: string; city: string; total: number; cod: boolean; followUpAt: string; note: string; items: string; link: string };
+type Due = { id: string; kind?: "confirm" | "ofd"; name: string; customer: string; city: string; total: number; cod: boolean; followUpAt: string; note: string; items: string; link: string };
 
 const inr = (paise: number) => "₹" + Math.round(paise / 100).toLocaleString("en-IN");
 const clock = (iso: string) => new Date(iso).toLocaleTimeString("en-IN", { timeZone: "Asia/Kolkata", hour: "numeric", minute: "2-digit" });
@@ -71,7 +71,7 @@ export function FollowUpAlert() {
   const attempt = async (call: boolean) => {
     setBusy(true); setError(null);
     try {
-      const fd = new FormData(); fd.set("orderId", top.id);
+      const fd = new FormData(); fd.set("orderId", top.id); fd.set("kind", top.kind ?? "confirm");
       const r = await fetch("/api/follow-ups-due", { method: "POST", body: fd, credentials: "same-origin" });
       const d = (await r.json()) as { phone?: string; error?: string };
       if (!d.phone) { setError(d.error ?? "Couldn't get the number."); return; }
@@ -98,7 +98,7 @@ export function FollowUpAlert() {
       className="followup-nudge fixed inset-x-3 bottom-[84px] z-[60] mx-auto max-w-[400px] rounded-2xl bg-[#FFE45C] p-4 text-ink shadow-[0_18px_40px_-12px_rgba(0,0,0,.5)] ring-2 ring-black/10 lg:inset-x-auto lg:bottom-6 lg:right-6 lg:w-[380px]">
       <div className="flex items-center gap-2">
         <span className="relative flex h-2.5 w-2.5"><span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-red-500 opacity-75" /><span className="relative inline-flex h-2.5 w-2.5 rounded-full bg-red-600" /></span>
-        <b className="whitespace-nowrap text-[12px] uppercase tracking-wide">Follow-up due</b>
+        <b className="whitespace-nowrap text-[12px] uppercase tracking-wide">{top.kind === "ofd" ? "Delivery follow-up" : "Follow-up due"}</b>
         <span className="num ml-auto whitespace-nowrap rounded-md bg-black/10 px-1.5 py-0.5 text-[11.5px] font-semibold">{clock(top.followUpAt)} · {late(top.followUpAt, now)}</span>
         <button type="button" onClick={() => setSmall(true)} className="rounded-md p-1 hover:bg-black/10" aria-label="Make it small" title="Make it small">
           <Icon name="minus" className="h-4 w-4" />
@@ -108,7 +108,7 @@ export function FollowUpAlert() {
       <p className="mt-2 text-[17px] font-bold leading-tight">{top.customer}</p>
       <p className="mt-0.5 text-[12.5px] text-ink/75">{top.name}{top.city ? ` · ${top.city}` : ""} · {inr(top.total)}{top.cod ? " COD" : ""}</p>
       {top.items && <p className="mt-1 line-clamp-1 text-[12.5px] text-ink/75">{top.items}</p>}
-      {top.note && <p className="mt-1.5 line-clamp-2 rounded-lg bg-white/50 px-2 py-1 text-[12.5px]">“{top.note}”</p>}
+      {top.note && <p className="mt-1.5 line-clamp-2 rounded-lg bg-white/50 px-2 py-1 text-[12px] italic"><span className="not-italic font-semibold">Note: </span>{top.note}</p>}
 
       {mine ? (
         <div className="mt-3 rounded-xl bg-white/70 p-3">

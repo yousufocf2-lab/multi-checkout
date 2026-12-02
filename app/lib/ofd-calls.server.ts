@@ -103,6 +103,8 @@ export async function ofdBoard(store: Store, me: number | null, tab: OfdTab, fro
     attempts: orders.ofdAttempts, ofdAt: orders.ofdAt, ndrReason: orders.ndrReason, ndrAt: orders.ndrAt, reattemptAt: orders.reattemptAt,
     call: orders.ofdCallStatus, callAt: orders.ofdCallAt, callBy: orders.ofdCallBy, followUpAt: orders.ofdFollowUpAt, assignedTo: orders.ofdAssignedTo,
     timeline: orders.timeline, tab: bucket, wa: orders.waAlerts,
+    // the caller's own note on their last follow-up ("call after 5, at work")
+    followNote: sql<string | null>`(select e.note from ofd_call_events e where e.order_id = ${orders.id} and e.outcome = 'follow_up' order by e.created_at desc limit 1)`,
   }).from(orders).where(and(scopeFor(tab), match))
     // Fresh parcels (1st attempt) first, then 2nd, 3rd… attempts
     .orderBy(asc(orders.ofdAttempts), tab === "follow_up" ? sql`${orders.ofdFollowUpAt} asc nulls last` : desc(orders.ofdAt), desc(orders.id)).limit(200);
@@ -118,7 +120,7 @@ export async function ofdBoard(store: Store, me: number | null, tab: OfdTab, fro
       method: r.method, total: r.total, toCollect: r.method === "cod" ? r.total : r.method === "partial" ? r.total - (r.amountPaid ?? r.advance ?? 0) : 0,
       awb: r.awb, courier: r.courier, ship: r.ship, raw: r.raw, attempts: r.attempts, ofdAt: r.ofdAt?.toISOString() ?? null,
       ndrReason: r.ndrReason, ndrAt: r.ndrAt?.toISOString() ?? null, reattemptAt: r.reattemptAt?.toISOString() ?? null,
-      call: r.call, callAt: r.callAt?.toISOString() ?? null, callBy: r.callBy, followUpAt: r.followUpAt?.toISOString() ?? null,
+      call: r.call, callAt: r.callAt?.toISOString() ?? null, callBy: r.callBy, followUpAt: r.followUpAt?.toISOString() ?? null, followNote: r.call === "follow_up" ? r.followNote : null,
       assignee: r.assignedTo != null ? nameOf.get(r.assignedTo) ?? "Former member" : null, tab: r.tab,
       log: ((r.timeline ?? []) as OrderEvent[]).slice(-3).reverse(),
       // The customer's answer to today's WhatsApp check ("Koi call nahi aaya"…); flag = escalate to the courier

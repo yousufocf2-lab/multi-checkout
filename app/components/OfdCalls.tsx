@@ -13,7 +13,7 @@ export type OfdItem = {
   id: string; name: string; customer: { name: string; phone: string; city: string; pincode: string; address: string; state: string };
   items: string[]; method: string; total: number; toCollect: number; awb: string | null; courier: string | null; ship: string | null; raw: string | null;
   attempts: number; ofdAt: string | null; ndrReason: string | null; ndrAt: string | null; reattemptAt: string | null;
-  call: string | null; callAt: string | null; callBy: string | null; followUpAt: string | null; assignee: string | null; tab: string;
+  call: string | null; callAt: string | null; callBy: string | null; followUpAt: string | null; followNote?: string | null; assignee: string | null; tab: string;
   log: { at: string; by: string; text: string }[];
   waReply?: { text: string; at: string; flag: boolean } | null;
 };
@@ -221,8 +221,9 @@ function Phone({ o }: { o: OfdItem }) {
 
 /** One line of the list; tapping it opens the call card. */
 function OfdRow({ o, manager, onOpen }: { o: OfdItem; manager: boolean; onOpen: () => void }) {
+  const due = o.call === "follow_up" && o.followUpAt && Date.parse(o.followUpAt) <= Date.now();
   return (
-    <button type="button" onClick={onOpen} className="group grid w-full grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-1.5 px-4 py-3.5 text-left transition hover:bg-paper md:grid-cols-[minmax(0,2fr)_minmax(0,1fr)_minmax(0,1.4fr)_minmax(0,1fr)_1.75rem] md:gap-4 md:px-5">
+    <button type="button" onClick={onOpen} className={`group grid ${due ? "bg-[#fff8db] hover:bg-[#fff3c4]" : "hover:bg-paper"} w-full grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-1.5 px-4 py-3.5 text-left transition md:grid-cols-[minmax(0,2fr)_minmax(0,1fr)_minmax(0,1.4fr)_minmax(0,1fr)_1.75rem] md:gap-4 md:px-5`}>
       <span className="flex min-w-0 items-center gap-3">
         <span aria-hidden="true" className="grid h-9 w-9 shrink-0 place-items-center rounded-lg border border-rule bg-paper text-ink-soft"><Icon name="shipping" className="h-4 w-4" /></span>
         <span className="min-w-0">
@@ -237,7 +238,9 @@ function OfdRow({ o, manager, onOpen }: { o: OfdItem; manager: boolean; onOpen: 
       <span className="col-span-2 flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 pl-12 md:col-span-1 md:block md:pl-0">
         <Pills o={o} />
         {o.waReply && <span className={`mt-1 inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] font-semibold ${o.waReply.flag ? "bg-[#fdeceb] text-[#b42318]" : "bg-[#ecfdf3] text-[#067647]"}`} title="Customer's reply on WhatsApp">WhatsApp: {o.waReply.text}</span>}
-        <span className="block text-xs text-ink-soft md:mt-1">{o.call === "follow_up" && o.followUpAt ? (Date.parse(o.followUpAt) <= Date.now() ? "Call now" : `Call back ${at(o.followUpAt)}`) : o.ship === "ndr" && o.ndrReason ? o.ndrReason : o.ofdAt ? `Out ${at(o.ofdAt)}` : ""}</span>
+        {due ? <span className="inline-flex items-center gap-1 rounded-md bg-[#FFE45C] px-1.5 py-0.5 text-[11.5px] font-bold text-ink md:mt-1"><Icon name="phone" className="h-3 w-3" />Call now · was due {at(o.followUpAt!)}</span>
+          : <span className="block text-xs text-ink-soft md:mt-1">{o.call === "follow_up" && o.followUpAt ? `Call back ${at(o.followUpAt)}` : o.ship === "ndr" && o.ndrReason ? o.ndrReason : o.ofdAt ? `Out ${at(o.ofdAt)}` : ""}</span>}
+        {o.followNote && <span className="block w-full truncate text-[11.5px] italic text-ink-soft md:mt-0.5" title={o.followNote}>Note: {o.followNote}</span>}
       </span>
       <span className="col-span-2 truncate pl-12 text-xs text-ink-soft md:col-span-1 md:pl-0 md:text-sm">{manager ? o.assignee ?? "Unassigned" : ""}</span>
       <Icon name="chevron" className="ml-auto hidden h-4 w-4 shrink-0 -rotate-90 text-ink-faint group-hover:text-pine md:block" />
@@ -308,13 +311,18 @@ function OfdCard({ o, manager, team, onToast }: { o: OfdItem; manager: boolean; 
         </div>
       </header>
       <p className="line-clamp-2 text-[12.5px] text-ink-soft">{o.items.join(" · ")}</p>
+      {o.call === "follow_up" && o.followUpAt && (
+        <div className={`rounded-lg px-3 py-2 text-[12.5px] ${Date.parse(o.followUpAt) <= Date.now() ? "bg-[#FFE45C] text-ink" : "bg-[#fff8db] text-[#5e4200]"}`}>
+          <p className="flex items-center gap-1.5 font-semibold"><Icon name="clock" className="h-4 w-4" />{Date.parse(o.followUpAt) <= Date.now() ? `Call now · follow-up was due ${at(o.followUpAt)}` : `Follow-up at ${at(o.followUpAt)}`}</p>
+          {o.followNote && <p className="mt-0.5 text-[12px] italic opacity-80">Note: {o.followNote}</p>}
+        </div>
+      )}
       {o.ship === "ndr" && o.ndrReason && <p className="rounded-lg bg-[#fff8f1] px-3 py-2 text-[12px] text-[#93370d]"><b className="font-semibold">Courier note:</b> {o.ndrReason}</p>}
       {o.waReply && <p className={`rounded-lg px-3 py-2 text-[12px] ${o.waReply.flag ? "bg-[#fdeceb] text-[#b42318]" : "bg-[#ecfdf3] text-[#067647]"}`}><b className="font-semibold">Customer on WhatsApp:</b> "{o.waReply.text}"{o.waReply.flag ? " · escalate to the courier now" : ""}</p>}
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11.5px] text-ink-faint">
         {o.ofdAt && <span>Out for delivery {at(o.ofdAt)}</span>}
         {o.awb && <span className="font-mono">{o.awb}</span>}
         {o.callAt && <span>{o.callBy ?? "Called"} · {at(o.callAt)}</span>}
-        {o.followUpAt && o.call === "follow_up" && <span className="font-medium text-[#3442b8]">Call back {at(o.followUpAt)}</span>}
         {manager && <span>{o.assignee ?? "Not assigned"}</span>}
       </div>
       {open && (
@@ -327,8 +335,8 @@ function OfdCard({ o, manager, team, onToast }: { o: OfdItem; manager: boolean; 
         </div>
       )}
       {panel && (
-        <div className="cl-pop space-y-2 rounded-lg bg-[#f9fafb] p-3">
-          <input value={note} onChange={(e) => setNote(e.target.value)} maxLength={200} placeholder="Note (optional)" className="input h-9 text-[13px]" />
+        <div className="cl-in min-w-0 space-y-2 rounded-lg bg-[#f9fafb] p-3">
+          <input value={note} onChange={(e) => setNote(e.target.value)} maxLength={200} placeholder={panel === "follow" ? "Note: what did the customer say? (optional)" : "Note (optional)"} className="input h-9 w-full text-[13px] max-sm:text-[16px]" />
           {panel === "follow" ? (
             <div className="flex flex-wrap gap-1.5">
               {[["30", "In 30 min"], ["60", "In 1 hour"], ["120", "In 2 hours"], ["240", "In 4 hours"], ["-1", "Tomorrow 10 AM"]].map(([v, l]) => (
