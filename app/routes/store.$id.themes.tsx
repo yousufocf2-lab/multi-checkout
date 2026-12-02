@@ -1,4 +1,5 @@
 // Online Store: the live theme with real-shopper speed, ready-made themes to switch to, and earlier versions.
+import { DownloadMenu } from "~/components/DownloadMenu";
 import type { ActionFunctionArgs, LoaderFunctionArgs } from "@remix-run/node";
 import { json, redirect } from "@remix-run/node";
 import { Form, Link, useActionData, useLoaderData, useNavigation } from "@remix-run/react";
@@ -219,7 +220,7 @@ export default function OnlineStore() {
 
       <section className="panel flex items-center gap-3 p-4">
         <div className="flex-1"><h2 className="text-[13.5px] font-semibold">Email signups</h2><p className="mt-0.5 text-[12.5px] text-ink-soft">{signups ? `${signups.toLocaleString("en-IN")} people joined from your website’s newsletter box.` : "Emails from your website’s newsletter box show here."}</p></div>
-        {signups > 0 && <a href={`${storePath(store.id)}/subscribers.csv`} className="btn-secondary h-8">Download CSV</a>}
+        {signups > 0 && <DownloadMenu href={`${storePath(store.id)}/subscribers.csv`} />}
       </section>
 
       <section className="panel p-4">

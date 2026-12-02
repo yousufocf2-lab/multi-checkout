@@ -1,4 +1,5 @@
 import type { ActionFunctionArgs, LoaderFunctionArgs } from "@remix-run/node";
+import { DownloadMenu } from "~/components/DownloadMenu";
 import { json } from "@remix-run/node";
 import { Form, useActionData, useLoaderData, useLocation } from "@remix-run/react";
 import { OrdersView } from "~/components/OrdersViews";
@@ -35,7 +36,7 @@ export default function AllOrders() {
           <input type="file" name="file" accept=".csv,text/csv" required className="max-w-[190px] text-[11px]" aria-label="Choose Shopify orders CSV" />
           <button type="submit" className="btn-secondary">Import Shopify history</button>
         </Form>
-        <DownloadLink href={`/dashboard/orders/export.csv${search}`} title="Preparing your CSV" className="btn-secondary">Export</DownloadLink>
+        <DownloadMenu href={`/dashboard/orders/export.csv${search}`} label="Export" />
       </>} />
       {res?.ok && <Notice tone="success">{res.ok}</Notice>}
       {res?.error && <Notice tone="error">{res.error}</Notice>}

@@ -945,7 +945,10 @@ export type PackageSize = { weightG?: number; l?: number; b?: number; h?: number
 /** One packing material: "every" = new on every shipment (label, envelope); "box" = courier box, reused on a re-ship
  * of RTO stock (`uses` times in all); "product" = branded product box, comes back with the product and is reused. */
 export type PackItem = { name: string; costPaise: number; mode: "every" | "box" | "product"; uses?: number };
-export type PnlSettings = { packingPaise?: number; codDays?: number; packing?: PackItem[] };
+/** A way of packing (box, pouch…): which products use it (none = everything else), and its materials, each set of
+ * rates from a date. */
+export type PackSet = { id: string; name: string; products?: number[]; versions: { from: string; items: PackItem[] }[] };
+export type PnlSettings = { packingPaise?: number; codDays?: number; packing?: PackItem[]; packs?: PackSet[] };
 export const orders = pgTable(
   "orders",
   {

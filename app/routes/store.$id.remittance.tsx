@@ -5,9 +5,10 @@ import { json } from "@remix-run/node";
 import { Link, useFetcher, useLoaderData, useSearchParams } from "@remix-run/react";
 import { useState } from "react";
 import { and, eq } from "drizzle-orm";
-import { costHistory, db, incentiveRules, stores, teamMembers, type PackItem } from "~/db.server";
+import { costHistory, db, incentiveRules, stores, teamMembers, type PackItem, type PackSet } from "~/db.server";
 import { addCost, catalogCosts, istDay } from "~/lib/costs.server";
 import { ProductCostEditor } from "~/components/ProductCosts";
+import { DownloadMenu } from "~/components/DownloadMenu";
 import { storePath } from "~/lib/store-code";
 import { isPrincipal } from "~/lib/auth.server";
 import { codIncoming, pnl } from "~/lib/pnl.server";
@@ -57,13 +58,22 @@ export async function action({ request, params }: ActionFunctionArgs) {
     await db.update(stores).set({ pnl: { ...(store.pnl ?? {}), codDays: Number.isInteger(days) && days >= 0 && days <= 30 ? days : 2 } }).where(eq(stores.id, store.id));
     return ok("Saved.");
   }
-  if (intent === "packing") {
-    let items: PackItem[] = [];
-    try { items = (JSON.parse(String(fd.get("items") ?? "[]")) as PackItem[]).slice(0, 12); } catch { return bad("Couldn't read the packing list."); }
-    items = items.map((i) => ({ name: String(i.name ?? "").trim().slice(0, 40), costPaise: Math.max(0, Math.min(1_000_000, Math.round(Number(i.costPaise) || 0))),
-      mode: (["every", "box", "product"] as const).includes(i.mode) ? i.mode : "every", ...(i.mode === "box" ? { uses: Math.max(1, Math.min(10, Math.round(Number(i.uses) || 2))) } : {}) }))
-      .filter((i) => i.name && i.costPaise > 0);
-    await db.update(stores).set({ pnl: { ...(store.pnl ?? {}), packing: items, packingPaise: undefined } }).where(eq(stores.id, store.id));
+  if (intent === "packs") {
+    let raw: PackSet[] = [];
+    try { raw = JSON.parse(String(fd.get("sets") ?? "[]")) as PackSet[]; } catch { return bad("Couldn't read the packing list."); }
+    const item = (i: PackItem): PackItem | null => {
+      const name = String(i.name ?? "").trim().slice(0, 40), costPaise = Math.max(0, Math.min(1_000_000, Math.round(Number(i.costPaise) || 0)));
+      const mode = (["every", "box", "product"] as const).includes(i.mode) ? i.mode : "every";
+      return name && costPaise > 0 ? { name, costPaise, mode, ...(mode === "box" ? { uses: Math.max(1, Math.min(10, Math.round(Number(i.uses) || 2))) } : {}) } : null;
+    };
+    const sets: PackSet[] = raw.slice(0, 8).map((p, i) => ({
+      id: String(p.id || `p${i}`).slice(0, 20), name: String(p.name ?? "").trim().slice(0, 40) || `Packing ${i + 1}`,
+      products: (p.products ?? []).map(Number).filter((n) => Number.isInteger(n) && n > 0).slice(0, 100),
+      versions: (p.versions ?? []).filter((v) => /^\d{4}-\d{2}-\d{2}$/.test(v.from)).slice(0, 30)
+        .map((v) => ({ from: v.from, items: (v.items ?? []).slice(0, 12).map(item).filter((x): x is PackItem => x != null) }))
+        .sort((a, b) => a.from.localeCompare(b.from)),
+    })).filter((p) => p.versions.length);
+    await db.update(stores).set({ pnl: { ...(store.pnl ?? {}), packs: sets, packing: undefined, packingPaise: undefined } }).where(eq(stores.id, store.id));
     return ok("Packing saved.");
   }
   if (intent === "salary" || intent === "left") {
@@ -124,7 +134,7 @@ export default function Remittance() {
   return (
     <div className="space-y-5">
       <PageHeader title="P&L Analytics" description="What every shipped order cost you and earned: ads, shipping, RTO, packing and salaries against delivered value." icon="rupee"
-        actions={<RangePicker current={d.range} align="right" />} />
+        actions={<div className="flex items-center gap-2"><DownloadMenu href={`${d.costAction.replace(/\/product-costs$/, "")}/remittance/export?${params.toString()}`} /><RangePicker current={d.range} align="right" /></div>} />
 
       <PnlOverview d={d} />
       <CodComing d={d} />
@@ -252,7 +262,7 @@ function PnlOverview({ d }: { d: LD }) {
   return (
     <div className="space-y-4">
       <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-        <Card label={p.profit >= 0 ? "Profit" : "Loss"} value={rp(p.profit)} sub={`${p.shipped.toLocaleString("en-IN")} shipped · ${p.delivered} delivered · ${p.rto} RTO`} accent={p.profit >= 0 ? "#067647" : "#d92d20"} />
+        <Card label={p.profit >= 0 ? "Profit" : "Loss"} value={rp(p.profit)} sub={`${p.shipped.toLocaleString("en-IN")} shipped · ${p.delivered} delivered · ${p.rto} RTO · ${p.inTransit} in transit`} accent={p.profit >= 0 ? "#067647" : "#d92d20"} />
         <Card label="Ads per shipped order" value={rp(p.perShipped.ads)} sub={p.adsError ?? `${rp(p.ads)} spent ÷ ${p.shipped} shipped`} accent="#2a78d6" />
         <Card label="Shipping per order" value={rp(p.perShipped.shipping)} sub={`RTO cost ${rp(p.rtoLoss)}${p.missingCosts ? ` · ${p.missingCosts} without a rate yet` : ""}`} accent="#eb6834" />
         <Card label="Salary per shipped order" value={rp(p.perShipped.salary)} sub={`${rp(p.salaries + p.incentives)} pay for ${p.days} day${p.days === 1 ? "" : "s"} · packing ${rp(p.perShipped.packing)} each`} accent="#7c3aed" />
@@ -340,37 +350,33 @@ function ProductCosts({ d }: { d: LD }) {
 }
 
 const MODES = { every: "New on every shipment", box: "Courier box (reused on re-ship)", product: "Comes back with the product" } as const;
+type EItem = PackItem & { rs: string };
+type ESet = { id: string; name: string; products: number[]; versions: { from: string; items: EItem[] }[] };
+const toE = (sets: PackSet[]): ESet[] => sets.map((p) => ({ id: p.id, name: p.name, products: p.products ?? [], versions: p.versions.map((v) => ({ from: v.from, items: v.items.map((i) => ({ ...i, rs: String(i.costPaise / 100) })) })) }));
+const full = (items: EItem[]) => items.reduce((a, i) => a + (Number(i.rs) || 0), 0);
+const repack = (items: EItem[]) => items.reduce((a, i) => a + (i.mode === "every" || (i.mode === "box" && (i.uses ?? 1) < 2) ? Number(i.rs) || 0 : 0), 0);
+const STARTER: EItem[] = [{ name: "Product box", costPaise: 0, mode: "product", rs: "" }, { name: "Courier box", costPaise: 0, mode: "box", uses: 2, rs: "" }, { name: "Label", costPaise: 0, mode: "every", rs: "" }, { name: "Envelope / tape", costPaise: 0, mode: "every", rs: "" }];
+
 function Packing({ d }: { d: LD }) {
   const f = useFetcher<{ ok: string | null; error: string | null }>();
   const cod = useFetcher<{ ok: string | null; error: string | null }>();
-  const [items, setItems] = useState(d.pnl.pack.items.length ? d.pnl.pack.items.map((i) => ({ ...i, rs: String(i.costPaise / 100) }))
-    : [{ name: "Product box", costPaise: 0, mode: "product" as const, rs: "" }, { name: "Courier box", costPaise: 0, mode: "box" as const, uses: 2, rs: "" }, { name: "Label", costPaise: 0, mode: "every" as const, rs: "" }, { name: "Envelope / tape", costPaise: 0, mode: "every" as const, rs: "" }]);
-  const set = (i: number, p: Partial<(typeof items)[number]>) => setItems(items.map((x, j) => (j === i ? { ...x, ...p } : x)));
-  const full = items.reduce((a, i) => a + (Number(i.rs) || 0), 0);
-  const repack = items.reduce((a, i) => a + (i.mode === "every" || (i.mode === "box" && (i.uses ?? 1) < 2) ? Number(i.rs) || 0 : 0), 0);
+  const [sets, setSets] = useState<ESet[]>(() => d.pnl.pack.sets.length ? toE(d.pnl.pack.sets) : [{ id: "standard", name: "Standard", products: [], versions: [{ from: "2000-01-01", items: STARTER }] }]);
+  const [dirty, setDirty] = useState(false);
+  const upd = (i: number, fn: (p: ESet) => ESet) => { setSets(sets.map((p, j) => (j === i ? fn(p) : p))); setDirty(true); };
+  const save = () => {
+    f.submit({ intent: "packs", sets: JSON.stringify(sets.map((p) => ({ id: p.id, name: p.name, products: p.products, versions: p.versions.map((v) => ({ from: v.from, items: v.items.map((i) => ({ name: i.name, costPaise: Math.round((Number(i.rs) || 0) * 100), mode: i.mode, uses: i.uses })) })) }))) }, { method: "post" });
+    setDirty(false);
+  };
   return (
     <div className="space-y-4 border-t border-rule px-5 py-4">
-      <p className="text-[12.5px] text-ink-soft">List what goes into one shipment. When an RTO comes back, its stock goes out again: the product box comes back with it, the courier box is used again (if it lasts 2+ trips), and only labels and envelopes are new.</p>
-      <ul className="space-y-2">
-        {items.map((it, i) => (
-          <li key={i} className="flex flex-wrap items-end gap-2 rounded-xl bg-paper px-3 py-2.5">
-            <label className="min-w-[140px] flex-1 text-[11px]"><span className="block text-ink-soft">Item</span><input value={it.name} onChange={(e) => set(i, { name: e.target.value })} className="input h-9" /></label>
-            <label className="text-[11px]"><span className="block text-ink-soft">Cost ₹</span><input value={it.rs} onChange={(e) => set(i, { rs: e.target.value })} inputMode="decimal" className="input h-9 w-24" /></label>
-            <label className="text-[11px]"><span className="block text-ink-soft">Type</span>
-              <select value={it.mode} onChange={(e) => set(i, { mode: e.target.value as "every", uses: e.target.value === "box" ? it.uses ?? 2 : undefined })} className="input h-9 w-60">
-                {Object.entries(MODES).map(([k, l]) => <option key={k} value={k}>{l}</option>)}
-              </select></label>
-            {it.mode === "box" && <label className="text-[11px]"><span className="block text-ink-soft">Trips</span><input value={it.uses ?? 2} onChange={(e) => set(i, { uses: Number(e.target.value) || 1 })} inputMode="numeric" className="input h-9 w-16" /></label>}
-            <button type="button" onClick={() => setItems(items.filter((_, j) => j !== i))} className="h-9 px-2 text-[12px] text-ink-faint hover:text-[#b42318]">Remove</button>
-          </li>
-        ))}
-      </ul>
+      <p className="text-[12.5px] text-ink-soft">Make a packing type for each way you pack (box, pouch…) and pick which products use it. When material rates change, add new rates from a date: older orders keep the old rates. RTO stock that goes out again is counted as a cheaper re-pack.</p>
+      {sets.map((p, i) => <PackType key={p.id} p={p} d={d} others={sets.filter((_, j) => j !== i)} onChange={(fn) => upd(i, fn)} onRemove={sets.length > 1 ? () => { setSets(sets.filter((_, j) => j !== i)); setDirty(true); } : undefined} />)}
       <div className="flex flex-wrap items-center gap-3">
-        <button type="button" onClick={() => setItems([...items, { name: "", costPaise: 0, mode: "every", rs: "" }])} className="text-[12.5px] font-medium text-[#005bd3] hover:underline">+ Add item</button>
-        <span className="text-[12px] text-ink-soft">New pack ₹{full.toLocaleString("en-IN")} · re-pack of RTO stock ₹{repack.toLocaleString("en-IN")}</span>
-        <button type="button" disabled={f.state !== "idle"} onClick={() => f.submit({ intent: "packing", items: JSON.stringify(items.map((i) => ({ name: i.name, costPaise: Math.round((Number(i.rs) || 0) * 100), mode: i.mode, uses: i.uses }))) }, { method: "post" })} className="btn-primary h-9 px-4 text-[12.5px]">Save packing</button>
+        <button type="button" onClick={() => { setSets([...sets, { id: `p${Date.now().toString(36)}`, name: "Pouch", products: [], versions: [{ from: d.today, items: [{ name: "Pouch (panni)", costPaise: 0, mode: "every", rs: "" }, { name: "Label", costPaise: 0, mode: "every", rs: "" }] }] }]); setDirty(true); }}
+          className="text-[12.5px] font-medium text-[#005bd3] hover:underline">+ Add packing type</button>
+        <button type="button" disabled={f.state !== "idle"} onClick={save} className="btn-primary h-9 px-4 text-[12.5px]">{f.state !== "idle" ? "Saving…" : dirty ? "Save packing" : "Saved"}</button>
+        <Msg f={f} />
       </div>
-      <Msg f={f} />
       {d.pnl.pack.repacks > 0 && <p className="text-[12px] text-ink-soft">This period: {d.pnl.pack.fresh} new packs, {d.pnl.pack.repacks} re-packs of RTO stock.</p>}
       <cod.Form method="post" className="flex flex-wrap items-end gap-2 border-t border-rule pt-3">
         <input type="hidden" name="intent" value="cod-days" />
@@ -378,6 +384,62 @@ function Packing({ d }: { d: LD }) {
         <button type="submit" className="btn-secondary h-9 px-3 text-[12.5px]">Save</button>
         <Msg f={cod} />
       </cod.Form>
+    </div>
+  );
+}
+
+function PackType({ p, d, others, onChange, onRemove }: { p: ESet; d: LD; others: ESet[]; onChange: (fn: (p: ESet) => ESet) => void; onRemove?: () => void }) {
+  const [vi, setVi] = useState(p.versions.length - 1);
+  const v = p.versions[Math.min(vi, p.versions.length - 1)];
+  const isDefault = !p.products.length;
+  const taken = new Set(others.flatMap((o) => o.products));
+  const setItems = (items: EItem[]) => onChange((x) => ({ ...x, versions: x.versions.map((y, j) => (j === Math.min(vi, x.versions.length - 1) ? { ...y, items } : y)) }));
+  const setItem = (i: number, patch: Partial<EItem>) => setItems(v.items.map((x, j) => (j === i ? { ...x, ...patch } : x)));
+  const dmyS = (s: string) => (s <= "2000-12-31" ? "the start" : dmy(s));
+  return (
+    <div className="space-y-3 rounded-xl bg-paper px-3.5 py-3">
+      <div className="flex flex-wrap items-end gap-2">
+        <label className="text-[11px]"><span className="block text-ink-soft">Packing type</span><input value={p.name} onChange={(e) => onChange((x) => ({ ...x, name: e.target.value }))} className="input h-9 w-44" /></label>
+        <label className="min-w-[200px] flex-1 text-[11px]"><span className="block text-ink-soft">Used for</span>
+          <select multiple value={p.products.map(String)} onChange={(e) => onChange((x) => ({ ...x, products: [...e.target.selectedOptions].map((o) => Number(o.value)) }))} className="input h-20 w-full py-1">
+            {d.products.filter((pr) => !taken.has(pr.id)).map((pr) => <option key={pr.id} value={pr.id}>{pr.title}</option>)}
+          </select>
+          <span className="text-ink-faint">{isDefault ? "No products picked: used for every product without its own packing type." : `${p.products.length} product${p.products.length === 1 ? "" : "s"}. Ctrl/⌘-click to pick more.`}</span></label>
+        {onRemove && <button type="button" onClick={onRemove} className="h-9 px-2 text-[12px] text-ink-faint hover:text-[#b42318]">Remove type</button>}
+      </div>
+      <div className="flex flex-wrap items-center gap-1.5 text-[12px]">
+        <span className="text-ink-soft">Rates:</span>
+        {p.versions.map((x, j) => (
+          <button key={j} type="button" onClick={() => setVi(j)} className={`rounded-full px-2.5 py-0.5 ring-1 ${j === Math.min(vi, p.versions.length - 1) ? "bg-white font-semibold ring-[#0B5D4B]" : "ring-rule text-ink-soft"}`}>
+            from {dmyS(x.from)} · ₹{full(x.items).toLocaleString("en-IN")}
+          </button>
+        ))}
+        <button type="button" onClick={() => { onChange((x) => ({ ...x, versions: [...x.versions, { from: d.today, items: v.items.map((i) => ({ ...i })) }] })); setVi(p.versions.length); }} className="font-medium text-[#005bd3] hover:underline">+ New rates from a date</button>
+      </div>
+      <div className="flex flex-wrap items-end gap-2">
+        <label className="text-[11px]"><span className="block text-ink-soft">These rates apply from</span>
+          <input type="date" value={v.from <= "2000-12-31" ? "" : v.from} onChange={(e) => onChange((x) => ({ ...x, versions: x.versions.map((y, j) => (j === Math.min(vi, x.versions.length - 1) ? { ...y, from: e.target.value || "2000-01-01" } : y)) }))} className="input h-9 w-40" />
+          <span className="block text-ink-faint">{v.from <= "2000-12-31" ? "Empty = from the start" : ""}</span></label>
+        {p.versions.length > 1 && <button type="button" onClick={() => { onChange((x) => ({ ...x, versions: x.versions.filter((_, j) => j !== Math.min(vi, x.versions.length - 1)) })); setVi(0); }} className="h-9 px-2 text-[12px] text-ink-faint hover:text-[#b42318]">Delete these rates</button>}
+      </div>
+      <ul className="space-y-2">
+        {v.items.map((it, i) => (
+          <li key={i} className="flex flex-wrap items-end gap-2">
+            <label className="min-w-[140px] flex-1 text-[11px]"><span className="block text-ink-soft">Item</span><input value={it.name} onChange={(e) => setItem(i, { name: e.target.value })} className="input h-9" /></label>
+            <label className="text-[11px]"><span className="block text-ink-soft">Cost ₹</span><input value={it.rs} onChange={(e) => setItem(i, { rs: e.target.value })} inputMode="decimal" className="input h-9 w-24" /></label>
+            <label className="text-[11px]"><span className="block text-ink-soft">Type</span>
+              <select value={it.mode} onChange={(e) => setItem(i, { mode: e.target.value as EItem["mode"], uses: e.target.value === "box" ? it.uses ?? 2 : undefined })} className="input h-9 w-60">
+                {Object.entries(MODES).map(([k, l]) => <option key={k} value={k}>{l}</option>)}
+              </select></label>
+            {it.mode === "box" && <label className="text-[11px]"><span className="block text-ink-soft">Trips</span><input value={it.uses ?? 2} onChange={(e) => setItem(i, { uses: Number(e.target.value) || 1 })} inputMode="numeric" className="input h-9 w-16" /></label>}
+            <button type="button" onClick={() => setItems(v.items.filter((_, j) => j !== i))} className="h-9 px-2 text-[12px] text-ink-faint hover:text-[#b42318]">Remove</button>
+          </li>
+        ))}
+      </ul>
+      <div className="flex flex-wrap items-center gap-3 text-[12px]">
+        <button type="button" onClick={() => setItems([...v.items, { name: "", costPaise: 0, mode: "every", rs: "" }])} className="font-medium text-[#005bd3] hover:underline">+ Add item</button>
+        <span className="text-ink-soft">New pack ₹{full(v.items).toLocaleString("en-IN")} · re-pack of RTO stock ₹{repack(v.items).toLocaleString("en-IN")}</span>
+      </div>
     </div>
   );
 }
