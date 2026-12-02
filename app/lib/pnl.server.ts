@@ -1,11 +1,13 @@
 // P&L Analytics: what each shipped order really cost and earned in a date range.
 //   Ads      – Meta spend in the range ÷ orders shipped in the range (cancelled orders don't soak up ad money)
 //   Shipping – courier rate per shipment (forward; the whole out-and-back cost when it went RTO)
-//   Packing  – the store's packing cost per shipment
-//   Salaries – team salaries + incentives for the days in the range ÷ orders shipped
+//   Packing  – packing materials; RTO stock goes out again in a cheaper re-pack (product box and courier box reused)
+//   Product  – purchase cost on the order's date, for delivered orders (RTO stock comes back)
+//   Salaries – each member's salary on each day of the range (from their salary history) + incentives earned
 //   Revenue  – delivered orders only (RTO / in-transit earn nothing yet)
 import { and, eq, gte, inArray, isNotNull, lt, sql } from "drizzle-orm";
-import { db, orders, stores, teamMembers, type Store } from "~/db.server";
+import { db, incentiveRules, orders, stores, type PackItem, type Store } from "~/db.server";
+import { incentives, istDay, orderProductCost, packingCost, productCosts, salaryBook, salaryFor } from "./costs.server";
 import { addDays, type Range } from "./dates";
 import { fetchSpend } from "./meta.server";
 import { codAmount } from "./store-fulfil.server";
@@ -13,64 +15,88 @@ import { codAmount } from "./store-fulfil.server";
 const RTO = new Set(["rto", "rto_transit", "returned"]);
 const daysIn = (r: Range) => Math.max(1, Math.round((new Date(`${addDays(r.until, 1)}T00:00:00Z`).getTime() - new Date(`${r.since}T00:00:00Z`).getTime()) / 86400_000));
 
-/** Team members who work on this store, with the share of their pay that falls on it (split across their stores). */
+/** Team members who work on this store (including ones who left), their salary history, and the share of their pay
+ *  that falls on this store (split equally across the owner's stores they work on). */
 export async function storeTeam(store: Store) {
-  if (!store.ownerId) return [];
-  const [members, owned] = await Promise.all([
-    db.select().from(teamMembers).where(and(eq(teamMembers.scope, "owner"), eq(teamMembers.ownerId, store.ownerId), eq(teamMembers.active, true), eq(teamMembers.kind, "staff"))),
+  if (!store.ownerId) return { book: null, list: [] as TeamRow[] };
+  const [book, owned] = await Promise.all([
+    salaryBook(store.ownerId),
     db.select({ id: stores.id }).from(stores).where(and(eq(stores.ownerId, store.ownerId), eq(stores.active, true))),
   ]);
-  return members.filter((m) => !m.storeIds || m.storeIds.includes(store.id)).map((m) => {
+  const today = istDay(new Date());
+  const list = book.members.filter((m) => !m.storeIds || m.storeIds.includes(store.id)).map((m) => {
     const n = m.storeIds ? m.storeIds.filter((id) => owned.some((s) => s.id === id)).length || 1 : owned.length || 1;
-    return { id: m.id, name: m.name, role: m.role, salary: m.salaryPaise ?? 0, incentive: m.incentivePaise ?? 0, share: 1 / n, stores: n };
+    return {
+      id: m.id, name: m.name, active: m.active, salary: book.on(m.id, today), share: 1 / n, stores: n,
+      history: (book.history.get(String(m.id)) ?? []).map((h) => ({ from: h.from, paise: h.v, note: h.note })),
+    };
   });
+  return { book, list };
 }
+type TeamRow = { id: number; name: string; active: boolean; salary: number; share: number; stores: number; history: { from: string; paise: number; note: string | null }[] };
+
+/** Packing materials: the list, or the older single "packing per shipment" amount. */
+export const packItems = (store: Store): PackItem[] =>
+  store.pnl?.packing?.length ? store.pnl.packing : store.pnl?.packingPaise ? [{ name: "Packing", costPaise: store.pnl.packingPaise, mode: "every" }] : [];
 
 export async function pnl(store: Store, range: Range) {
   const from = new Date(`${range.since}T00:00:00+05:30`);
   const to = new Date(`${addDays(range.until, 1)}T00:00:00+05:30`);
   const days = daysIn(range);
-  const [shipped, spend, team] = await Promise.all([
+  const [shipped, spend, team, cost, inc, back, rules] = await Promise.all([
     db.select({
-      id: orders.id, name: orders.shopifyOrderName, method: orders.paymentMethod, total: orders.total, advance: orders.advance, amountPaid: orders.amountPaid,
-      ship: orders.shipStatus, shipCost: orders.shipCostPaise, rtoCost: orders.rtoCostPaise, costError: orders.shipCostError, shippedAt: orders.shippedAt, customer: orders.customer,
+      id: orders.id, name: orders.shopifyOrderName, method: orders.paymentMethod, total: orders.total, advance: orders.advance, amountPaid: orders.amountPaid, items: orders.items,
+      ship: orders.shipStatus, shipCost: orders.shipCostPaise, rtoCost: orders.rtoCostPaise, costError: orders.shipCostError, shippedAt: orders.shippedAt, createdAt: orders.createdAt, customer: orders.customer,
     }).from(orders).where(and(eq(orders.storeId, store.id), isNotNull(orders.awb), gte(orders.shippedAt, from), lt(orders.shippedAt, to), sql`coalesce(${orders.shipStatus}, '') <> 'cancelled'`)).limit(20000),
     store.metaAdAccountId ? fetchSpend(store, { since: range.since, until: range.until }, "day").catch(() => null) : Promise.resolve(null),
     storeTeam(store),
+    productCosts(store.id),
+    incentives(store, range).catch(() => new Map<number, { paise: number; lines: { rule: string; orders: number; paise: number }[] }>()),
+    // RTO parcels back at the warehouse in the range: their stock goes out again in a re-pack
+    db.select({ n: sql<number>`count(*)::int` }).from(orders).where(and(eq(orders.storeId, store.id), inArray(orders.shipStatus, ["rto", "returned"]), gte(orders.shipStatusAt, from), lt(orders.shipStatusAt, to))),
+    db.select().from(incentiveRules).where(eq(incentiveRules.storeId, store.id)),
   ]);
   const n = shipped.length;
   const adsPaise = Math.round((spend?.spend ?? 0) * 100);
-  // Monthly pay → the range's share (30-day month), only this store's part
-  const salaryPaise = Math.round(team.reduce((a, m) => a + (m.salary + m.incentive) * m.share, 0) * (days / 30));
-  const packing = store.pnl?.packingPaise ?? 0;
-  const adsEach = n ? adsPaise / n : 0, salaryEach = n ? salaryPaise / n : 0;
-  let revenue = 0, shipping = 0, rtoLoss = 0, delivered = 0, rto = 0, missing = 0;
+  // Salaries day by day from each member's salary history, this store's share only
+  const salaryPaise = team.book ? Math.round(team.list.reduce((a, m) => a + salaryFor(team.book!, m.id, range.since, range.until) * m.share, 0)) : 0;
+  const incentivePaise = [...inc.values()].reduce((a, x) => a + x.paise, 0);
+  const pack = packingCost(packItems(store), n, back[0]?.n ?? 0);
+  const packEach = n ? pack.total / n : 0;
+  const adsEach = n ? adsPaise / n : 0, salaryEach = n ? (salaryPaise + incentivePaise) / n : 0;
+  let revenue = 0, shipping = 0, rtoLoss = 0, delivered = 0, rto = 0, missing = 0, productPaise = 0, noCost = 0;
   const list = shipped.map((o) => {
     const isRto = RTO.has(o.ship ?? "");
     const isDel = o.ship === "delivered";
     const value = isDel ? (o.method === "prepaid" ? (o.amountPaid ?? o.total) : o.total) : 0; // COD: cash at the door + any advance paid online
     const ship = isRto ? o.rtoCost : o.shipCost;
+    // Product cost only once it's delivered (RTO stock comes back), at the cost on the order's date
+    const pc = isDel ? orderProductCost(o.items, istDay(o.createdAt), cost) : { paise: 0, missing: 0 };
     if (ship == null) missing++;
-    revenue += value; shipping += ship ?? 0;
+    if (pc.missing) noCost++;
+    revenue += value; shipping += ship ?? 0; productPaise += pc.paise;
     if (isRto) { rto++; rtoLoss += ship ?? 0; }
     if (isDel) delivered++;
-    const cost = Math.round(adsEach + salaryEach + packing + (ship ?? 0));
+    const total = Math.round(adsEach + salaryEach + packEach + (ship ?? 0) + pc.paise);
     return {
       id: o.id, name: o.name ?? `#${o.id.slice(-6).toUpperCase()}`, status: o.ship, method: o.method === "prepaid" ? "Prepaid" : "COD",
-      customer: `${o.customer.firstName} ${o.customer.lastName}`.trim(), city: o.customer.city, revenue: value,
-      ads: Math.round(adsEach), shipping: ship, salary: Math.round(salaryEach), packing, net: value - cost, costError: ship == null ? o.costError : null,
+      customer: `${o.customer.firstName} ${o.customer.lastName}`.trim(), city: o.customer.city, revenue: value, product: isDel ? (pc.missing ? null : pc.paise) : 0,
+      ads: Math.round(adsEach), shipping: ship, salary: Math.round(salaryEach), packing: Math.round(packEach), net: value - total, costError: ship == null ? o.costError : null,
       at: o.shippedAt?.toISOString() ?? null,
     };
   }).sort((a, b) => (b.at ?? "").localeCompare(a.at ?? ""));
-  const packingTotal = packing * n;
-  const costs = adsPaise + shipping + packingTotal + salaryPaise;
+  const costs = adsPaise + shipping + pack.total + salaryPaise + incentivePaise + productPaise;
+  const nameOf = new Map(team.list.map((m) => [m.id, m.name]));
   return {
     shipped: n, delivered, rto, inTransit: n - delivered - rto, days,
-    revenue, ads: adsPaise, shipping, rtoLoss, packing: packingTotal, salaries: salaryPaise, profit: revenue - costs,
-    perShipped: { ads: Math.round(adsEach), salary: Math.round(salaryEach), packing, shipping: n ? Math.round(shipping / n) : 0 },
+    revenue, ads: adsPaise, shipping, rtoLoss, packing: pack.total, salaries: salaryPaise, incentives: incentivePaise, product: productPaise, profit: revenue - costs,
+    perShipped: { ads: Math.round(adsEach), salary: Math.round(salaryEach), packing: Math.round(packEach), shipping: n ? Math.round(shipping / n) : 0 },
+    pack: { ...pack, items: packItems(store) },
     adsError: store.metaAdAccountId ? spend?.error ?? null : "Connect Meta ads to include ad spend.",
-    missingCosts: missing, packingSet: store.pnl?.packingPaise != null,
-    team: team.map((m) => ({ ...m, share: Math.round(m.share * 100) })),
+    missingCosts: missing, noProductCost: noCost,
+    team: team.list.map((m) => ({ ...m, share: Math.round(m.share * 100), earned: inc.get(m.id) ?? null,
+      rules: rules.filter((r) => r.memberId === m.id).map((r) => ({ id: r.id, type: r.type, amount: r.amount, product: r.productLabel, scope: r.scope, from: r.fromDate, to: r.toDate })) })),
+    incentiveBy: [...inc.entries()].map(([id, v]) => ({ name: nameOf.get(id) ?? "Member", ...v })),
     list: list.slice(0, 500), listTotal: list.length,
   };
 }

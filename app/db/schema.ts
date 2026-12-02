@@ -942,7 +942,10 @@ export type RtoSave = { verdict?: "wants" | "refused" | "no_answer"; by?: string
 /** Parcel size used for courier rates: grams and centimetres, and the pickup pincode. */
 export type PackageSize = { weightG?: number; l?: number; b?: number; h?: number; pickupPin?: string };
 /** P&L settings: packing cost per shipment. */
-export type PnlSettings = { packingPaise?: number; codDays?: number };
+/** One packing material: "every" = new on every shipment (label, envelope); "box" = courier box, reused on a re-ship
+ * of RTO stock (`uses` times in all); "product" = branded product box, comes back with the product and is reused. */
+export type PackItem = { name: string; costPaise: number; mode: "every" | "box" | "product"; uses?: number };
+export type PnlSettings = { packingPaise?: number; codDays?: number; packing?: PackItem[] };
 export const orders = pgTable(
   "orders",
   {
@@ -1540,6 +1543,37 @@ export const catalogVariants = pgTable(
   },
   (t) => [index("catalog_variants_item_idx").on(t.itemId), index("catalog_variants_sku_idx").on(t.storeId, t.sku)],
 );
+
+/** Costs that change over time, each from a date: product purchase cost (kind "product", ref = product id) and
+ * team salary (kind "salary", ref = team member id; 0 = left / terminated). The latest row on or before a day applies. */
+export const costHistory = pgTable("cost_history", {
+  id: serial("id").primaryKey(),
+  storeId: integer("store_id").notNull().references(() => stores.id, { onDelete: "cascade" }),
+  kind: text("kind").$type<"product" | "salary">().notNull(),
+  ref: text("ref").notNull(),
+  label: text("label"),
+  valuePaise: integer("value_paise").notNull(),
+  fromDate: date("from_date", { mode: "string" }).notNull(),
+  note: text("note"),
+  createdBy: text("created_by"),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+}, (t) => [index("cost_history_ref_idx").on(t.storeId, t.kind, t.ref, t.fromDate)]);
+
+/** Incentive rules: per delivered order, per delivered unit of a product, or a % of profit; on the member's own
+ * orders (they confirmed them) or all of the store's. Amount is paise, or basis points for profit_pct. */
+export const incentiveRules = pgTable("incentive_rules", {
+  id: serial("id").primaryKey(),
+  storeId: integer("store_id").notNull().references(() => stores.id, { onDelete: "cascade" }),
+  memberId: integer("member_id").notNull().references(() => teamMembers.id, { onDelete: "cascade" }),
+  type: text("type").$type<"per_delivered" | "per_unit" | "profit_pct">().notNull(),
+  amount: integer("amount").notNull(),
+  productRef: text("product_ref"),
+  productLabel: text("product_label"),
+  scope: text("scope").$type<"theirs" | "all">().notNull().default("theirs"),
+  fromDate: date("from_date", { mode: "string" }).notNull(),
+  toDate: date("to_date", { mode: "string" }),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+}, (t) => [index("incentive_rules_store_idx").on(t.storeId, t.memberId)]);
 
 /** Courier rate quotes, cached (Delhivery allows 50 rate calls per 5 minutes). */
 export const rateQuotes = pgTable("rate_quotes", {

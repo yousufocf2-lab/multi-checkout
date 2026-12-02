@@ -1,0 +1,164 @@
+// Costs that change over time. Each value applies from its date until the next one:
+//   product cost – purchase cost per unit (from the product page, or P&L Analytics for any product sold)
+//   salary       – monthly salary of a team member (0 = left / terminated)
+// Incentive rules (per delivered order, per delivered unit, % of profit) and packing materials that are reused on RTO.
+import { and, asc, eq, gte, inArray, isNotNull, lt, lte, or, isNull, sql } from "drizzle-orm";
+import { catalogItems, costHistory, db, incentiveRules, orders, stores, teamMembers, type PackItem, type Store } from "~/db.server";
+import { addDays, type Range } from "./dates";
+
+export const istDay = (d: Date) => new Date(d.getTime() + 5.5 * 3600_000).toISOString().slice(0, 10);
+const productKey = (l: { productId?: string; variantId: string }) => l.productId || l.variantId;
+
+/** Product costs of a store: lookup(key, day) → paise per unit (null = not set). */
+export async function productCosts(storeId: number) {
+  const [rows, items] = await Promise.all([
+    db.select({ ref: costHistory.ref, v: costHistory.valuePaise, from: costHistory.fromDate }).from(costHistory)
+      .where(and(eq(costHistory.storeId, storeId), eq(costHistory.kind, "product"))).orderBy(asc(costHistory.fromDate), asc(costHistory.id)),
+    db.select({ id: catalogItems.id, extra: catalogItems.extra }).from(catalogItems).where(eq(catalogItems.storeId, storeId)),
+  ]);
+  const byRef = new Map<string, { from: string; v: number }[]>();
+  for (const r of rows) byRef.set(r.ref, [...(byRef.get(r.ref) ?? []), { from: r.from, v: r.v }]);
+  // Growpefy Store products: "Cost per item" with no dated history applies from the start
+  const base = new Map<string, number>();
+  for (const i of items) { const c = (i.extra as { costPaise?: number | null } | null)?.costPaise; if (c != null) base.set(`gp:${i.id}`, c); }
+  return (key: string, day: string): number | null => {
+    const list = byRef.get(key);
+    if (list?.length) {
+      let v: number | null = null;
+      for (const x of list) { if (x.from <= day) v = x.v; else break; }
+      return v ?? base.get(key) ?? null;
+    }
+    return base.get(key) ?? null;
+  };
+}
+
+/** Product cost of an order's lines on the order's date. `missing` = units with no cost set. */
+export function orderProductCost(lines: { productId?: string; variantId: string; quantity: number; free?: boolean; digital?: boolean }[], day: string, cost: (k: string, d: string) => number | null) {
+  let paise = 0, missing = 0;
+  for (const l of lines) {
+    const c = cost(productKey(l), day);
+    if (c == null) { if (!l.free) missing += l.quantity; continue; }
+    paise += c * Math.max(1, l.quantity);
+  }
+  return { paise, missing };
+}
+
+/** Salary history of the owner's team: monthly salary on a day (0 = left). Falls back to the plain salary field. */
+export async function salaryBook(ownerId: number) {
+  const members = await db.select().from(teamMembers).where(and(eq(teamMembers.scope, "owner"), eq(teamMembers.ownerId, ownerId), eq(teamMembers.kind, "staff")));
+  const ids = members.map((m) => String(m.id));
+  const hist = ids.length ? await db.select({ ref: costHistory.ref, v: costHistory.valuePaise, from: costHistory.fromDate, note: costHistory.note }).from(costHistory)
+    .where(and(eq(costHistory.kind, "salary"), inArray(costHistory.ref, ids))).orderBy(asc(costHistory.fromDate), asc(costHistory.id)) : [];
+  const byRef = new Map<string, { from: string; v: number; note: string | null }[]>();
+  for (const h of hist) byRef.set(h.ref, [...(byRef.get(h.ref) ?? []), { from: h.from, v: h.v, note: h.note }]);
+  const on = (memberId: number, day: string) => {
+    const list = byRef.get(String(memberId));
+    if (!list?.length) return members.find((m) => m.id === memberId)?.salaryPaise ?? 0;
+    let v = 0;
+    for (const x of list) { if (x.from <= day) v = x.v; else break; }
+    return v;
+  };
+  return { members, history: byRef, on };
+}
+
+/** Salary cost of a member for a date range: each day = that day's monthly salary ÷ days in that month. */
+export function salaryFor(book: Awaited<ReturnType<typeof salaryBook>>, memberId: number, since: string, until: string) {
+  let total = 0;
+  for (let d = since; d <= until; d = addDays(d, 1)) {
+    const [y, m] = d.split("-").map(Number);
+    const dim = new Date(Date.UTC(y, m, 0)).getUTCDate();
+    total += book.on(memberId, d) / dim;
+  }
+  return Math.round(total);
+}
+
+export const RULE_LABEL = { per_delivered: "per delivered order", per_unit: "per delivered unit", profit_pct: "% of profit" } as const;
+
+/** Incentive earned on a store in a range, per member, from orders delivered in the range.
+ *  "theirs" = orders the member confirmed on call; "all" = every order of the store.
+ *  Profit for % rules = sale − product cost − shipping (ads and salaries aren't taken off). */
+export async function incentives(store: Store, range: Range, memberIds?: number[]) {
+  const rules = await db.select().from(incentiveRules).where(and(eq(incentiveRules.storeId, store.id), memberIds ? inArray(incentiveRules.memberId, memberIds) : undefined,
+    lte(incentiveRules.fromDate, range.until), or(isNull(incentiveRules.toDate), gte(incentiveRules.toDate, range.since))));
+  const out = new Map<number, { paise: number; lines: { rule: string; orders: number; paise: number }[] }>();
+  if (!rules.length) return out;
+  const from = new Date(`${range.since}T00:00:00+05:30`), to = new Date(`${addDays(range.until, 1)}T00:00:00+05:30`);
+  const [rows, team, cost] = await Promise.all([
+    db.select({ id: orders.id, items: orders.items, total: orders.total, method: orders.paymentMethod, paid: orders.amountPaid, ship: orders.shipCostPaise,
+      at: orders.deliveredAt, created: orders.createdAt, callTo: orders.assignedTo, callBy: orders.callBy })
+      .from(orders).where(and(eq(orders.storeId, store.id), eq(orders.shipStatus, "delivered"), isNotNull(orders.deliveredAt), gte(orders.deliveredAt, from), lt(orders.deliveredAt, to))).limit(20000),
+    db.select({ id: teamMembers.id, name: teamMembers.name }).from(teamMembers).where(inArray(teamMembers.id, [...new Set(rules.map((r) => r.memberId))])),
+    productCosts(store.id),
+  ]);
+  const nameOf = new Map(team.map((t) => [t.id, t.name.trim().toLowerCase()]));
+  for (const r of rules) {
+    const s = r.fromDate > range.since ? r.fromDate : range.since;
+    const e = r.toDate && r.toDate < range.until ? r.toDate : range.until;
+    const mine = rows.filter((o) => {
+      const day = istDay(o.at!);
+      if (day < s || day > e) return false;
+      return r.scope === "all" || o.callTo === r.memberId || (o.callBy ?? "").trim().toLowerCase() === nameOf.get(r.memberId);
+    });
+    let paise = 0, n = 0;
+    for (const o of mine) {
+      if (r.type === "per_delivered") { paise += r.amount; n++; }
+      else if (r.type === "per_unit") {
+        const units = o.items.filter((l) => !l.free && productKey(l) === r.productRef).reduce((a, l) => a + l.quantity, 0);
+        if (units) { paise += units * r.amount; n++; }
+      } else {
+        const sale = o.method === "prepaid" ? (o.paid ?? o.total) : o.total;
+        const pc = orderProductCost(o.items, istDay(o.created), cost);
+        const profit = sale - pc.paise - (o.ship ?? 0);
+        if (profit > 0) { paise += Math.round((profit * r.amount) / 10000); n++; }
+      }
+    }
+    const label = r.type === "profit_pct" ? `${r.amount / 100}% of profit` : `₹${r.amount / 100} ${RULE_LABEL[r.type]}${r.type === "per_unit" && r.productLabel ? ` (${r.productLabel})` : ""}`;
+    const m = out.get(r.memberId) ?? { paise: 0, lines: [] };
+    m.paise += paise; m.lines.push({ rule: label, orders: n, paise });
+    out.set(r.memberId, m);
+  }
+  return out;
+}
+
+/** Packing cost for a period: new packs for fresh stock, and cheaper re-packs when RTO stock goes out again
+ *  (product box comes back; courier box is used again if it's good for 2+ uses; labels / envelopes are new every time). */
+export function packingCost(items: PackItem[], shipped: number, returned: number) {
+  const full = items.reduce((a, i) => a + i.costPaise, 0);
+  const repack = items.reduce((a, i) => a + (i.mode === "every" ? i.costPaise : i.mode === "box" && (i.uses ?? 1) < 2 ? i.costPaise : 0), 0);
+  const re = Math.min(returned, shipped);
+  return { full, repack, repacks: re, fresh: shipped - re, total: (shipped - re) * full + re * repack };
+}
+
+export async function addCost(storeId: number, kind: "product" | "salary", ref: string, valuePaise: number, fromDate: string, by: string, label?: string | null, note?: string | null) {
+  await db.insert(costHistory).values({ storeId, kind, ref, valuePaise, fromDate, createdBy: by, label: label ?? null, note: note ?? null });
+}
+
+/** Products sold by the store (last 180 days) with their current cost and history, for P&L Analytics. */
+export async function soldProducts(storeId: number) {
+  const rows = await db.execute<{ k: string; title: string; image: string | null; n: number }>(sql`
+    select coalesce(nullif(l->>'productId', ''), l->>'variantId') as k, max(l->>'title') as title, max(l->>'image') as image, sum((l->>'quantity')::int)::int as n
+    from orders o, jsonb_array_elements(o.items) l
+    where o.store_id = ${storeId} and o.created_at > now() - interval '180 days' and o.status in ('paid', 'cod_placed') and coalesce((l->>'free')::boolean, false) = false
+    group by 1 order by 4 desc limit 60`);
+  const [cost, hist] = await Promise.all([
+    productCosts(storeId),
+    db.select().from(costHistory).where(and(eq(costHistory.storeId, storeId), eq(costHistory.kind, "product"))).orderBy(asc(costHistory.fromDate)),
+  ]);
+  const today = istDay(new Date());
+  return [...rows].map((r) => ({
+    key: r.k, title: r.title, image: r.image, sold: r.n, cost: cost(r.k, today),
+    history: hist.filter((h) => h.ref === r.k).map((h) => ({ id: h.id, from: h.fromDate, paise: h.valuePaise })),
+  }));
+}
+
+/** A store employee's pay this month across the owner's stores: salary so far + incentive earned. */
+export async function myPayThisMonth(memberId: number, ownerId: number) {
+  const today = istDay(new Date());
+  const range: Range = { preset: "this_month" as Range["preset"], since: `${today.slice(0, 8)}01`, until: today };
+  const book = await salaryBook(ownerId);
+  const monthly = book.on(memberId, today);
+  const owned = await db.select().from(stores).where(and(eq(stores.ownerId, ownerId), eq(stores.active, true)));
+  let incentive = 0;
+  for (const s of owned) incentive += (await incentives(s, range, [memberId]).catch(() => new Map())).get(memberId)?.paise ?? 0;
+  return { salary: monthly, incentive };
+}

@@ -666,6 +666,13 @@
       "when": 1797020000000,
       "tag": "0094_meta_delivered",
       "breakpoints": true
+    },
+    {
+      "idx": 95,
+      "version": "7",
+      "when": 1797030000000,
+      "tag": "0095_cost_history",
+      "breakpoints": true
     }
   ]
 }

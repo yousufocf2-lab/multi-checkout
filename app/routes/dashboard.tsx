@@ -14,7 +14,8 @@ import { dropshipAlertCount, startDropshipWatcher } from "~/lib/dropship.server"
 import { startRecoveryWatcher } from "~/lib/recovery.server";
 import { startWelcomeWatcher } from "~/lib/welcome.server";
 import { startNativeOrdersWatcher } from "~/lib/native-orders.server";
-import { db, stores as storesTable, storeThemes, teamMembers } from "~/db.server";
+import { db, stores as storesTable, storeThemes } from "~/db.server";
+import { myPayThisMonth } from "~/lib/costs.server";
 import { and, eq, inArray, isNotNull, sql } from "drizzle-orm";
 import { selectCookie, selectedStore } from "~/lib/selection.server";
 import { supportBadge } from "~/lib/support.server";
@@ -85,7 +86,7 @@ export async function loader({ request }: LoaderFunctionArgs) {
   const team = viewer.role === "admin" ? viewer.staff : viewer.member;
   // A store employee sees their own monthly salary and incentive (set by the owner on P&L Analytics)
   const myPay = viewer.role === "owner" && viewer.member
-    ? await db.select({ s: teamMembers.salaryPaise, i: teamMembers.incentivePaise }).from(teamMembers).where(eq(teamMembers.id, viewer.member.id)).limit(1).then((r) => (r[0]?.s || r[0]?.i ? { salary: r[0].s ?? 0, incentive: r[0].i ?? 0 } : null)).catch(() => null)
+    ? await myPayThisMonth(viewer.member.id, viewer.userId).then((p) => (p.salary || p.incentive ? p : null)).catch(() => null)
     : null;
   // Store's own WhatsApp connected: its inbox moves to the main menu with an unread count
   const sel = list.find((s) => s.id === selected) ?? (list.length === 1 ? list[0] : null);
@@ -561,7 +562,7 @@ function AccountMenu({ stores, current, here, isAdmin, viewer }: { stores: Store
       {viewer.pay && (
         <div className="mb-1.5 rounded-lg bg-white/[.06] px-2.5 py-2" title="Your pay this month, set by your manager">
           <p className="text-[10.5px] uppercase tracking-wide text-[#8a8a8a]">My pay this month</p>
-          <p className="num text-[13px] font-semibold text-white">₹{(viewer.pay.salary / 100).toLocaleString("en-IN")}{viewer.pay.incentive > 0 && <span className="text-[#2dd496]"> + ₹{(viewer.pay.incentive / 100).toLocaleString("en-IN")} incentive</span>}</p>
+          <p className="num text-[13px] font-semibold text-white">₹{(viewer.pay.salary / 100).toLocaleString("en-IN")}{viewer.pay.incentive > 0 && <span className="text-[#2dd496]"> + ₹{Math.round(viewer.pay.incentive / 100).toLocaleString("en-IN")} incentive</span>}</p>
         </div>
       )}
       <button type="button" onClick={() => setOpen((o) => !o)} aria-expanded={open} aria-haspopup="menu"
