@@ -4,9 +4,11 @@ import type { ActionFunctionArgs, LoaderFunctionArgs } from "@remix-run/node";
 import { json } from "@remix-run/node";
 import { Link, useFetcher, useLoaderData, useSearchParams } from "@remix-run/react";
 import { useState } from "react";
-import { and, eq, inArray } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import { costHistory, db, incentiveRules, stores, teamMembers, type PackItem } from "~/db.server";
-import { addCost, istDay, soldProducts } from "~/lib/costs.server";
+import { addCost, catalogCosts, istDay } from "~/lib/costs.server";
+import { ProductCostEditor } from "~/components/ProductCosts";
+import { storePath } from "~/lib/store-code";
 import { isPrincipal } from "~/lib/auth.server";
 import { codIncoming, pnl } from "~/lib/pnl.server";
 import { RevenueChart } from "~/components/charts";
@@ -29,8 +31,8 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
   const p = url.searchParams.get("pay");
   const pay: PayFilter = p === "cod" || p === "prepaid" ? p : "all";
   const owner = isPrincipal(viewer);
-  const [rem, money, cod, products] = await Promise.all([remittance(store.id, range, pay), pnl(store, range), codIncoming(store), owner ? soldProducts(store.id) : Promise.resolve([])]);
-  return json({ range, pay, label: rangeLabel(range), ...rem, pnl: money, cod, owner, products, today: istDay(new Date()) });
+  const [rem, money, cod, products] = await Promise.all([remittance(store.id, range, pay), pnl(store, range), codIncoming(store), owner ? catalogCosts(store.id) : Promise.resolve([])]);
+  return json({ range, pay, label: rangeLabel(range), ...rem, pnl: money, cod, owner, products, today: istDay(new Date()), costAction: `${storePath(store.id)}/product-costs` });
 }
 
 export async function action({ request, params }: ActionFunctionArgs) {
@@ -63,17 +65,6 @@ export async function action({ request, params }: ActionFunctionArgs) {
       .filter((i) => i.name && i.costPaise > 0);
     await db.update(stores).set({ pnl: { ...(store.pnl ?? {}), packing: items, packingPaise: undefined } }).where(eq(stores.id, store.id));
     return ok("Packing saved.");
-  }
-  if (intent === "product-cost") {
-    const keys = String(fd.get("key") ?? "").split("\n").map((k) => k.trim()).filter(Boolean).slice(0, 20), cost = rs("cost"), from = day("from");
-    if (!keys.length || cost == null || !from) return bad("Enter the cost and the date it applies from.");
-    for (const key of keys) await addCost(store.id, "product", key.slice(0, 200), cost, from, by, String(fd.get("label") ?? "").slice(0, 120) || null);
-    return ok("Product cost saved.");
-  }
-  if (intent === "cost-delete") {
-    const ids = String(fd.get("id") ?? "").split(",").map(Number).filter((n) => Number.isInteger(n) && n > 0).slice(0, 20);
-    if (ids.length) await db.delete(costHistory).where(and(inArray(costHistory.id, ids), eq(costHistory.storeId, store.id), eq(costHistory.kind, "product")));
-    return ok("Removed.");
   }
   if (intent === "salary" || intent === "left") {
     const m = await member(); const from = day("from");
@@ -313,7 +304,7 @@ function CodComing({ d }: { d: LD }) {
 
 /** Product costs, packing, team salaries and incentives (owner only). */
 function PnlSettings({ d }: { d: LD }) {
-  const [tab, setTab] = useState<"products" | "packing" | "team" | null>(d.products.some((p) => p.cost == null) ? "products" : null);
+  const [tab, setTab] = useState<"products" | "packing" | "team" | null>(d.products.some((p) => p.sold > 0 && p.variants.some((v) => v.cost == null)) ? "products" : null);
   const tabs = [["products", "Product costs"], ["packing", "Packing"], ["team", "Team pay"]] as const;
   return (
     <section className="panel overflow-hidden">
@@ -337,41 +328,14 @@ function Msg({ f }: { f: { state: string; data?: { ok: string | null; error: str
 }
 
 function ProductCosts({ d }: { d: LD }) {
+  const [all, setAll] = useState(false);
+  const list = all ? d.products : d.products.slice(0, 8);
   return (
     <div className="space-y-3 border-t border-rule px-5 py-4">
-      <p className="text-[12.5px] text-ink-soft">Purchase cost per unit. When it changes, add the new cost with the date it starts; older orders keep the cost of their date.</p>
-      {d.products.length === 0 ? <p className="text-[12.5px] text-ink-faint">No products sold yet.</p> : <ul className="space-y-2">{d.products.map((p) => <ProductRow key={p.key} p={p} today={d.today} />)}</ul>}
+      <p className="text-[12.5px] text-ink-soft">Purchase cost per unit, for each variant. When the buying price changes, add the new cost with the date it starts; older orders keep the cost of their date. You can also set it on the product page.</p>
+      {d.products.length === 0 ? <p className="text-[12.5px] text-ink-faint">No products yet.</p> : <ul className="space-y-2">{list.map((p) => <li key={p.id}><ProductCostEditor item={p} action={d.costAction} today={d.today} compact /></li>)}</ul>}
+      {d.products.length > 8 && <button type="button" onClick={() => setAll(!all)} className="text-[12.5px] font-medium text-[#005bd3] hover:underline">{all ? "Show less" : `Show all ${d.products.length} products`}</button>}
     </div>
-  );
-}
-
-function ProductRow({ p, today }: { p: LD["products"][number]; today: string }) {
-  const f = useFetcher<{ ok: string | null; error: string | null }>();
-  const del = useFetcher();
-  return (
-    <li className="rounded-xl bg-paper px-3 py-2.5">
-      <div className="flex flex-wrap items-center gap-3">
-        {p.image ? <img src={p.image} alt="" className="h-10 w-10 rounded-lg object-cover" /> : <span className="h-10 w-10 rounded-lg bg-paper-sunk" />}
-        <span className="min-w-[160px] flex-1 text-[13px]"><span className="line-clamp-1 font-medium">{p.title}</span><span className="text-[11.5px] text-ink-faint">{p.sold} sold · now {p.cost == null ? <b className="text-[#b54708]">no cost set</b> : rp(p.cost)}</span></span>
-        <f.Form method="post" className="flex flex-wrap items-end gap-2">
-          <input type="hidden" name="intent" value="product-cost" /><input type="hidden" name="key" value={p.keys.join("\n")} /><input type="hidden" name="label" value={p.title} />
-          <label className="text-[11px]"><span className="block text-ink-soft">{p.cost == null ? "Cost ₹" : "New cost ₹"}</span><input name="cost" inputMode="decimal" required className="input h-9 w-24" /></label>
-          <label className="text-[11px]"><span className="block text-ink-soft">From</span><input name="from" type="date" defaultValue={p.cost == null ? "2020-01-01" : today} required className="input h-9 w-36" /></label>
-          <button type="submit" className="btn-secondary h-9 px-3 text-[12.5px]" disabled={f.state !== "idle"}>Save</button>
-        </f.Form>
-      </div>
-      {p.history.length > 0 && (
-        <div className="mt-2 flex flex-wrap gap-1.5 pl-[52px]">
-          {p.history.map((h) => (
-            <span key={h.id} className="inline-flex items-center gap-1 rounded-full bg-white px-2 py-0.5 text-[11.5px] ring-1 ring-rule">
-              {rp(h.paise)} from {dmy(h.from)}
-              <button type="button" aria-label="Remove" onClick={() => del.submit({ intent: "cost-delete", id: h.ids.join(",") }, { method: "post" })} className="text-ink-faint hover:text-[#b42318]">×</button>
-            </span>
-          ))}
-        </div>
-      )}
-      <div className="pl-[52px]"><Msg f={f} /></div>
-    </li>
   );
 }
 
@@ -435,7 +399,7 @@ function MemberPay({ m, d }: { m: LD["pnl"]["team"][number]; d: LD }) {
   const rule = useFetcher<{ ok: string | null; error: string | null }>();
   const act = useFetcher();
   const [type, setType] = useState<keyof typeof RULE>("per_delivered");
-  const [prod, setProd] = useState(d.products[0]?.key ?? "");
+  const [prod, setProd] = useState(d.products[0] ? `gp:${d.products[0].id}` : "");
   const gone = m.history.at(-1)?.note === "Left";
   return (
     <li className="space-y-3 rounded-xl bg-paper px-3.5 py-3">
@@ -490,8 +454,8 @@ function MemberPay({ m, d }: { m: LD["pnl"]["team"][number]; d: LD }) {
             <select name="type" value={type} onChange={(e) => setType(e.target.value as keyof typeof RULE)} className="input h-9 w-64">{Object.entries(RULE).map(([k, l]) => <option key={k} value={k}>{l}</option>)}</select></label>
           {type === "per_unit" && (
             <label className="text-[11px]"><span className="block text-ink-soft">Product</span>
-              <select name="product" value={prod} onChange={(e) => setProd(e.target.value)} className="input h-9 w-56">{d.products.map((p) => <option key={p.key} value={p.key}>{p.title}</option>)}</select>
-              <input type="hidden" name="productLabel" value={d.products.find((p) => p.key === prod)?.title ?? ""} /></label>
+              <select name="product" value={prod} onChange={(e) => setProd(e.target.value)} className="input h-9 w-56">{d.products.map((p) => <option key={p.id} value={`gp:${p.id}`}>{p.title}</option>)}</select>
+              <input type="hidden" name="productLabel" value={d.products.find((p) => `gp:${p.id}` === prod)?.title ?? ""} /></label>
           )}
           <label className="text-[11px]"><span className="block text-ink-soft">{type === "profit_pct" ? "%" : "₹"}</span><input name="amount" inputMode="decimal" required className="input h-9 w-20" /></label>
           <label className="text-[11px]"><span className="block text-ink-soft">On</span>

@@ -4,11 +4,11 @@ import { json, redirect } from "@remix-run/node";
 import { Form, Link, useActionData, useLoaderData, useNavigation, useParams } from "@remix-run/react";
 import { useEffect, useRef, useState } from "react";
 import { Icon } from "~/components/Icons";
-import { costHistory, db, type ItemImage } from "~/db.server";
-import { and, asc, eq } from "drizzle-orm";
-import { addCost, istDay } from "~/lib/costs.server";
+import type { ItemImage } from "~/db.server";
+import { catalogCosts, istDay } from "~/lib/costs.server";
+import { ProductCostEditor } from "~/components/ProductCosts";
 import { Notice } from "~/components/ui";
-import { requireStore, requireViewer } from "~/lib/auth.server";
+import { isPrincipal, requireStore, requireViewer } from "~/lib/auth.server";
 import { packOf } from "~/lib/business-types";
 import { dishOf, resolveAddons, type AddonGroup, type DishInfo } from "~/lib/dish";
 import { catalogAllowed, catalogFacets, deleteItem, getItem, listCategories, saveItem, type ItemStatus, type VariantInput } from "~/lib/catalog.server";
@@ -29,10 +29,9 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
   if (params.itemId === "new") return json({ pack, categories, facets, site, item: null, variants: [], categoryIds: [] as number[] });
   const found = await getItem(store.id, Number(params.itemId));
   if (!found) throw new Response("Not found", { status: 404 });
-  // Purchase cost over time (each from a date), for the P&L
-  const costLog = await db.select({ id: costHistory.id, from: costHistory.fromDate, paise: costHistory.valuePaise }).from(costHistory)
-    .where(and(eq(costHistory.storeId, store.id), eq(costHistory.kind, "product"), eq(costHistory.ref, `gp:${found.item.id}`))).orderBy(asc(costHistory.fromDate));
-  return json({ pack, categories, facets, site, item: found.item, variants: found.variants, categoryIds: found.categoryIds, costLog, today: istDay(new Date()) });
+  // Purchase cost per variant over time (each from a date), for the P&L — owner only
+  const costItem = isPrincipal(viewer) ? (await catalogCosts(store.id, found.item.id))[0] ?? null : null;
+  return json({ pack, categories, facets, site, item: found.item, variants: found.variants, categoryIds: found.categoryIds, costItem, today: istDay(new Date()), costAction: `${storePath(store.id)}/product-costs` });
 }
 
 const str = (v: FormDataEntryValue | null) => String(v ?? "").trim();
@@ -94,19 +93,6 @@ export async function action({ request, params }: ActionFunctionArgs) {
         };
       })() : {}),
     };
-    // Purchase cost changed on an existing product: keep the old cost for earlier orders, the new one from the chosen date
-    if (id) {
-      const before = await getItem(store.id, id);
-      const old = (before?.item.extra as { costPaise?: number | null } | null)?.costPaise ?? null;
-      const from = /^\d{4}-\d{2}-\d{2}$/.test(str(fd.get("costFrom"))) ? str(fd.get("costFrom")) : istDay(new Date());
-      if (extra.costPaise != null && old != null && extra.costPaise !== old) {
-        const key = `gp:${id}`;
-        const [has] = await db.select({ id: costHistory.id }).from(costHistory).where(and(eq(costHistory.storeId, store.id), eq(costHistory.kind, "product"), eq(costHistory.ref, key))).limit(1);
-        const by = (viewer.role === "owner" ? viewer.member?.name : viewer.staff?.name) ?? viewer.name;
-        if (!has) await addCost(store.id, "product", key, old, "2000-01-01", by, str(fd.get("title")));
-        await addCost(store.id, "product", key, extra.costPaise, from, by, str(fd.get("title")));
-      }
-    }
     const newId = await saveItem(store, {
       title: str(fd.get("title")), handle: str(fd.get("handle")) || undefined, descriptionHtml: cleanHtml(str(fd.get("description"))), status,
       vendor: str(fd.get("vendor")) || null, productType: str(fd.get("productType")) || null,
@@ -307,6 +293,16 @@ export default function EditItem() {
             <div><span className="label">Media</span><MediaManager media={media} setMedia={(m) => { setMedia(m); setDirty(true); }} /></div>
           </section>
 
+          {"costItem" in d && d.costItem && (
+            <section className="panel space-y-2 p-4">
+              <div>
+                <h2 className="text-[13.5px] font-semibold">Purchase cost</h2>
+                <p className="text-[12px] text-ink-soft">What you pay for one unit{d.costItem.variants.length > 1 ? ", for each variant" : ""}. Customers never see this. When it changes, add the new cost from that date.</p>
+              </div>
+              <ProductCostEditor item={d.costItem} action={d.costAction} today={d.today} />
+            </section>
+          )}
+
           {single && (
             <section className="panel overflow-hidden">
               <div className="space-y-3 p-4">
@@ -314,16 +310,9 @@ export default function EditItem() {
                 <div className="grid gap-3 sm:grid-cols-2">
                   <Money label="Price" value={r0.price} onChange={(v) => setRow(0, "price", v)} required />
                   {show.compare && <Money label="Compare-at price (MRP)" value={r0.compareAt} onChange={(v) => setRow(0, "compareAt", v)} hint={Number(r0.compareAt) > priceN && priceN ? `${Math.round((1 - priceN / Number(r0.compareAt)) * 100)}% off shown on the website` : undefined} />}
-                  {show.cost && <Money label="Cost per item" name="cost" value={cost} onChange={setCost} hint="Customers won't see this" />}
-                  {show.cost && d.item && rupees(ex.costPaise) !== cost && ex.costPaise != null && cost !== "" && (
-                    <label className="block"><span className="label">New cost applies from</span>
-                      <input type="date" name="costFrom" defaultValue={"today" in d ? d.today : undefined} className="input w-full" />
-                      <span className="mt-1 block text-[11.5px] text-ink-faint">Orders before this date keep {formatINR(ex.costPaise)}.</span></label>
-                  )}
-                  {show.cost && "costLog" in d && d.costLog.length > 1 && (
-                    <p className="text-[11.5px] text-ink-soft sm:col-span-2">Cost history: {d.costLog.map((h, i) => `${formatINR(h.paise)} ${i === 0 ? "at first" : `from ${new Date(`${h.from}T00:00:00Z`).toLocaleDateString("en-IN", { timeZone: "UTC", day: "numeric", month: "short", year: "numeric" })}`}`).join(" → ")}</p>
-                  )}
-                  {show.cost && <div className="flex gap-6 self-end pb-1 text-[12.5px]"><span><span className="block text-ink-faint">Profit</span><span className="num font-semibold">{profit == null ? "—" : formatINR(Math.round(profit * 100))}</span></span><span><span className="block text-ink-faint">Margin</span><span className="num font-semibold">{profit == null || !priceN ? "—" : `${Math.round((profit / priceN) * 100)}%`}</span></span></div>}
+                  {show.cost && !("costItem" in d && d.costItem) && <Money label="Cost per item" name="cost" value={cost} onChange={setCost} hint="Customers won't see this" />}
+                  {"costItem" in d && d.costItem && <input type="hidden" name="cost" value={cost} />}
+                  {show.cost && !("costItem" in d && d.costItem) && <div className="flex gap-6 self-end pb-1 text-[12.5px]"><span><span className="block text-ink-faint">Profit</span><span className="num font-semibold">{profit == null ? "—" : formatINR(Math.round(profit * 100))}</span></span><span><span className="block text-ink-faint">Margin</span><span className="num font-semibold">{profit == null || !priceN ? "—" : `${Math.round((profit / priceN) * 100)}%`}</span></span></div>}
                   {show.tax && (
                     <label className="block"><span className="label">GST rate</span>
                       <select name="gstRate" defaultValue={ex.gstRate ?? 18} className="input w-full">{[0, 5, 12, 18, 28].map((g) => <option key={g} value={g}>{g}%</option>)}</select>

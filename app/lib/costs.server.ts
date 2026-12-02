@@ -3,41 +3,74 @@
 //   salary       – monthly salary of a team member (0 = left / terminated)
 // Incentive rules (per delivered order, per delivered unit, % of profit) and packing materials that are reused on RTO.
 import { and, asc, eq, gte, inArray, isNotNull, lt, lte, or, isNull, sql } from "drizzle-orm";
-import { catalogItems, costHistory, db, incentiveRules, orders, stores, teamMembers, type PackItem, type Store } from "~/db.server";
+import { catalogItems, catalogVariants, costHistory, db, incentiveRules, orders, stores, teamMembers, type PackItem, type Store } from "~/db.server";
 import { addDays, type Range } from "./dates";
 
 export const istDay = (d: Date) => new Date(d.getTime() + 5.5 * 3600_000).toISOString().slice(0, 10);
-const productKey = (l: { productId?: string; variantId: string }) => l.productId || l.variantId;
+type Line = { productId?: string; variantId: string; title: string; variantTitle?: string | null; quantity: number; free?: boolean; digital?: boolean };
+const digits = (s: string | null | undefined) => String(s ?? "").match(/(\d+)$/)?.[1] ?? "";
+const norm = (s: string | null | undefined) => String(s ?? "").trim().toLowerCase().replace(/\s+/g, " ");
 
-/** Product costs of a store: lookup(key, day) → paise per unit (null = not set). */
+/** The store's products for costing: which catalog variant an order line is (also for lines from before the move to
+ *  Growpefy, by their old ids or by name), and the purchase cost of a variant on a day.
+ *  Cost history is per variant ("v:<id>"); a product-wide row ("gp:<itemId>") or the product's "Cost per item" covers
+ *  variants without their own. */
 export async function productCosts(storeId: number) {
-  const [rows, items] = await Promise.all([
+  const [vars, rows] = await Promise.all([
+    db.select({ id: catalogVariants.id, itemId: catalogVariants.itemId, title: catalogVariants.title, src: catalogVariants.sourceId, itemTitle: catalogItems.title, itemSrc: catalogItems.sourceId, extra: catalogItems.extra })
+      .from(catalogVariants).innerJoin(catalogItems, eq(catalogItems.id, catalogVariants.itemId)).where(eq(catalogVariants.storeId, storeId)),
     db.select({ ref: costHistory.ref, v: costHistory.valuePaise, from: costHistory.fromDate }).from(costHistory)
       .where(and(eq(costHistory.storeId, storeId), eq(costHistory.kind, "product"))).orderBy(asc(costHistory.fromDate), asc(costHistory.id)),
-    db.select({ id: catalogItems.id, extra: catalogItems.extra }).from(catalogItems).where(eq(catalogItems.storeId, storeId)),
   ]);
-  const byRef = new Map<string, { from: string; v: number }[]>();
-  for (const r of rows) byRef.set(r.ref, [...(byRef.get(r.ref) ?? []), { from: r.from, v: r.v }]);
-  // Growpefy Store products: "Cost per item" with no dated history applies from the start
-  const base = new Map<string, number>();
-  for (const i of items) { const c = (i.extra as { costPaise?: number | null } | null)?.costPaise; if (c != null) base.set(`gp:${i.id}`, c); }
-  return (key: string, day: string): number | null => {
-    const list = byRef.get(key);
-    if (list?.length) {
-      let v: number | null = null;
-      for (const x of list) { if (x.from <= day) v = x.v; else break; }
-      return v ?? base.get(key) ?? null;
-    }
-    return base.get(key) ?? null;
+  const byId = new Map(vars.map((v) => [v.id, v]));
+  const bySrc = new Map<string, number>(), byName = new Map<string, number>(), itemFirst = new Map<number, number>(), itemBySrc = new Map<string, number>();
+  for (const v of vars) {
+    if (digits(v.src)) bySrc.set(digits(v.src), v.id);
+    if (digits(v.itemSrc)) itemBySrc.set(digits(v.itemSrc), v.itemId);
+    byName.set(`${norm(v.itemTitle)}|${norm(v.title === "Default" ? "" : v.title)}`, v.id);
+    if (!itemFirst.has(v.itemId)) itemFirst.set(v.itemId, v.id);
+  }
+  const hist = new Map<string, { from: string; v: number }[]>();
+  for (const r of rows) hist.set(r.ref, [...(hist.get(r.ref) ?? []), { from: r.from, v: r.v }]);
+  const at = (list: { from: string; v: number }[] | undefined, day: string) => {
+    if (!list?.length) return undefined;
+    let v: number | null = null;
+    for (const x of list) { if (x.from <= day) v = x.v; else break; }
+    return v;
   };
+  /** Catalog variant of an order line (null = not in the catalog). */
+  const resolve = (l: Line): number | null => {
+    if (l.variantId.startsWith("gp:")) { const n = Number(l.variantId.slice(3)); if (byId.has(n)) return n; }
+    const d = digits(l.variantId);
+    if (d && bySrc.has(d)) return bySrc.get(d)!;
+    const named = byName.get(`${norm(l.title)}|${norm(l.variantTitle ?? "")}`) ?? byName.get(`${norm(l.title)}|`);
+    if (named) return named;
+    const item = l.productId?.startsWith("gp:") ? Number(l.productId.slice(3)) : itemBySrc.get(digits(l.productId));
+    return item ? itemFirst.get(item) ?? null : null;
+  };
+  /** Purchase cost of a variant on a day (paise), null = not set. */
+  const cost = (variantId: number, day: string): number | null => {
+    const v = byId.get(variantId);
+    if (!v) return null;
+    const own = at(hist.get(`v:${variantId}`), day);
+    if (own !== undefined && own !== null) return own;
+    const item = at(hist.get(`gp:${v.itemId}`), day);
+    if (item !== undefined && item !== null) return item;
+    return (v.extra as { costPaise?: number | null } | null)?.costPaise ?? null;
+  };
+  const itemOf = (variantId: number) => byId.get(variantId)?.itemId ?? null;
+  return { resolve, cost, itemOf, variants: vars, history: rows };
 }
+export type CostBook = Awaited<ReturnType<typeof productCosts>>;
 
 /** Product cost of an order's lines on the order's date. `missing` = units with no cost set. */
-export function orderProductCost(lines: { productId?: string; variantId: string; quantity: number; free?: boolean; digital?: boolean }[], day: string, cost: (k: string, d: string) => number | null) {
+export function orderProductCost(lines: Line[], day: string, book: CostBook) {
   let paise = 0, missing = 0;
   for (const l of lines) {
-    const c = cost(productKey(l), day);
-    if (c == null) { if (!l.free) missing += l.quantity; continue; }
+    if (l.free) continue;
+    const vid = book.resolve(l);
+    const c = vid ? book.cost(vid, day) : null;
+    if (c == null) { missing += l.quantity; continue; }
     paise += c * Math.max(1, l.quantity);
   }
   return { paise, missing };
@@ -103,7 +136,8 @@ export async function incentives(store: Store, range: Range, memberIds?: number[
     for (const o of mine) {
       if (r.type === "per_delivered") { paise += r.amount; n++; }
       else if (r.type === "per_unit") {
-        const units = o.items.filter((l) => !l.free && productKey(l) === r.productRef).reduce((a, l) => a + l.quantity, 0);
+        const want = Number(String(r.productRef ?? "").replace(/^gp:/, ""));
+        const units = o.items.filter((l) => { if (l.free) return false; const v = cost.resolve(l); return v != null && cost.itemOf(v) === want; }).reduce((a, l) => a + l.quantity, 0);
         if (units) { paise += units * r.amount; n++; }
       } else {
         const sale = o.method === "prepaid" ? (o.paid ?? o.total) : o.total;
@@ -133,32 +167,29 @@ export async function addCost(storeId: number, kind: "product" | "salary", ref: 
   await db.insert(costHistory).values({ storeId, kind, ref, valuePaise, fromDate, createdBy: by, label: label ?? null, note: note ?? null });
 }
 
-/** Products sold by the store (last 180 days) with their current cost and history, for P&L Analytics. */
-export async function soldProducts(storeId: number) {
-  const rows = await db.execute<{ k: string; title: string; image: string | null; n: number }>(sql`
-    select coalesce(nullif(l->>'productId', ''), l->>'variantId') as k, max(l->>'title') as title, max(l->>'image') as image, sum((l->>'quantity')::int)::int as n
-    from orders o, jsonb_array_elements(o.items) l
-    where o.store_id = ${storeId} and o.created_at > now() - interval '180 days' and o.status in ('paid', 'cod_placed') and coalesce((l->>'free')::boolean, false) = false
-    group by 1 order by 4 desc limit 60`);
-  const [cost, hist] = await Promise.all([
+/** The store's products with each variant's purchase cost now, its history, and units sold (last 180 days). */
+export async function catalogCosts(storeId: number, onlyItem?: number) {
+  const [book, items, sold] = await Promise.all([
     productCosts(storeId),
-    db.select().from(costHistory).where(and(eq(costHistory.storeId, storeId), eq(costHistory.kind, "product"))).orderBy(asc(costHistory.fromDate)),
+    db.select({ id: catalogItems.id, title: catalogItems.title, images: catalogItems.images, status: catalogItems.status }).from(catalogItems)
+      .where(and(eq(catalogItems.storeId, storeId), onlyItem ? eq(catalogItems.id, onlyItem) : sql`${catalogItems.status} <> 'archived'`)),
+    onlyItem ? Promise.resolve([]) : db.select({ items: orders.items }).from(orders).where(and(eq(orders.storeId, storeId), inArray(orders.status, ["paid", "cod_placed"]), sql`${orders.createdAt} > now() - interval '180 days'`)).limit(30000),
   ]);
+  const units = new Map<number, number>();
+  for (const o of sold) for (const l of o.items) { const v = book.resolve(l); if (v != null) units.set(v, (units.get(v) ?? 0) + l.quantity); }
   const today = istDay(new Date());
-  // The same product listed more than once (Shopify duplicates, old listings): one row, the cost goes to all of them
-  const byTitle = new Map<string, { key: string; keys: string[]; title: string; image: string | null; sold: number }>();
-  for (const r of rows) {
-    const t = (r.title ?? "").trim().toLowerCase();
-    const g = byTitle.get(t);
-    if (g) { g.keys.push(r.k); g.sold += r.n; g.image ??= r.image; } else byTitle.set(t, { key: r.k, keys: [r.k], title: r.title, image: r.image, sold: r.n });
-  }
-  return [...byTitle.values()].map((g) => {
-    const costs = g.keys.map((k) => cost(k, today));
+  const list = items.map((i) => {
+    const vs = book.variants.filter((v) => v.itemId === i.id);
+    const itemHist = book.history.filter((h) => h.ref === `gp:${i.id}`);
     return {
-      ...g, cost: costs.some((c) => c == null) ? null : costs[0],
-      history: hist.filter((h) => h.ref === g.key).map((h) => ({ id: h.id, from: h.fromDate, paise: h.valuePaise, ids: hist.filter((x) => g.keys.includes(x.ref) && x.fromDate === h.fromDate && x.valuePaise === h.valuePaise).map((x) => x.id) })),
+      id: i.id, title: i.title, image: i.images?.[0]?.url ?? null, sold: vs.reduce((a, v) => a + (units.get(v.id) ?? 0), 0),
+      variants: vs.map((v) => ({
+        id: v.id, title: v.title === "Default" ? "" : v.title, sold: units.get(v.id) ?? 0, cost: book.cost(v.id, today),
+        history: [...itemHist, ...book.history.filter((h) => h.ref === `v:${v.id}`)].sort((a, b) => a.from.localeCompare(b.from)).map((h) => ({ from: h.from, paise: h.v, own: h.ref !== `gp:${i.id}` })),
+      })),
     };
   });
+  return list.sort((a, b) => b.sold - a.sold || a.title.localeCompare(b.title));
 }
 
 /** A store employee's pay this month across the owner's stores: salary so far + incentive earned. */
