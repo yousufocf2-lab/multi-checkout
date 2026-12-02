@@ -145,10 +145,20 @@ export async function soldProducts(storeId: number) {
     db.select().from(costHistory).where(and(eq(costHistory.storeId, storeId), eq(costHistory.kind, "product"))).orderBy(asc(costHistory.fromDate)),
   ]);
   const today = istDay(new Date());
-  return [...rows].map((r) => ({
-    key: r.k, title: r.title, image: r.image, sold: r.n, cost: cost(r.k, today),
-    history: hist.filter((h) => h.ref === r.k).map((h) => ({ id: h.id, from: h.fromDate, paise: h.valuePaise })),
-  }));
+  // The same product listed more than once (Shopify duplicates, old listings): one row, the cost goes to all of them
+  const byTitle = new Map<string, { key: string; keys: string[]; title: string; image: string | null; sold: number }>();
+  for (const r of rows) {
+    const t = (r.title ?? "").trim().toLowerCase();
+    const g = byTitle.get(t);
+    if (g) { g.keys.push(r.k); g.sold += r.n; g.image ??= r.image; } else byTitle.set(t, { key: r.k, keys: [r.k], title: r.title, image: r.image, sold: r.n });
+  }
+  return [...byTitle.values()].map((g) => {
+    const costs = g.keys.map((k) => cost(k, today));
+    return {
+      ...g, cost: costs.some((c) => c == null) ? null : costs[0],
+      history: hist.filter((h) => h.ref === g.key).map((h) => ({ id: h.id, from: h.fromDate, paise: h.valuePaise, ids: hist.filter((x) => g.keys.includes(x.ref) && x.fromDate === h.fromDate && x.valuePaise === h.valuePaise).map((x) => x.id) })),
+    };
+  });
 }
 
 /** A store employee's pay this month across the owner's stores: salary so far + incentive earned. */

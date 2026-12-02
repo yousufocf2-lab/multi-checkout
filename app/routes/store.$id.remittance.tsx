@@ -4,7 +4,7 @@ import type { ActionFunctionArgs, LoaderFunctionArgs } from "@remix-run/node";
 import { json } from "@remix-run/node";
 import { Link, useFetcher, useLoaderData, useSearchParams } from "@remix-run/react";
 import { useState } from "react";
-import { and, eq } from "drizzle-orm";
+import { and, eq, inArray } from "drizzle-orm";
 import { costHistory, db, incentiveRules, stores, teamMembers, type PackItem } from "~/db.server";
 import { addCost, istDay, soldProducts } from "~/lib/costs.server";
 import { isPrincipal } from "~/lib/auth.server";
@@ -47,7 +47,7 @@ export async function action({ request, params }: ActionFunctionArgs) {
   // Members of this owner only
   const member = async () => {
     const id = Number(fd.get("memberId"));
-    const [m] = store.ownerId ? await db.select({ id: teamMembers.id, name: teamMembers.name }).from(teamMembers).where(and(eq(teamMembers.id, id), eq(teamMembers.ownerId, store.ownerId), eq(teamMembers.scope, "owner"))).limit(1) : [];
+    const [m] = store.ownerId ? await db.select({ id: teamMembers.id, name: teamMembers.name, salary: teamMembers.salaryPaise }).from(teamMembers).where(and(eq(teamMembers.id, id), eq(teamMembers.ownerId, store.ownerId), eq(teamMembers.scope, "owner"))).limit(1) : [];
     return m ?? null;
   };
   if (intent === "cod-days") {
@@ -65,13 +65,14 @@ export async function action({ request, params }: ActionFunctionArgs) {
     return ok("Packing saved.");
   }
   if (intent === "product-cost") {
-    const key = String(fd.get("key") ?? "").slice(0, 200), cost = rs("cost"), from = day("from");
-    if (!key || cost == null || !from) return bad("Enter the cost and the date it applies from.");
-    await addCost(store.id, "product", key, cost, from, by, String(fd.get("label") ?? "").slice(0, 120) || null);
+    const keys = String(fd.get("key") ?? "").split("\n").map((k) => k.trim()).filter(Boolean).slice(0, 20), cost = rs("cost"), from = day("from");
+    if (!keys.length || cost == null || !from) return bad("Enter the cost and the date it applies from.");
+    for (const key of keys) await addCost(store.id, "product", key.slice(0, 200), cost, from, by, String(fd.get("label") ?? "").slice(0, 120) || null);
     return ok("Product cost saved.");
   }
   if (intent === "cost-delete") {
-    await db.delete(costHistory).where(and(eq(costHistory.id, Number(fd.get("id"))), eq(costHistory.storeId, store.id)));
+    const ids = String(fd.get("id") ?? "").split(",").map(Number).filter((n) => Number.isInteger(n) && n > 0).slice(0, 20);
+    if (ids.length) await db.delete(costHistory).where(and(inArray(costHistory.id, ids), eq(costHistory.storeId, store.id), eq(costHistory.kind, "product")));
     return ok("Removed.");
   }
   if (intent === "salary" || intent === "left") {
@@ -80,6 +81,9 @@ export async function action({ request, params }: ActionFunctionArgs) {
     if (!from) return bad("Pick the date.");
     const pay = intent === "left" ? 0 : rs("salary");
     if (pay == null) return bad("Enter the monthly salary.");
+    // First dated change for someone who already had a salary: the old salary stays for the days before it
+    const [had] = await db.select({ id: costHistory.id }).from(costHistory).where(and(eq(costHistory.kind, "salary"), eq(costHistory.ref, String(m.id)))).limit(1);
+    if (!had && m.salary) await addCost(store.id, "salary", String(m.id), m.salary, "2000-01-01", by, m.name);
     await addCost(store.id, "salary", String(m.id), pay, from, by, m.name, intent === "left" ? "Left" : String(fd.get("note") ?? "").slice(0, 60) || null);
     if (intent === "salary") await db.update(teamMembers).set({ salaryPaise: pay }).where(eq(teamMembers.id, m.id));
     return ok(intent === "left" ? `${m.name}'s salary stops from that date.` : "Salary saved.");
@@ -350,7 +354,7 @@ function ProductRow({ p, today }: { p: LD["products"][number]; today: string }) 
         {p.image ? <img src={p.image} alt="" className="h-10 w-10 rounded-lg object-cover" /> : <span className="h-10 w-10 rounded-lg bg-paper-sunk" />}
         <span className="min-w-[160px] flex-1 text-[13px]"><span className="line-clamp-1 font-medium">{p.title}</span><span className="text-[11.5px] text-ink-faint">{p.sold} sold · now {p.cost == null ? <b className="text-[#b54708]">no cost set</b> : rp(p.cost)}</span></span>
         <f.Form method="post" className="flex flex-wrap items-end gap-2">
-          <input type="hidden" name="intent" value="product-cost" /><input type="hidden" name="key" value={p.key} /><input type="hidden" name="label" value={p.title} />
+          <input type="hidden" name="intent" value="product-cost" /><input type="hidden" name="key" value={p.keys.join("\n")} /><input type="hidden" name="label" value={p.title} />
           <label className="text-[11px]"><span className="block text-ink-soft">{p.cost == null ? "Cost ₹" : "New cost ₹"}</span><input name="cost" inputMode="decimal" required className="input h-9 w-24" /></label>
           <label className="text-[11px]"><span className="block text-ink-soft">From</span><input name="from" type="date" defaultValue={p.cost == null ? "2020-01-01" : today} required className="input h-9 w-36" /></label>
           <button type="submit" className="btn-secondary h-9 px-3 text-[12.5px]" disabled={f.state !== "idle"}>Save</button>
@@ -361,7 +365,7 @@ function ProductRow({ p, today }: { p: LD["products"][number]; today: string }) 
           {p.history.map((h) => (
             <span key={h.id} className="inline-flex items-center gap-1 rounded-full bg-white px-2 py-0.5 text-[11.5px] ring-1 ring-rule">
               {rp(h.paise)} from {dmy(h.from)}
-              <button type="button" aria-label="Remove" onClick={() => del.submit({ intent: "cost-delete", id: String(h.id) }, { method: "post" })} className="text-ink-faint hover:text-[#b42318]">×</button>
+              <button type="button" aria-label="Remove" onClick={() => del.submit({ intent: "cost-delete", id: h.ids.join(",") }, { method: "post" })} className="text-ink-faint hover:text-[#b42318]">×</button>
             </span>
           ))}
         </div>
