@@ -1,6 +1,6 @@
 // Courier connections and shipment status sync (feeds RTO Shield). A store can connect any number of couriers.
 import { randomBytes } from "node:crypto";
-import { and, asc, count, eq, gt, gte, inArray, isNotNull, isNull, lt, ne, notInArray, or, sql } from "drizzle-orm";
+import { and, asc, count, eq, gt, gte, inArray, isNotNull, isNull, lt, ne, notInArray, or, sql, type AnyColumn, type SQL } from "drizzle-orm";
 import { courierAccounts, db, orders, stores, type CourierAccount, type CourierCreds, type Store } from "~/db.server";
 import { COURIERS, courierById, type CourierInfo } from "./courier-catalog";
 import { CourierAuthError, mapStatusText, parseDate, seal, type TrackResult } from "./couriers/common.server";
@@ -361,6 +361,32 @@ export async function shipmentSummary(storeId: number, w?: DateWindow) {
     .where(and(eq(orders.storeId, storeId), isNotNull(orders.shipStatus), w ? inWindow(w) : gt(orders.createdAt, new Date(Date.now() - LOOKBACK_DAYS * 86400_000))))
     .groupBy(orders.shipStatus);
   return Object.fromEntries(rows.map((r) => [r.s, Number(r.n)])) as Partial<Record<ShipStatus, number>>;
+}
+
+/**
+ * What happened in the window, by the date each thing happened (not the order date): shipped (got an AWB),
+ * delivered, went RTO, went out for delivery, failed delivery (NDR). In transit / awaiting pickup / still out
+ * are how things stand right now. All-time window ("max") counts everything.
+ */
+export async function shipmentActivity(storeId: number, w: DateWindow) {
+  const shippedCol = sql`coalesce(${orders.shippedAt}, ${orders.createdAt})`;
+  const inWin = (expr: SQL | AnyColumn) => sql`(${w.from ? sql`${expr} >= ${w.from.toISOString()}::timestamptz` : sql`true`} and ${w.to ? sql`${expr} < ${w.to.toISOString()}::timestamptz` : sql`true`})`;
+  const [r] = await db.select({
+    shipped: sql<number>`count(*) filter (where ${orders.shipStatus} <> 'cancelled' and ${inWin(shippedCol)})::int`,
+    delivered: sql<number>`count(*) filter (where ${orders.shipStatus} = 'delivered' and ${inWin(orders.deliveredAt)})::int`,
+    deliveredPaise: sql<string>`coalesce(sum(${orders.total}) filter (where ${orders.shipStatus} = 'delivered' and ${inWin(orders.deliveredAt)}), 0)`,
+    rto: sql<number>`count(*) filter (where ${orders.shipStatus} in ('rto', 'rto_transit', 'returned') and ${inWin(orders.shipStatusAt)})::int`,
+    ofd: sql<number>`count(*) filter (where ${orders.ofdAt} is not null and ${inWin(orders.ofdAt)})::int`,
+    ndr: sql<number>`count(*) filter (where ${orders.ndrAt} is not null and ${inWin(orders.ndrAt)})::int`,
+    inTransit: sql<number>`count(*) filter (where ${orders.shipStatus} = 'in_transit')::int`,
+    pickup: sql<number>`count(*) filter (where ${orders.shipStatus} = 'pickup_pending')::int`,
+    outNow: sql<number>`count(*) filter (where ${orders.shipStatus} = 'out_for_delivery')::int`,
+    ndrNow: sql<number>`count(*) filter (where ${orders.shipStatus} = 'ndr')::int`,
+  }).from(orders).where(and(eq(orders.storeId, storeId), isNotNull(orders.shipStatus), gt(orders.createdAt, new Date(Date.now() - 400 * 86400_000))));
+  return {
+    shipped: r?.shipped ?? 0, delivered: r?.delivered ?? 0, deliveredPaise: Number(r?.deliveredPaise ?? 0), rto: r?.rto ?? 0,
+    ofd: r?.ofd ?? 0, ndr: r?.ndr ?? 0, inTransit: r?.inTransit ?? 0, pickup: r?.pickup ?? 0, outNow: r?.outNow ?? 0, ndrNow: r?.ndrNow ?? 0,
+  };
 }
 
 /** Total value of the delivered orders in the window (paise). */

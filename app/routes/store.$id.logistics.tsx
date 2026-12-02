@@ -10,7 +10,7 @@ import { requireStore, requireViewer } from "~/lib/auth.server";
 import { labelSummary } from "~/lib/labels-batch.server";
 import { COURIERS, type CourierInfo } from "~/lib/courier-catalog";
 import { env } from "~/lib/env.server";
-import { arrangeCouriers, connectCourier, courierAccountsFor, courierPerformance, deliveredValue, disconnectCourier, labelPerformance, shipmentList, shipmentSummary, syncStoreShipments, type DateWindow } from "~/lib/logistics.server";
+import { arrangeCouriers, connectCourier, courierAccountsFor, courierPerformance, disconnectCourier, shipmentActivity, labelPerformance, shipmentList, shipmentSummary, syncStoreShipments, type DateWindow } from "~/lib/logistics.server";
 import { addDays, rangeLabel, resolveRange } from "~/lib/dates";
 import { RangePicker } from "~/components/Overview";
 import { reattemptOrders } from "~/lib/ofd-calls.server";
@@ -37,9 +37,9 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
   const q = url.searchParams.get("q") ?? "";
   const page = Math.max(1, Number(url.searchParams.get("page")) || 1);
   const per = Number(url.searchParams.get("per")) || 10;
-  const [accounts, summary, performance, list, labels, byLabel, deliveredPaise] = await Promise.all([
+  const [accounts, summary, performance, list, labels, byLabel, activity] = await Promise.all([
     courierAccountsFor(store.id), shipmentSummary(store.id, window),
-    courierPerformance(store.id, window), shipmentList(store.id, { filter, q, page, window, per }), labelSummary(store.id), labelPerformance(store.id, window), deliveredValue(store.id, window),
+    courierPerformance(store.id, window), shipmentList(store.id, { filter, q, page, window, per }), labelSummary(store.id), labelPerformance(store.id, window), shipmentActivity(store.id, window),
   ]);
   return json({
     storeId: store.id,
@@ -61,7 +61,7 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
       secret: a.courier === "shipnex" || a.courier === "shiprocket" ? a.creds.token ?? null : null,
       lastSyncAt: a.lastSyncAt?.toISOString() ?? null,
     })),
-    summary, deliveredPaise,
+    summary, activity,
     labels: { ...labels, on: accounts.some((a) => (a.courier === "delhivery" || a.courier === "shiprocket") && a.status === "connected" && !a.creds.viaShopify) },
     performance, byLabel, range, rangeText: rangeLabel(range),
     shipments: { filter, q, page, per: list.per, total: list.total, hasMore: list.hasMore, rows: list.rows.map((r) => ({ ...r, at: r.at?.toISOString() ?? null, createdAt: r.createdAt.toISOString(), labelAt: r.labelAt?.toISOString() ?? null, reattemptAt: r.reattemptAt?.toISOString() ?? null })) },
@@ -195,24 +195,24 @@ export default function Logistics() {
 function Overview({ d, total, canBook, onGear }: { d: D; total: number; canBook: boolean; onGear: () => void }) {
   const [sp, setSp] = useSearchParams();
   const s = d.summary;
-  const delivered = s.delivered ?? 0;
-  const rto = (s.rto ?? 0) + (s.rto_transit ?? 0) + (s.returned ?? 0);
-  const done = delivered + rto;
-  // Share of all shipments in the range (6 delivered of 130 shipped = 4.62%)
-  const rate = (n: number) => (total ? `${(Math.round((n / total) * 10000) / 100).toLocaleString("en-IN", { maximumFractionDigits: 2 })}%` : "–");
+  const a = d.activity;
+  const done = a.delivered + a.rto;
+  // Of the parcels that finished in this range (delivered or RTO on these dates), what share went each way
+  const rate = (n: number) => (done ? `${(Math.round((n / done) * 10000) / 100).toLocaleString("en-IN", { maximumFractionDigits: 2 })}%` : "–");
   const base = storePath(d.storeId);
   const revalidator = useRevalidator();
   const nav = useNavigation();
   const syncing = nav.state === "submitting" && nav.formData?.get("intent") === "sync";
-  void sp; void setSp;
+  void sp; void setSp; void total;
   const showNdr = () => { const n = new URLSearchParams(sp); n.set("ship", "ndr"); n.delete("page"); setSp(n, { preventScrollReset: true }); document.getElementById("shipments")?.scrollIntoView({ behavior: "smooth" }); };
+  const n = (x: number) => x.toLocaleString("en-IN");
   const cells = [
-    { label: "Shipments", value: total.toLocaleString("en-IN"), sub: d.rangeText },
-    { label: "Delivered", value: rate(delivered), sub: delivered ? `${delivered.toLocaleString("en-IN")} orders · ₹${Math.round(d.deliveredPaise / 100).toLocaleString("en-IN")}` : "No results yet", tone: delivered ? "text-[#067647]" : "" },
-    { label: "RTO", value: rate(rto), sub: rto ? `${rto.toLocaleString("en-IN")} orders` : "No results yet", tone: done && rto / done > 0.2 ? "text-[#b42318]" : "" },
-    { label: "In transit", value: (s.in_transit ?? 0).toLocaleString("en-IN"), sub: s.pickup_pending ? `+${s.pickup_pending.toLocaleString("en-IN")} awaiting pickup` : "On the way" },
-    { label: "Out for delivery", value: (s.out_for_delivery ?? 0).toLocaleString("en-IN"), sub: "With the delivery agent", tone: s.out_for_delivery ? "text-[#3538cd]" : "" },
-    { label: "NDR", value: (s.ndr ?? 0).toLocaleString("en-IN"), sub: s.ndr ? "Delivery failed · re-attempt" : "No failed deliveries", tone: s.ndr ? "text-[#b54708]" : "", onClick: s.ndr ? showNdr : undefined },
+    { label: "Shipped", value: n(a.shipped), sub: `Got an AWB · ${d.rangeText}` },
+    { label: "Delivered", value: n(a.delivered), sub: a.delivered ? `₹${Math.round(a.deliveredPaise / 100).toLocaleString("en-IN")} · ${rate(a.delivered)} of finished` : "None on these dates", tone: a.delivered ? "text-[#067647]" : "" },
+    { label: "RTO", value: n(a.rto), sub: a.rto ? `${rate(a.rto)} of finished` : "None on these dates", tone: done && a.rto / done > 0.2 ? "text-[#b42318]" : "" },
+    { label: "In transit", value: n(a.inTransit), sub: a.pickup ? `Right now · +${n(a.pickup)} awaiting pickup` : "Right now" },
+    { label: "Out for delivery", value: n(a.ofd), sub: a.outNow ? `${n(a.outNow)} still out right now` : "Went out on these dates", tone: a.ofd ? "text-[#3538cd]" : "" },
+    { label: "NDR", value: n(a.ndr), sub: a.ndrNow ? `${n(a.ndrNow)} waiting for re-attempt now` : "Failed deliveries on these dates", tone: a.ndr ? "text-[#b54708]" : "", onClick: a.ndrNow ? showNdr : undefined },
   ];
   const accById = new Map(d.accounts.map((a) => [a.id, a]));
   return (
