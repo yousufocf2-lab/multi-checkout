@@ -8,7 +8,7 @@ import type { AccountSettings, TrackStep } from "~/lib/customer-accounts";
 import type { AccountActionData } from "~/lib/account-pages.server";
 import type { WidgetConfig } from "./msg91-widget";
 
-type StoreInfo = { name: string; logo: string | null; color: string; home: string; account: string; support: string | null; favicon?: string };
+export type StoreInfo = { name: string; logo: string | null; color: string; home: string; account: string; support: string | null; favicon?: string };
 
 const rgb = (hex: string) => {
   const m = hex.replace("#", "").match(/^([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i);

@@ -17,7 +17,7 @@ import type { ShopContext } from "./storefront.server";
 
 const str = (fd: FormData, k: string, max = 120) => String(fd.get(k) ?? "").replace(/\s+/g, " ").trim().slice(0, max);
 
-function storeInfo(ctx: ShopContext) {
+export function storeInfo(ctx: ShopContext) {
   const s = ctx.store;
   const settings = (ctx.look?.data?.settings ?? null) as Record<string, unknown> | null;
   const logo = (typeof settings?.logo === "string" && settings.logo) || s.logoUrl;

@@ -726,6 +726,15 @@ export default function Checkout() {
   // Pincode: state appears instantly from the prefix, city follows from the lookup
   const auto = useRef<{ city: string; state: string }>({ city: "", state: "" });
   const [pinStatus, setPinStatus] = useState<"idle" | "loading" | "ok" | "unknown">("idle");
+  const [eta, setEta] = useState<string | null>(null); // "Delivery by" date from the courier's lane time
+  useEffect(() => {
+    setEta(null);
+    if (!/^\d{6}$/.test(c.pincode) || !cxCfg?.s) return;
+    const ctrl = new AbortController();
+    fetch(`${base}/api/eta/${c.pincode}?s=${encodeURIComponent(cxCfg.s)}`, { signal: ctrl.signal })
+      .then((r) => r.json()).then((d: { by: string | null }) => setEta(d.by)).catch(() => {});
+    return () => ctrl.abort();
+  }, [c.pincode]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
     if (!/^\d{6}$/.test(c.pincode)) { setPinStatus("idle"); return; }
     const fill = (city: string | null, state: string | null) =>
@@ -959,6 +968,7 @@ export default function Checkout() {
         {pinStatus === "loading" && <span className="absolute right-3 top-3 text-ink-faint"><Spinner /></span>}
         {pinStatus === "ok" && <span className="absolute right-3 top-2.5 text-good" aria-label="PIN code found">✓</span>}
       </div>
+      {eta && <p className="mt-1 flex items-center gap-1.5 text-[12.5px] font-medium text-good">🚚 Delivery by {new Date(`${eta}T00:00:00Z`).toLocaleDateString("en-IN", { timeZone: "UTC", weekday: "short", day: "numeric", month: "short" })}</p>}
     </Field>
   );
   // Restaurant takeaway / dine-in: just who's ordering, no address
