@@ -1841,3 +1841,22 @@ export const aiUsage = pgTable("ai_usage", {
   cacheRead: bigint("cache_read", { mode: "number" }).notNull().default(0),
   cacheWrite: bigint("cache_write", { mode: "number" }).notNull().default(0),
 }, (t) => ({ pk: primaryKey({ columns: [t.storeId, t.day] }) }));
+
+/** Courier tickets from the delivery-day calls: the caller's note, the AI's English version (≤300 chars per part), status. */
+export const ofdTickets = pgTable("ofd_tickets", {
+  id: serial("id").primaryKey(),
+  storeId: integer("store_id").notNull().references(() => stores.id, { onDelete: "cascade" }),
+  orderId: text("order_id").notNull().references(() => orders.id, { onDelete: "cascade" }),
+  memberId: integer("member_id"),
+  actor: text("actor").notNull(),
+  original: text("original").notNull(),
+  parts: jsonb("parts").$type<string[]>().notNull().default([]),
+  status: text("status").$type<"open" | "raised" | "solved">().notNull().default("open"),
+  courierTicket: text("courier_ticket"),
+  raisedBy: text("raised_by"),
+  raisedAt: timestamp("raised_at", { withTimezone: true }),
+  solvedBy: text("solved_by"),
+  solvedReason: text("solved_reason"),
+  solvedAt: timestamp("solved_at", { withTimezone: true }),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+}, (t) => [index("ofd_tickets_store_idx").on(t.storeId, t.status, t.createdAt), index("ofd_tickets_order_idx").on(t.orderId)]);

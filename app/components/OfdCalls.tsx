@@ -7,6 +7,7 @@ import { Icon } from "~/components/Icons";
 import { RangePicker } from "~/components/Overview";
 import { formatINR as inr } from "~/lib/pricing";
 import { ordinal } from "~/lib/ofd";
+import { TicketBox } from "~/components/OfdTickets";
 
 type Bucket = { total: number; delivered: number; rto: number; open: number; deliveredValue: number };
 export type OfdItem = {
@@ -16,6 +17,7 @@ export type OfdItem = {
   call: string | null; callAt: string | null; callBy: string | null; followUpAt: string | null; followNote?: string | null; assignee: string | null; tab: string;
   log: { at: string; by: string; text: string }[];
   waReply?: { text: string; at: string; flag: boolean } | null;
+  tickets?: number;
 };
 export type OfdData = {
   me: number | null; counts: Record<string, number>; team: { id: number; name: string; you: boolean }[]; items: OfdItem[];
@@ -291,7 +293,7 @@ function OfdSheet({ items, startId, team, manager, onClose, onToast }: { items: 
 
 function OfdCard({ o, manager, team, onToast }: { o: OfdItem; manager: boolean; team: OfdData["team"]; onToast: (r: Res) => void }) {
   const f = useFetcher<Res>();
-  const [panel, setPanel] = useState<null | "follow" | "deny">(null);
+  const [panel, setPanel] = useState<null | "follow" | "deny" | "ticket">(null);
   const [note, setNote] = useState("");
   useEffect(() => { if (f.state === "idle" && f.data) { onToast(f.data); if (f.data.ok) setPanel(null); } }, [f.state, f.data]); // eslint-disable-line react-hooks/exhaustive-deps
   const busy = f.state !== "idle";
@@ -332,9 +334,11 @@ function OfdCard({ o, manager, team, onToast }: { o: OfdItem; manager: boolean; 
           <button type="button" disabled={busy} onClick={() => send("ofd-ready")} className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-[#067647] px-3 text-[13px] font-semibold text-white hover:bg-[#05603a] disabled:opacity-60"><Icon name="check" className="h-4 w-4" />Ready</button>
           <button type="button" disabled={busy} onClick={() => setPanel(panel === "follow" ? null : "follow")} className={`inline-flex h-9 items-center gap-1.5 rounded-lg px-3 text-[13px] font-semibold shadow-[inset_0_0_0_1px_#c7d7fe] ${panel === "follow" ? "bg-[#eef0fe] text-[#3442b8]" : "bg-white text-[#3442b8] hover:bg-[#f5f7ff]"}`}><Icon name="clock" className="h-4 w-4" />Follow-up</button>
           <button type="button" disabled={busy} onClick={() => setPanel(panel === "deny" ? null : "deny")} className={`inline-flex h-9 items-center gap-1.5 rounded-lg px-3 text-[13px] font-semibold shadow-[inset_0_0_0_1px_#fecdca] ${panel === "deny" ? "bg-[#fdeceb] text-[#b42318]" : "bg-white text-[#b42318] hover:bg-[#fff5f4]"}`}><Icon name="close" className="h-4 w-4" />Denied</button>
+          <button type="button" disabled={busy} onClick={() => setPanel(panel === "ticket" ? null : "ticket")} className={`inline-flex h-9 items-center gap-1.5 rounded-lg px-3 text-[13px] font-semibold shadow-[inset_0_0_0_1px_#d0d5dd] ${panel === "ticket" ? "bg-[#f2f4f7] text-ink" : "bg-white text-ink hover:bg-[#f9fafb]"}`}><Icon name="sparkle" className="h-4 w-4" />Ticket{o.tickets ? <span className="num rounded bg-[#fef0c7] px-1 text-[11px] text-[#93370d]">{o.tickets}</span> : null}</button>
         </div>
       )}
-      {panel && (
+      {panel === "ticket" && <TicketBox orderId={o.id} onToast={onToast} onClose={() => setPanel(null)} />}
+      {panel && panel !== "ticket" && (
         <div className="cl-in min-w-0 space-y-2 rounded-lg bg-[#f9fafb] p-3">
           <input value={note} onChange={(e) => setNote(e.target.value)} maxLength={200} placeholder={panel === "follow" ? "Note: what did the customer say? (optional)" : "Note (optional)"} className="input h-9 w-full text-[13px] max-sm:text-[16px]" />
           {panel === "follow" ? (

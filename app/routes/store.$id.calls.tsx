@@ -29,6 +29,8 @@ import {
 } from "~/lib/abandoned-calls.server";
 import { searchDraftProducts } from "~/lib/drafts.server";
 import { OFD_TABS, ofdBoard, ofdCallersFor, reassignOfd, reattemptOrders, recordOfdCall, syncOfdNow, type OfdTab } from "~/lib/ofd-calls.server";
+import { createTicket, ticketBoard, updateTicket, TICKET_FILTERS, type TicketFilter } from "~/lib/ofd-tickets.server";
+import { TicketList } from "~/components/OfdTickets";
 import { OfdCalls } from "~/components/OfdCalls";
 
 /** The caller's own team-member id, or null for the owner / managers (they see everything). */
@@ -62,6 +64,12 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
   const modes = { orders: manager || me !== null, abandoned: manager || abMe !== null, ofd: manager || ofdMe !== null };
   if (!modes.orders && !modes.abandoned && !modes.ofd) throw new Response("Not allowed", { status: 403 });
   const query = (sp.get("q") ?? "").trim().slice(0, 100);
+  // Courier tickets written on delivery-day calls (everyone with delivery-day calls sees all of them)
+  if (sp.get("mode") === "tickets" && modes.ofd) {
+    const filter = (TICKET_FILTERS as string[]).includes(sp.get("t") ?? "") ? (sp.get("t") as TicketFilter) : "open";
+    const tickets = await ticketBoard(store, filter, query);
+    return json({ mode: "tickets" as const, modes, manager, capped: !isPrincipal(viewer), filter, query, tickets });
+  }
   // Out for delivery calling: Ready / Follow-up / Denied, NDR re-attempts and the delivery outcome charts
   if ((sp.get("mode") === "ofd" && modes.ofd) || (!modes.orders && !modes.abandoned)) {
     const ofdTab = (OFD_TABS as readonly string[]).includes(sp.get("tab") ?? "") ? (sp.get("tab") as OfdTab) : "to_call";
@@ -128,6 +136,14 @@ export async function action({ request, params }: ActionFunctionArgs) {
       return out("error" in r ? { error: r.error } : { ok: r.ok });
     }
     if (intent === "ofd-sync") return out(await syncOfdNow(store, ofdMe));
+    if (intent === "ofd-ticket") {
+      const r = await createTicket(store, id, ofdMe, by, String(fd.get("note") ?? ""));
+      return "error" in r ? out({ error: r.error }) : json({ ok: r.ok, error: null, ticket: r.ticket });
+    }
+    if (intent === "ofd-ticket-raise" || intent === "ofd-ticket-solve" || intent === "ofd-ticket-reopen") {
+      const act = intent === "ofd-ticket-raise" ? "raise" : intent === "ofd-ticket-solve" ? "solve" : "reopen";
+      return out(await updateTicket(store, Number(fd.get("ticketId")), by, act, String(fd.get("courierTicket") ?? "")));
+    }
     if (intent === "ofd-reassign") {
       if (!ofdManager) return out({ error: "Only the owner or a manager can reassign." });
       return out(await reassignOfd(store, id, Number(fd.get("member"))));
@@ -263,8 +279,9 @@ const ago = (iso: string) => {
 const at = (iso: string) => new Date(iso).toLocaleString("en-IN", { timeZone: "Asia/Kolkata", day: "numeric", month: "short", hour: "numeric", minute: "2-digit" });
 
 /** Orders / Abandoned checkouts switch, for people on both calling teams (and the owner). */
-function ModeSwitch({ mode, modes }: { mode: "orders" | "abandoned" | "ofd"; modes: { orders: boolean; abandoned: boolean; ofd: boolean } }) {
-  const list = ([["orders", "Orders", "?"], ["abandoned", "Abandoned checkouts", "?mode=abandoned"], ["ofd", "Out for delivery", "?mode=ofd"]] as const).filter(([id]) => modes[id]);
+function ModeSwitch({ mode, modes }: { mode: "orders" | "abandoned" | "ofd" | "tickets"; modes: { orders: boolean; abandoned: boolean; ofd: boolean } }) {
+  const list = ([["orders", "Orders", "?"], ["abandoned", "Abandoned checkouts", "?mode=abandoned"], ["ofd", "Out for delivery", "?mode=ofd"], ["tickets", "Tickets", "?mode=tickets"]] as const)
+    .filter(([id]) => modes[id === "tickets" ? "ofd" : id]);
   if (list.length < 2) return null;
   return <nav aria-label="Calling" className="inline-flex max-w-full overflow-x-auto rounded-xl bg-black/[.05] p-1">
     {list.map(([id, label, to]) => (
@@ -277,7 +294,23 @@ export default function Calls() {
   const data = useLoaderData<typeof loader>();
   if (data.mode === "abandoned") return <AbandonedPage d={data} />;
   if (data.mode === "ofd") return <OfdPage d={data} />;
+  if (data.mode === "tickets") return <TicketsPage d={data} />;
   return <OrdersPage d={data} />;
+}
+
+function TicketsPage({ d }: { d: Extract<ReturnType<typeof useLoaderData<typeof loader>>, { mode: "tickets" }> }) {
+  const [toast, setToast] = useState<{ ok?: string | null; error?: string | null } | null>(null);
+  useEffect(() => { if (!toast) return; const t = setTimeout(() => setToast(null), 3500); return () => clearTimeout(t); }, [toast]);
+  return (
+    <div className="mx-auto w-full max-w-6xl space-y-5 pb-8">
+      <style>{CSS}</style>
+      <ModeSwitch mode="tickets" modes={d.modes} />
+      <TicketList data={d.tickets} filter={d.filter} query={d.query} onToast={setToast} />
+      {toast && (toast.ok || toast.error) && (
+        <div className={`cl-pop fixed bottom-5 left-1/2 z-[80] max-w-[90vw] -translate-x-1/2 rounded-lg px-3.5 py-2 text-[13px] font-medium text-white shadow-lg ${toast.error ? "bg-[#b42318]" : "bg-[#1a1a1a]"}`} role="status">{toast.error ?? toast.ok}</div>
+      )}
+    </div>
+  );
 }
 
 function OfdPage({ d }: { d: Extract<ReturnType<typeof useLoaderData<typeof loader>>, { mode: "ofd" }> }) {

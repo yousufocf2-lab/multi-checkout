@@ -60,6 +60,7 @@ const bucket = sql<OfdTab>`case
   else 'to_call' end`;
 
 import { ordinal } from "./ofd";
+import { openTicketsFor } from "./ofd-tickets.server";
 export { ordinal };
 
 /**
@@ -109,7 +110,7 @@ export async function ofdBoard(store: Store, me: number | null, tab: OfdTab, fro
     // Fresh parcels (1st attempt) first, then 2nd, 3rd… attempts
     .orderBy(asc(orders.ofdAttempts), tab === "follow_up" ? sql`${orders.ofdFollowUpAt} asc nulls last` : desc(orders.ofdAt), desc(orders.id)).limit(200);
 
-  const stats = await ofdStats(store.id, me, from, to);
+  const [stats, tickets] = await Promise.all([ofdStats(store.id, me, from, to), openTicketsFor(store.id, rows.map((r) => r.id))]);
   return {
     me, counts, stats,
     team: team.map((t) => ({ ...t, you: t.id === me })),
@@ -125,6 +126,7 @@ export async function ofdBoard(store: Store, me: number | null, tab: OfdTab, fro
       log: ((r.timeline ?? []) as OrderEvent[]).slice(-3).reverse(),
       // The customer's answer to today's WhatsApp check ("Koi call nahi aaya"…); flag = escalate to the courier
       waReply: r.wa?.reply && r.ofdAt && r.wa.reply.at >= r.ofdAt.toISOString() ? { text: r.wa.reply.text, at: r.wa.reply.at, flag: r.wa.reply.flag } : null,
+      tickets: tickets.get(r.id) ?? 0,
     })),
   };
 }
