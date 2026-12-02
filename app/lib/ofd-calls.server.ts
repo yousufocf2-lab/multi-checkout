@@ -104,7 +104,7 @@ export async function ofdBoard(store: Store, me: number | null, tab: OfdTab, fro
     call: orders.ofdCallStatus, callAt: orders.ofdCallAt, callBy: orders.ofdCallBy, followUpAt: orders.ofdFollowUpAt, assignedTo: orders.ofdAssignedTo,
     timeline: orders.timeline, tab: bucket, wa: orders.waAlerts,
     // the caller's own note on their last follow-up ("call after 5, at work")
-    followNote: sql<string | null>`(select e.note from ofd_call_events e where e.order_id = ${orders.id} and e.outcome = 'follow_up' order by e.created_at desc limit 1)`,
+    followNote: sql<string | null>`(select e.note from ofd_call_events e where e.order_id = "orders"."id" and e.outcome = 'follow_up' order by e.created_at desc limit 1)`,
   }).from(orders).where(and(scopeFor(tab), match))
     // Fresh parcels (1st attempt) first, then 2nd, 3rd… attempts
     .orderBy(asc(orders.ofdAttempts), tab === "follow_up" ? sql`${orders.ofdFollowUpAt} asc nulls last` : desc(orders.ofdAt), desc(orders.id)).limit(200);
@@ -136,7 +136,7 @@ export async function ofdBoard(store: Store, me: number | null, tab: OfdTab, fro
 export async function ofdStats(storeId: number, me: number | null, from: Date | null, to: Date | null) {
   const scope = and(eq(orders.storeId, storeId), isNotNull(orders.ofdAt), me == null ? undefined : eq(orders.ofdAssignedTo, me),
     from ? gte(orders.ofdAt, from) : undefined, to ? lt(orders.ofdAt, to) : undefined);
-  const last = sql`(select e.outcome from ${ofdCallEvents} e where e.order_id = ${orders.id} order by e.created_at desc limit 1)`;
+  const last = sql`(select e.outcome from ${ofdCallEvents} e where e.order_id = "orders"."id" order by e.created_at desc limit 1)`;
   const rows = await db.select({
     outcome: sql<string | null>`${last}`,
     ship: orders.shipStatus,

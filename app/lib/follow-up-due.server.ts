@@ -26,12 +26,12 @@ async function scope(viewer: Viewer): Promise<{ who: SQL | undefined; ofdWho: SQ
 
 const due = sql`${orders.callStatus} = 'follow_up' and ${orders.status} in ('paid','cod_placed') and ${orders.followUpAt} <= now()
   and ${orders.followUpAt} >= now() - interval '7 days'
-  and not exists (select 1 from order_call_events e where e.order_id = ${orders.id} and e.kind in ('manual','provider') and e.created_at >= ${orders.followUpAt})`;
+  and not exists (select 1 from order_call_events e where e.order_id = "orders"."id" and e.kind in ('manual','provider') and e.created_at >= "orders"."follow_up_at")`;
 
 // Delivery-day call follow-ups: the parcel is still out (or failed) and the call-back time has come
 const ofdDue = sql`${orders.ofdCallStatus} = 'follow_up' and ${orders.shipStatus} in ('out_for_delivery','ndr')
   and ${orders.ofdFollowUpAt} <= now() and ${orders.ofdFollowUpAt} >= now() - interval '2 days'`;
-const ofdNote = sql<string | null>`(select e.note from ofd_call_events e where e.order_id = ${orders.id} and e.outcome = 'follow_up' order by e.created_at desc limit 1)`;
+const ofdNote = sql<string | null>`(select e.note from ofd_call_events e where e.order_id = "orders"."id" and e.outcome = 'follow_up' order by e.created_at desc limit 1)`;
 
 export async function dueFollowUps(viewer: Viewer) {
   const sc = await scope(viewer);
