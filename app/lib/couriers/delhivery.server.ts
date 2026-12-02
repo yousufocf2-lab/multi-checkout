@@ -1,6 +1,6 @@
 // Delhivery: token check and shipment tracking. Token = Delhivery One → Settings → API Setup.
 import type { ShipStatus } from "../rto-shield";
-import type { TrackResult } from "./common.server";
+import { istDate, type TrackResult } from "./common.server";
 
 const BASE = () => (process.env.DELHIVERY_BASE_URL || "https://track.delhivery.com").replace(/\/+$/, "");
 const headers = (token: string) => ({ Authorization: `Token ${token}`, Accept: "application/json" });
@@ -48,6 +48,13 @@ export function mapDelhivery(status: string, type: string, note = ""): ShipStatu
 }
 
 /** "Patna_Kankarbagh_D (Bihar)" → "Patna". Empty when it doesn't look like a place. */
+/** Distance in km between two points. */
+function km(a1: number, o1: number, a2: number, o2: number) {
+  const r = (d: number) => (d * Math.PI) / 180;
+  const x = Math.sin(r(a2 - a1) / 2) ** 2 + Math.cos(r(a1)) * Math.cos(r(a2)) * Math.sin(r(o2 - o1) / 2) ** 2;
+  return 12742 * Math.asin(Math.sqrt(x));
+}
+
 function hubCityOf(loc: string) {
   const c = loc.split(/[_(,]/)[0].replace(/\b(hub|dc|dpc|ipc|facility)\b/gi, "").trim();
   if (!/^[a-z][a-z .'-]{1,40}$/i.test(c)) return "";
@@ -61,9 +68,9 @@ export async function trackDelhivery(token: string, awbs: string[]): Promise<Tra
   const res = await fetch(`${BASE()}/api/v1/packages/json/?waybill=${encodeURIComponent(list.join(","))}`, { headers: headers(token), signal: AbortSignal.timeout(20_000) });
   if (res.status === 401 || res.status === 403) throw new Error("Delhivery token was rejected. Reconnect Delhivery.");
   if (!res.ok) throw new Error(`Delhivery tracking error ${res.status}`);
-  type Scan = { ScanDetail?: { Scan?: string; ScanType?: string; Instructions?: string; ScanDateTime?: string; ScannedLocation?: string } };
+  type Scan = { ScanDetail?: { Scan?: string; ScanType?: string; Instructions?: string; ScanDateTime?: string; ScannedLocation?: string; StatusCode?: string; geo_location?: { lat?: number; long?: number } } };
   const body = (await res.json().catch(() => ({}))) as { ShipmentData?: { Shipment?: {
-    AWB?: string; ExpectedDeliveryDate?: string | null; PromisedDeliveryDate?: string | null;
+    AWB?: string; ExpectedDeliveryDate?: string | null; PromisedDeliveryDate?: string | null; RTOStartedDate?: string | null;
     Status?: { Status?: string; StatusType?: string; StatusDateTime?: string; Instructions?: string; StatusLocation?: string }; Scans?: Scan[];
   } }[] };
   return (body.ShipmentData ?? []).map((d) => {
@@ -90,7 +97,28 @@ export async function trackDelhivery(token: string, awbs: string[]): Promise<Tra
     const lastNote = scans.at(-1)?.Instructions ?? "";
     const atHub = status === "in_transit" && attempts === 0 && (/^pending$/i.test(st.Status ?? "") || /reached (at )?destination|received at (destination|delivery)/i.test(lastNote));
     const hubCity = atHub ? hubCityOf(st.StatusLocation ?? scans.at(-1)?.ScannedLocation ?? "") : null;
+    // Delivery centre: where it was last sent out for delivery, or where it waits (Pending) at the destination
+    const dc = [...scans].reverse().find((x) => (x.ScanType ?? "").toUpperCase() === "UD" && /^(dispatched|pending)$/i.test(x.Scan ?? ""));
+    const hub = (dc?.ScannedLocation ?? "").split(" (")[0].trim().slice(0, 80) || null;
+    // Latest failed attempt, and why it may be fake: marked where the rider left from (never reached the customer),
+    // marked at night, or no trip out that day
+    let ndr: TrackResult["ndr"] = null;
+    if (status === "ndr") {
+      const iNdr = scans.map((x, i) => [x, i] as const).reverse().find(([x, i]) => i > lastOfd && (x.ScanType ?? "").toUpperCase() === "UD" && /^pending$/i.test(x.Scan ?? ""))?.[1] ?? -1;
+      const n = iNdr >= 0 ? scans[iNdr] : null;
+      const trip = lastOfd >= 0 ? scans[lastOfd] : null;
+      const flags: string[] = [];
+      const hour = Number((n?.ScanDateTime ?? "").slice(11, 13));
+      if (n?.ScanDateTime && (hour >= 20 || hour < 8)) flags.push("night");
+      if (n && trip && n.ScanDateTime?.slice(0, 10) !== trip.ScanDateTime?.slice(0, 10)) flags.push("no_trip_that_day");
+      const g1 = n?.geo_location, g2 = trip?.geo_location;
+      if (g1?.lat && g1.long && g2?.lat && g2.long && km(g1.lat, g1.long, g2.lat, g2.long) < 0.3) flags.push("marked_at_hub");
+      const ta = istDate(trip?.ScanDateTime), na = istDate(n?.ScanDateTime);
+      if (ta && na && na.getTime() - ta.getTime() < 20 * 60_000) flags.push("too_quick");
+      ndr = { code: n?.StatusCode ?? null, at: na, flags };
+    }
     return {
+      scanAt: istDate(scans.at(-1)?.ScanDateTime), hub, rtoStartedAt: istDate(sh.RTOStartedDate), ndr,
       awb: String(sh.AWB ?? ""), status, raw: [st.StatusType, st.Status, status === "cancelled" && CANCEL_NOTE(note) ? note : null].filter(Boolean).join(" · "),
       at: at && !isNaN(at.getTime()) ? at : null, attempts: scans.length ? attempts : undefined, ndrReason,
       edd: edd && !isNaN(edd.getTime()) ? edd : null, hubCity: atHub ? hubCity || "" : null,
@@ -242,4 +270,47 @@ export async function delhiveryPackingSlips(token: string, awbs: string[]): Prom
     }
   }
   return out;
+}
+
+/** Shipping cost estimate (rupees incl. GST) from Delhivery's rate API. ss: Delivered (forward) or RTO (out + back). */
+export async function delhiveryRate(token: string, q: { from: string; to: string; grams: number; cod: boolean; ss: "Delivered" | "RTO"; mode?: "S" | "E" }): Promise<{ ok: true; rupees: number } | { ok: false; error: string }> {
+  const u = `${BASE()}/api/kinko/v1/invoice/charges/.json?md=${q.mode ?? "S"}&ss=${q.ss}&d_pin=${q.to}&o_pin=${q.from}&cgm=${Math.max(1, Math.round(q.grams))}&pt=${q.cod ? "COD" : "Pre-paid"}`;
+  try {
+    const res = await fetch(u, { headers: headers(token), signal: AbortSignal.timeout(20_000) });
+    if (res.status === 401 || res.status === 403) return { ok: false, error: "Delhivery token was rejected" };
+    if (res.status === 429) return { ok: false, error: "rate limit" };
+    const body = (await res.json().catch(() => null)) as { total_amount?: number }[] | { error?: string } | null;
+    const row = Array.isArray(body) ? body[0] : null;
+    if (!row || typeof row.total_amount !== "number") return { ok: false, error: `No rate from Delhivery (${res.status})` };
+    return { ok: true, rupees: row.total_amount };
+  } catch (e) { return { ok: false, error: e instanceof Error ? e.message : "Delhivery rate failed" }; }
+}
+
+/** Days in transit after pickup (Delhivery's expected TAT for the lane). */
+export async function delhiveryTat(token: string, from: string, to: string, mode: "S" | "E" = "S"): Promise<number | null> {
+  try {
+    const res = await fetch(`${BASE()}/api/dc/expected_tat?origin_pin=${from}&destination_pin=${to}&mot=${mode}&pdt=B2C`, { headers: headers(token), signal: AbortSignal.timeout(8_000) });
+    const j = (await res.json().catch(() => null)) as { data?: { tat?: number } } | null;
+    const t = Number(j?.data?.tat);
+    return Number.isFinite(t) && t > 0 && t < 30 ? t : null;
+  } catch { return null; }
+}
+
+export type ScanStep = { at: string | null; status: string; note: string; place: string; type: string };
+/** Full scan history of one AWB, oldest first (tracking page). */
+export async function delhiveryScans(token: string, awb: string): Promise<{ steps: ScanStep[]; edd: string | null; destination: string | null; origin: string | null } | null> {
+  try {
+    const res = await fetch(`${BASE()}/api/v1/packages/json/?waybill=${encodeURIComponent(awb)}`, { headers: headers(token), signal: AbortSignal.timeout(12_000) });
+    if (!res.ok) return null;
+    type S = { ScanDetail?: { Scan?: string; ScanType?: string; Instructions?: string; ScanDateTime?: string; ScannedLocation?: string } };
+    const j = (await res.json().catch(() => null)) as { ShipmentData?: { Shipment?: { Scans?: S[]; ExpectedDeliveryDate?: string; PromisedDeliveryDate?: string; Destination?: string; Origin?: string } }[] } | null;
+    const sh = j?.ShipmentData?.[0]?.Shipment;
+    if (!sh) return null;
+    const steps = (sh.Scans ?? []).map((x) => x.ScanDetail ?? {}).filter((x) => x.Scan).map((x) => ({
+      at: istDate(x.ScanDateTime)?.toISOString() ?? null, status: x.Scan ?? "", note: x.Instructions ?? "", type: (x.ScanType ?? "").toUpperCase(),
+      place: hubCityOf((x.ScannedLocation ?? "").split(" (")[0]) || (x.ScannedLocation ?? "").split(/[_(]/)[0].trim(),
+    }));
+    const edd = istDate(sh.ExpectedDeliveryDate || sh.PromisedDeliveryDate);
+    return { steps, edd: edd?.toISOString() ?? null, destination: sh.Destination ?? null, origin: hubCityOf(sh.Origin ?? "") || null };
+  } catch { return null; }
 }

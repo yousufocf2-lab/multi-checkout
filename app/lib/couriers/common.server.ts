@@ -13,6 +13,20 @@ export type TrackResult = {
   edd?: Date | null;
   /** City of the delivery centre, once the parcel has reached it (before going out for delivery) */
   hubCity?: string | null;
+  /** The courier's latest scan, whatever it was (a parcel with no new scan for days is stuck) */
+  scanAt?: Date | null;
+  /** Delivery centre handling the parcel (e.g. Mumbai_TilakNagar_D) */
+  hub?: string | null;
+  /** When the courier turned it into a return (RTO) */
+  rtoStartedAt?: Date | null;
+  /** Latest failed delivery: courier code and why it looks doubtful (marked at the hub, late at night…) */
+  ndr?: { code: string | null; at: Date | null; flags: string[] } | null;
+};
+/** Courier times without a zone are India time. */
+export const istDate = (s: string | null | undefined) => {
+  if (!s || s === "null") return null;
+  const d = new Date(/[zZ]|[+-]\d\d:?\d\d$/.test(s) ? s : `${s.replace(" ", "T")}+05:30`);
+  return isNaN(d.getTime()) ? null : d;
 };
 export type TestResult = { ok: true } | { ok: false; error: string };
 

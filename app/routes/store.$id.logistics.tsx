@@ -23,6 +23,7 @@ import { cleanShipRule, shipRuleOf, type ShipRule } from "~/lib/ship-rule";
 import { callersFor } from "~/lib/calls.server";
 import { eq } from "drizzle-orm";
 import { disablePush, enablePush, pushEndpoint } from "~/lib/delhivery-push.server";
+import { pickupPin, resetShipCosts } from "~/lib/ship-cost.server";
 
 const maskEmail = (e?: string) => (e ? e.replace(/^(.{2})[^@]*/, "$1•••") : null);
 
@@ -46,6 +47,7 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
     storeId: store.id,
     labelsOk: isPrincipal(viewer), // shipping labels: owner / super admin only, never team logins
     pushOk: isPrincipal(viewer), // courier webhook token: owner / super admin only
+    pkg: { ...(store.package ?? {}), pickupPin: store.package?.pickupPin ?? (await pickupPin(store)) ?? "" },
     pushUrl: pushEndpoint(),
     me: { name: viewer.name, email: viewer.email.includes("@") ? viewer.email : "" },
     rule: shipRuleOf(store),
@@ -113,6 +115,16 @@ export async function action({ request, params }: ActionFunctionArgs) {
     await arrangeCouriers(store.id, order.map(Number).filter(Boolean), patch);
     return json<R>({ ok: "Courier order saved.", error: null });
   }
+  if (intent === "package") {
+    const n = (k: string, max: number) => { const v = Number(String(fd.get(k) ?? "").trim()); return Number.isFinite(v) && v > 0 && v <= max ? Math.round(v * 10) / 10 : undefined; };
+    const pin = String(fd.get("pickupPin") ?? "").replace(/\D/g, "");
+    if (pin && !/^[1-9]\d{5}$/.test(pin)) return json<R>({ ok: null, error: "Pickup pincode should be 6 digits." }, { status: 400 });
+    const g = n("weight", 50);
+    const pkg = { weightG: g ? Math.round(g * 1000) : undefined, l: n("l", 300), b: n("b", 300), h: n("h", 300), pickupPin: pin || undefined };
+    await db.update(stores).set({ package: pkg }).where(eq(stores.id, store.id));
+    await resetShipCosts(store.id);
+    return json<R>({ ok: "Package saved. Shipping costs will update over the next few minutes.", error: null });
+  }
   if (intent === "push-on" || intent === "push-new" || intent === "push-off") {
     if (!isPrincipal(await requireViewer(request))) return json<R>({ ok: null, error: "Only the store owner can change this." }, { status: 403 });
     if (!accountId) return json<R>({ ok: null, error: "Pick an account." }, { status: 400 });
@@ -164,7 +176,8 @@ const GROUPS: { key: string; title: string; text: string; test: (c: CourierInfo)
   { key: "more", title: "Other & Shipnex", text: "Not in the list? Add it as Other. Shipping with Shipnex? It pushes updates to us live.", test: (c) => c.id === "other" || c.kind === "push" },
 ];
 
-type Sheet = null | { tab: "couriers" | "rules" | "labels" } | { connect: string; accountId: number | null } | { catalog: true };
+type Tab = "couriers" | "rules" | "package" | "labels";
+type Sheet = null | { tab: Tab } | { connect: string; accountId: number | null } | { catalog: true };
 
 export default function Logistics() {
   const d = useLoaderData<typeof loader>();
@@ -192,7 +205,7 @@ export default function Logistics() {
         </section>
       )}
 
-      {has && <Shipments d={d} />}
+      {has && <Shipments d={d} onPackage={() => setSheet({ tab: "package" })} />}
 
       {sheet && "tab" in sheet && <SettingsSheet d={d} tab={sheet.tab} setTab={(t) => setSheet({ tab: t })} onClose={() => setSheet(null)}
         onAdd={() => setSheet({ catalog: true })} onEdit={(a) => setSheet({ connect: a.courier, accountId: a.id })} />}
@@ -385,14 +398,14 @@ function LabelDesignTable({ d }: { d: D }) {
 }
 
 /** Right-side settings: courier accounts (booking order), auto-shipping, labels. */
-function SettingsSheet({ d, tab, setTab, onClose, onAdd, onEdit }: { d: D; tab: "couriers" | "rules" | "labels"; setTab: (t: "couriers" | "rules" | "labels") => void; onClose: () => void; onAdd: () => void; onEdit: (a: Acc) => void }) {
+function SettingsSheet({ d, tab, setTab, onClose, onAdd, onEdit }: { d: D; tab: Tab; setTab: (t: Tab) => void; onClose: () => void; onAdd: () => void; onEdit: (a: Acc) => void }) {
   useEffect(() => {
     const k = (e: KeyboardEvent) => e.key === "Escape" && onClose();
     window.addEventListener("keydown", k);
     const prev = document.body.style.overflow; document.body.style.overflow = "hidden";
     return () => { window.removeEventListener("keydown", k); document.body.style.overflow = prev; };
   }, [onClose]);
-  const tabs = ([["couriers", "Couriers"], ["rules", "Auto-shipping"], ["labels", "Labels"]] as const).filter(([id]) => id !== "labels" || d.labelsOk);
+  const tabs = ([["couriers", "Couriers"], ["rules", "Auto-shipping"], ["package", "Package & rates"], ["labels", "Labels"]] as const).filter(([id]) => id !== "labels" || d.labelsOk);
   return (
     <div className="fixed inset-0 z-50 flex justify-end bg-slate-950/35" onClick={onClose}>
       <aside className="flex h-full w-full flex-col bg-white shadow-2xl sm:max-w-[34rem]" onClick={(e) => e.stopPropagation()} role="dialog" aria-modal aria-label="Shipping settings">
@@ -406,11 +419,52 @@ function SettingsSheet({ d, tab, setTab, onClose, onAdd, onEdit }: { d: D; tab: 
         <div className="flex-1 overflow-y-auto p-5">
           {tab === "couriers" && <CourierAccounts d={d} onAdd={onAdd} onEdit={onEdit} />}
           {tab === "rules" && (d.accounts.some((a) => a.books) ? <ShipRules d={d} /> : <p className="text-[13px] text-ink-soft">Connect Delhivery (with a pickup location) or Shiprocket with its login to book orders automatically.</p>)}
+          {tab === "package" && <PackageSettings d={d} />}
           {tab === "labels" && d.labelsOk && <LabelSettings d={d} />}
         </div>
       </aside>
     </div>
   );
+}
+
+/** Parcel size and pickup pincode: used for courier rates (shipping and RTO cost per order). */
+function PackageSettings({ d }: { d: D }) {
+  const f = useFetcher<R>();
+  const p = d.pkg;
+  const kg = p.weightG ? String(p.weightG / 1000) : "";
+  return (
+    <f.Form method="post" className="space-y-4">
+      <input type="hidden" name="intent" value="package" />
+      <p className="text-[12.5px] text-ink-soft">We ask Delhivery for the rate of every shipment with these, so each order shows what it cost to ship, and what it cost if it came back (RTO). Products with their own weight and size use those instead.</p>
+      <div className="grid grid-cols-2 gap-3">
+        <label className="block text-[12px]"><span className="mb-1 block font-medium">Packed weight (kg)</span><input name="weight" defaultValue={kg} inputMode="decimal" placeholder="0.5" className="input h-10" /></label>
+        <label className="block text-[12px]"><span className="mb-1 block font-medium">Pickup pincode</span><input name="pickupPin" defaultValue={p.pickupPin ?? ""} inputMode="numeric" maxLength={6} placeholder="226001" className="input h-10" /></label>
+      </div>
+      <div>
+        <span className="mb-1 block text-[12px] font-medium">Packed size (cm)</span>
+        <div className="flex items-center gap-2">
+          <input name="l" defaultValue={p.l ?? ""} inputMode="decimal" placeholder="L" aria-label="Length" className="input h-10 w-20" />×
+          <input name="b" defaultValue={p.b ?? ""} inputMode="decimal" placeholder="B" aria-label="Breadth" className="input h-10 w-20" />×
+          <input name="h" defaultValue={p.h ?? ""} inputMode="decimal" placeholder="H" aria-label="Height" className="input h-10 w-20" />
+        </div>
+        <p className="mt-1 text-[11.5px] text-ink-faint">Delhivery charges the higher of the actual weight and L × B × H ÷ 5000.</p>
+      </div>
+      <button type="submit" disabled={f.state !== "idle"} className="btn-primary h-10 px-5 text-[13px]">{f.state !== "idle" ? "Saving…" : "Save"}</button>
+      {f.data?.error && <p className="text-[12px] text-[#b42318]">{f.data.error}</p>}
+      {f.data?.ok && f.state === "idle" && <p className="text-[12px] text-[#067647]">{f.data.ok}</p>}
+    </f.Form>
+  );
+}
+
+/** Shipping cost of one shipment: forward cost, or the whole RTO cost (out + back) when it came back. */
+function CostCell({ r, onFix }: { r: { status: string | null; shipCost: number | null; rtoCost: number | null; costError: string | null }; onFix: () => void }) {
+  const rto = r.status === "rto" || r.status === "rto_transit" || r.status === "returned";
+  const rs = (p: number) => `₹${(p / 100).toLocaleString("en-IN", { maximumFractionDigits: 0 })}`;
+  if (rto && r.rtoCost != null) return <span className="font-medium text-[#b42318]" title="RTO: going out and coming back">RTO {rs(r.rtoCost)}</span>;
+  if (r.shipCost != null) return <span className="num font-medium">{rs(r.shipCost)}</span>;
+  if (r.costError && /parcel weight|pickup pincode/i.test(r.costError)) return <button type="button" onClick={onFix} title={r.costError} className="text-left text-[11.5px] font-medium text-[#b54708] hover:underline">Add LBH & weight</button>;
+  if (r.costError) return <span className="text-[11.5px] text-ink-faint" title={r.costError}>—</span>;
+  return <span className="text-[11.5px] text-ink-faint">…</span>;
 }
 
 /** The store's accounts in booking order: the first is tried first; if it fails, the next one. */
@@ -713,7 +767,7 @@ const FILTER_LABEL: Record<string, string> = { all: "All", pickup_pending: "Read
 const PER = [10, 20, 30, 50, 100];
 const when = (iso: string | null) => (iso ? new Date(iso).toLocaleString("en-IN", { timeZone: "Asia/Kolkata", day: "numeric", month: "short", hour: "numeric", minute: "2-digit" }) : "—");
 
-function Shipments({ d }: { d: D }) {
+function Shipments({ d, onPackage }: { d: D; onPackage: () => void }) {
   const [sp, setSp] = useSearchParams();
   const sh = d.shipments;
   const go = (patch: Record<string, string | null>) => {
@@ -779,6 +833,7 @@ function Shipments({ d }: { d: D }) {
                 <p className="flex justify-between gap-2 text-[13px]"><span className="num font-semibold">{r.name ?? r.id}</span><span className="flex items-center gap-1.5 font-medium"><span className={`h-1.5 w-1.5 rounded-full ${STATUS_DOT[st] ?? "bg-sky-500"}`} />{SHIP_STATUS_LABELS[st] ?? st}<AttemptBadge n={r.attempts} status={st} /></span></p>
                 {st === "ndr" && r.ndrReason && <p className="text-[11.5px] text-[#b54708]">{r.ndrReason}</p>}
                 {ndrMode && canRe(r) && <div className="mt-1.5"><ReattemptButton id={r.id} at={r.reattemptAt} /></div>}
+                <p className="flex justify-between gap-2 text-[12px]"><span className="text-ink-faint">Shipping</span><CostCell r={r} onFix={onPackage} /></p>
                 <p className="truncate text-[12px] text-ink-soft">{r.customer.firstName} {r.customer.lastName} · {r.customer.city} · {r.method === "cod" ? "COD" : r.method === "partial" ? "Partial COD" : "Prepaid"} ₹{Math.round(r.total / 100).toLocaleString("en-IN")}</p>
                 <p className="flex items-center justify-between gap-2 text-[11.5px] text-ink-faint"><span className="truncate">{accName2(r.accountId, r.courier)} · <span className="font-mono">{r.awb}</span></span><LabelChip r={r} base={storePath(d.storeId)} ok={d.labelsOk} /></p>
               </li>
@@ -788,7 +843,7 @@ function Shipments({ d }: { d: D }) {
         <div className="hidden overflow-x-auto sm:block">
           <table className="w-full min-w-[760px] text-[13px]">
             <thead><tr className="border-b border-rule bg-[#fafafa] text-left text-[11.5px] text-ink-soft">
-              {ndrMode && <th className="w-8 pl-5" />}<th className="px-5 py-2 font-medium">Order</th><th className="px-3 py-2 font-medium">Customer</th><th className="px-3 py-2 font-medium">Courier · AWB</th><th className="px-3 py-2 font-medium">Status</th><th className="px-3 py-2 font-medium">{ndrMode ? "Action" : "Label"}</th><th className="px-5 py-2 text-right font-medium">Updated</th>
+              {ndrMode && <th className="w-8 pl-5" />}<th className="px-5 py-2 font-medium">Order</th><th className="px-3 py-2 font-medium">Customer</th><th className="px-3 py-2 font-medium">Courier · AWB</th><th className="px-3 py-2 font-medium">Status</th><th className="px-3 py-2 font-medium">Shipping</th><th className="px-3 py-2 font-medium">{ndrMode ? "Action" : "Label"}</th><th className="px-5 py-2 text-right font-medium">Updated</th>
             </tr></thead>
             <tbody className="divide-y divide-rule">
               {sh.rows.map((r) => {
@@ -801,6 +856,7 @@ function Shipments({ d }: { d: D }) {
                     <td className="px-3">{accName2(r.accountId, r.courier)}<span className="block font-mono text-[11px] text-ink-faint">{r.awb}</span></td>
                     <td className="px-3"><span className="inline-flex flex-wrap items-center gap-1.5 font-medium"><span className={`h-1.5 w-1.5 rounded-full ${STATUS_DOT[st] ?? "bg-sky-500"}`} />{SHIP_STATUS_LABELS[st] ?? st}<AttemptBadge n={r.attempts} status={st} /></span>
                       {st === "ndr" && r.ndrReason ? <span className="block max-w-[220px] truncate text-[11px] text-[#b54708]" title={r.ndrReason}>{r.ndrReason}</span> : r.raw && <span className="block max-w-[200px] truncate text-[11px] text-ink-faint">{r.raw}</span>}</td>
+                    <td className="px-3"><CostCell r={r} onFix={onPackage} /></td>
                     <td className="px-3">{ndrMode ? (canRe(r) ? <ReattemptButton id={r.id} at={r.reattemptAt} /> : <span className="text-[11.5px] text-ink-faint">—</span>) : <LabelChip r={r} base={storePath(d.storeId)} ok={d.labelsOk} />}</td>
                     <td className="px-5 text-right text-[12px] text-ink-soft">{when(r.at)}</td>
                   </tr>

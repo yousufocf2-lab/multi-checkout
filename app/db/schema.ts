@@ -77,6 +77,8 @@ export const teamMembers = pgTable(
     expiresAt: timestamp("expires_at", { withTimezone: true }),
     active: boolean("active").notNull().default(true),
     createdBy: text("created_by"),
+    salaryPaise: integer("salary_paise"), // monthly, for P&L and the member's own dashboard
+    incentivePaise: integer("incentive_paise"), // monthly incentive (rules come later)
     lastLoginAt: timestamp("last_login_at", { withTimezone: true }),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   },
@@ -371,6 +373,8 @@ export const stores = pgTable("stores", {
   timezone: text("timezone").notNull().default("Asia/Kolkata"),
   unitSystem: text("unit_system").$type<"metric" | "imperial">().notNull().default("metric"),
   weightUnit: text("weight_unit").$type<"kg" | "g" | "lb" | "oz">().notNull().default("kg"),
+  package: jsonb("package").$type<PackageSize>(), // default parcel size + pickup pincode for courier rates
+  pnl: jsonb("pnl").$type<PnlSettings>(),
   // Order IDs on Growpefy Store orders: prefix + number + suffix. Numbers start at orderStart (1001); orderSeq is the last one used.
   orderPrefix: text("order_prefix").notNull().default(""),
   orderSuffix: text("order_suffix").notNull().default(""),
@@ -930,6 +934,14 @@ export type OrderLine = {
 };
 
 /** Orders placed through this checkout. Money fields are paise. */
+/** Fake-NDR check on a failed delivery: why it looks doubtful, and what the customer told the team. */
+export type NdrCheck = { flags: string[]; at: string; code?: string; verdict?: "fake" | "genuine"; by?: string; verdictAt?: string };
+/** RTO just started: the team's last-chance call. */
+export type RtoSave = { verdict?: "wants" | "refused" | "no_answer"; by?: string; at?: string };
+/** Parcel size used for courier rates: grams and centimetres, and the pickup pincode. */
+export type PackageSize = { weightG?: number; l?: number; b?: number; h?: number; pickupPin?: string };
+/** P&L settings: packing cost per shipment. */
+export type PnlSettings = { packingPaise?: number };
 export const orders = pgTable(
   "orders",
   {
@@ -972,6 +984,17 @@ export const orders = pgTable(
     ofdFollowUpAt: timestamp("ofd_follow_up_at", { withTimezone: true }),
     ofdCallAttempt: integer("ofd_call_attempt"),
     courierAccountId: integer("courier_account_id"), // which of the store's courier accounts booked / tracks it
+    // Shipping cost from the courier's rate API (estimate): forward delivery, and the whole cost if it goes RTO (out + back)
+    shipCostPaise: integer("ship_cost_paise"),
+    rtoCostPaise: integer("rto_cost_paise"),
+    shipCostError: text("ship_cost_error"),
+    shipCostAt: timestamp("ship_cost_at", { withTimezone: true }),
+    scanAt: timestamp("scan_at", { withTimezone: true }), // the courier's latest scan (stuck parcels)
+    hub: text("hub"), // delivery centre that handles it (e.g. Mumbai_TilakNagar_D)
+    rtoStartedAt: timestamp("rto_started_at", { withTimezone: true }),
+    ndrCheck: jsonb("ndr_check").$type<NdrCheck>(), // fake-NDR check: why it looks doubtful and what the customer said
+    rtoSave: jsonb("rto_save").$type<RtoSave>(), // RTO just started: last-chance call
+    metaDeliveredAt: timestamp("meta_delivered_at", { withTimezone: true }), // "Delivered" event sent to Meta
     labelPrintedAt: timestamp("label_printed_at", { withTimezone: true }), // shipping label printed from Growpefy
     labelBatch: text("label_batch"), // which print batch it was in
     labelStyle: text("label_style"), // label design on the parcel: marketplace | classic | courier (the courier's own label)
@@ -1516,6 +1539,14 @@ export const catalogVariants = pgTable(
   },
   (t) => [index("catalog_variants_item_idx").on(t.itemId), index("catalog_variants_sku_idx").on(t.storeId, t.sku)],
 );
+
+/** Courier rate quotes, cached (Delhivery allows 50 rate calls per 5 minutes). */
+export const rateQuotes = pgTable("rate_quotes", {
+  key: text("key").primaryKey(),
+  paise: integer("paise"),
+  error: text("error"),
+  at: timestamp("at", { withTimezone: true }).notNull().defaultNow(),
+});
 
 /** Categories (Shopify: collections). */
 export const catalogCategories = pgTable(

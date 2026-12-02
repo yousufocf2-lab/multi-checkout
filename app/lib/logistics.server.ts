@@ -173,6 +173,14 @@ async function saveStatus(o: Watch, r: TrackResult | null, courier?: string) {
   if (r?.edd) tracked.edd = r.edd.toISOString();
   if (r?.hubCity != null) { tracked.hubAt = now.toISOString(); if (r.hubCity) tracked.hubCity = r.hubCity; }
   if (Object.keys(tracked).length) (extra as Record<string, unknown>).waAlerts = sql`${orders.waAlerts} || ${JSON.stringify(tracked)}::jsonb`;
+  // Last scan, delivery centre and RTO start (stuck parcels, hub report card, last-chance calls)
+  if (r?.scanAt) extra.scanAt = r.scanAt;
+  if (r?.hub) extra.hub = r.hub;
+  if (r?.rtoStartedAt) extra.rtoStartedAt = r.rtoStartedAt;
+  // A new failed delivery: note why it may be fake, for the team to check with the customer
+  if (r?.status === "ndr" && r.ndr && o.shipStatus !== "ndr") extra.ndrCheck = { flags: r.ndr.flags, at: (r.ndr.at ?? now).toISOString(), ...(r.ndr.code ? { code: r.ndr.code } : {}) };
+  // Just turned into an RTO (within 2 days): last chance to save it
+  if (r?.status === "rto_transit" && o.shipStatus !== "rto_transit" && o.shipStatus !== "rto" && (!r.rtoStartedAt || now.getTime() - r.rtoStartedAt.getTime() < 48 * 3600_000)) extra.rtoSave = {};
   if (r?.status && r.status !== o.shipStatus) {
     await db.update(orders).set({ shipStatus: r.status, shipStatusRaw: r.raw.slice(0, 120), shipStatusAt: r.at ?? now, shipCheckedAt: now, ...extra, ...(courier ? { courier } : {}) }).where(eq(orders.id, o.id));
     return 1;
@@ -506,6 +514,7 @@ export async function shipmentList(storeId: number, opts: { filter: ShipFilter; 
     awb: orders.awb, courier: orders.courier, status: orders.shipStatus, raw: orders.shipStatusRaw, at: orders.shipStatusAt, createdAt: orders.createdAt,
     labelAt: orders.labelPrintedAt, labelBatch: orders.labelBatch, accountId: orders.courierAccountId,
     attempts: orders.ofdAttempts, ndrReason: orders.ndrReason, reattemptAt: orders.reattemptAt,
+    shipCost: orders.shipCostPaise, rtoCost: orders.rtoCostPaise, costError: orders.shipCostError,
   }).from(orders).where(where).orderBy(
     // Out for delivery / NDR: fresh (1st attempt) first, then 2nd, 3rd…
     ...(opts.filter === "ndr" || opts.filter === "out_for_delivery" ? [asc(orders.ofdAttempts)] : []),

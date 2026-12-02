@@ -11,6 +11,7 @@ import { WINDOW_MS, sendFollowup, sendReply, storeConversation, windowOpen } fro
 import { messaging, waReady } from "~/lib/rto.server";
 import { ownConnected } from "~/lib/wa-own.server";
 import { rupees } from "~/lib/wallet";
+import { SHIP_STATUS_LABELS, type ShipStatus } from "~/lib/rto-shield";
 import { getWallet, ratesFor } from "~/lib/wallet.server";
 
 export async function loader({ request, params }: LoaderFunctionArgs) {
@@ -38,14 +39,14 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
   let active = null as null | {
     id: number; name: string; phone: string; line: string; lastInboundAt: string | null; open: boolean; closesAt: string | null; since: string;
     messages: { id: number; direction: string; kind: string; body: string; status: string | null; sentBy: string | null; charged: number; at: string }[];
-    orders: { id: string; name: string; total: number; at: string; state: string }[];
+    orders: { id: string; name: string; total: number; at: string; state: string; ship: string | null }[];
   };
   if (cid) {
     const c = await storeConversation(store.id, cid); // only this store's conversations
     if (c) {
       const [msgs, ords] = await Promise.all([
         db.select().from(waMessages).where(eq(waMessages.conversationId, c.id)).orderBy(asc(waMessages.createdAt)).limit(500),
-        db.select({ id: orders.id, name: orders.shopifyOrderName, total: orders.total, at: orders.createdAt, status: orders.status, shippedAt: orders.shippedAt, cancelledAt: orders.cancelledAt })
+        db.select({ id: orders.id, name: orders.shopifyOrderName, total: orders.total, at: orders.createdAt, status: orders.status, shippedAt: orders.shippedAt, cancelledAt: orders.cancelledAt, ship: orders.shipStatus, awb: orders.awb })
           .from(orders)
           .where(and(eq(orders.storeId, store.id), sql`right(regexp_replace(${orders.customer}->>'phone', '\\D', '', 'g'), 10) = ${c.phone.slice(-10)}`, inArray(orders.status, ["paid", "cod_placed", "cancelled"])))
           .orderBy(desc(orders.createdAt)).limit(10).catch(() => []),
@@ -56,7 +57,7 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
         lastInboundAt: c.lastInboundAt?.toISOString() ?? null, open: windowOpen(c.lastInboundAt),
         closesAt: c.lastInboundAt ? new Date(c.lastInboundAt.getTime() + WINDOW_MS).toISOString() : null,
         messages: msgs.map((x) => ({ id: x.id, direction: x.direction, kind: x.kind, body: x.body, status: x.status, sentBy: x.sentBy, charged: x.chargedPaise, at: x.createdAt.toISOString() })),
-        orders: ords.map((o) => ({ id: o.id, name: o.name || `#${o.id.slice(-6).toUpperCase()}`, total: o.total, at: o.at.toISOString(), state: o.cancelledAt ? "Cancelled" : o.shippedAt ? "Shipped" : o.status === "paid" ? "Paid" : "COD" })),
+        orders: ords.map((o) => ({ id: o.id, name: o.name || `#${o.id.slice(-6).toUpperCase()}`, total: o.total, at: o.at.toISOString(), state: o.cancelledAt && !o.awb ? "Cancelled" : o.ship ? SHIP_STATUS_LABELS[o.ship as ShipStatus] ?? "Shipped" : o.cancelledAt ? "Cancelled" : o.shippedAt ? "Shipped" : o.status === "paid" ? "Paid" : "COD", ship: o.ship })),
       };
     }
   }
@@ -127,6 +128,8 @@ export default function Inbox() {
   const revalidator = useRevalidator();
   const [filter, setFilter] = useState<Filter>("all");
   const [showInfo, setShowInfo] = useState(true);
+  const [sheet, setSheet] = useState(false); // customer details as a full-screen sheet below xl (phones, tablets)
+  useEffect(() => setSheet(false), [d.active?.id]);
   // New messages arrive through the webhook: refresh every few seconds while the page is open
   useEffect(() => {
     const t = setInterval(() => { if (document.visibilityState === "visible" && revalidator.state === "idle") revalidator.revalidate(); }, 6000);
@@ -218,7 +221,7 @@ export default function Inbox() {
 
         {/* ---------- Thread ---------- */}
         {d.active ? (
-          <Thread key={d.active.id} d={d} showInfo={showInfo} onInfo={() => setShowInfo((v) => !v)}
+          <Thread key={d.active.id} d={d} showInfo={showInfo} onInfo={() => { if (window.matchMedia("(min-width: 1280px)").matches) setShowInfo((v) => !v); else setSheet(true); }}
             onBack={() => { const p = new URLSearchParams(params); p.delete("c"); setParams(p); }} />
         ) : (
           <div className="hidden flex-col items-center justify-center bg-paper text-center lg:flex">
@@ -231,6 +234,15 @@ export default function Inbox() {
 
         {/* ---------- Customer details ---------- */}
         {d.active && showInfo && <Details d={d} />}
+        {d.active && sheet && (
+          <div className="fixed inset-0 z-50 flex flex-col bg-surface xl:hidden" role="dialog" aria-label="Customer details">
+            <div className="flex h-14 shrink-0 items-center gap-2 border-b border-rule px-3">
+              <button type="button" onClick={() => setSheet(false)} className="grid h-9 w-9 place-items-center rounded-lg text-ink-soft hover:bg-paper" aria-label="Back"><Icon name="arrow" className="h-4 w-4 rotate-180" /></button>
+              <p className="text-[15px] font-semibold">Customer details</p>
+            </div>
+            <Details d={d} sheet />
+          </div>
+        )}
       </div>
       {!d.own && (
         <p className="px-1 text-[11.5px] text-ink-faint">
@@ -293,7 +305,7 @@ function Thread({ d, onBack, onInfo, showInfo }: { d: D; onBack: () => void; onI
         <a href={`https://wa.me/${a.phone.length === 10 ? `91${a.phone}` : a.phone}`} target="_blank" rel="noreferrer" title="Open in WhatsApp" aria-label="Open in WhatsApp"
           className="grid h-9 w-9 place-items-center rounded-lg text-ink-soft transition hover:bg-paper hover:text-ink"><Icon name="external" className="h-[18px] w-[18px]" /></a>
         <button type="button" onClick={onInfo} title="Customer details" aria-label="Customer details" aria-pressed={showInfo}
-          className={`hidden h-9 w-9 place-items-center rounded-lg transition xl:grid ${showInfo ? "bg-pine-tint text-pine" : "text-ink-soft hover:bg-paper hover:text-ink"}`}><Icon name="user" className="h-[18px] w-[18px]" /></button>
+          className={`grid h-9 w-9 place-items-center rounded-lg transition ${showInfo ? "xl:bg-pine-tint xl:text-pine" : ""} text-ink-soft hover:bg-paper hover:text-ink`}><Icon name="user" className="h-[18px] w-[18px]" /></button>
       </header>
 
       <div className="scroll-thin min-h-0 flex-1 overflow-y-auto bg-[#f4f1ec] px-4 py-5 sm:px-8"
@@ -376,13 +388,23 @@ function Thread({ d, onBack, onInfo, showInfo }: { d: D; onBack: () => void; onI
   );
 }
 
-function Details({ d }: { d: D }) {
+function Details({ d, sheet }: { d: D; sheet?: boolean }) {
   const a = d.active!;
   const [copied, setCopied] = useState(false);
   const spent = a.orders.filter((o) => o.state !== "Cancelled").reduce((s, o) => s + o.total, 0);
-  const tone: Record<string, string> = { Cancelled: "bg-red-50 text-bad", Shipped: "bg-sky-50 text-sky-800", Paid: "bg-emerald-50 text-good", COD: "bg-amber-50 text-amber-800" };
+  const tone = (o: { state: string; ship: string | null }) => {
+    if (o.state === "Cancelled" || o.ship === "cancelled") return "bg-red-50 text-bad";
+    if (o.ship === "delivered") return "bg-emerald-50 text-good";
+    if (o.ship === "rto" || o.ship === "rto_transit" || o.ship === "returned") return "bg-red-50 text-bad";
+    if (o.ship === "ndr") return "bg-orange-50 text-orange-800";
+    if (o.ship === "out_for_delivery") return "bg-violet-50 text-violet-800";
+    if (o.ship) return "bg-sky-50 text-sky-800";
+    return o.state === "Paid" ? "bg-emerald-50 text-good" : "bg-amber-50 text-amber-800";
+  };
+  const delivered = a.orders.filter((o) => o.ship === "delivered").length;
+  const rto = a.orders.filter((o) => o.ship === "rto" || o.ship === "rto_transit" || o.ship === "returned").length;
   return (
-    <aside className="scroll-thin hidden min-h-0 overflow-y-auto border-l border-rule bg-surface xl:block">
+    <aside className={sheet ? "scroll-thin min-h-0 flex-1 overflow-y-auto bg-surface" : "scroll-thin hidden min-h-0 overflow-y-auto border-l border-rule bg-surface xl:block"}>
       <div className="flex flex-col items-center border-b border-rule px-5 pb-5 pt-7 text-center">
         <Avatar name={a.name} id={a.id} size="h-20 w-20 text-2xl" />
         <p className="mt-3 text-[16px] font-semibold">{a.name || "Customer"}</p>
@@ -393,6 +415,10 @@ function Details({ d }: { d: D }) {
         <div className="mt-4 grid w-full grid-cols-2 gap-2">
           <div className="rounded-xl bg-paper px-3 py-2.5"><p className="num text-[15px] font-semibold">{a.orders.length}{a.orders.length === 10 ? "+" : ""}</p><p className="text-[11px] text-ink-faint">Orders{a.orders.some((o) => o.state === "Cancelled") ? ` · ${a.orders.filter((o) => o.state === "Cancelled").length} cancelled` : ""}</p></div>
           <div className="rounded-xl bg-paper px-3 py-2.5"><p className="num text-[15px] font-semibold">{rupees(spent)}</p><p className="text-[11px] text-ink-faint">Spent</p></div>
+          {(delivered > 0 || rto > 0) && <>
+            <div className="rounded-xl bg-paper px-3 py-2.5"><p className="num text-[15px] font-semibold text-good">{delivered}</p><p className="text-[11px] text-ink-faint">Delivered</p></div>
+            <div className="rounded-xl bg-paper px-3 py-2.5"><p className={`num text-[15px] font-semibold ${rto ? "text-bad" : ""}`}>{rto}</p><p className="text-[11px] text-ink-faint">RTO</p></div>
+          </>}
         </div>
       </div>
 
@@ -418,7 +444,7 @@ function Details({ d }: { d: D }) {
                     <span className="block truncate text-[13px] font-semibold">{o.name}</span>
                     <span className="block text-[11px] text-ink-faint">{new Date(o.at).toLocaleDateString("en-IN", { ...IST, day: "numeric", month: "short" })} · <span className="num">{rupees(o.total)}</span></span>
                   </span>
-                  <span className={`shrink-0 rounded-full px-2 py-0.5 text-[10.5px] font-semibold ${tone[o.state]}`}>{o.state}</span>
+                  <span className={`shrink-0 rounded-full px-2 py-0.5 text-[10.5px] font-semibold ${tone(o)}`}>{o.state}</span>
                 </Link>
               </li>
             ))}
