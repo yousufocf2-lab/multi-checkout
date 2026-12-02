@@ -330,6 +330,38 @@ export async function syncStoreShipments(store: Store, opts: { force?: boolean }
   return { linked, updated };
 }
 
+/** Checks these orders with their courier right now (the "Sync" button on the delivery-day calls). API couriers only. */
+export async function syncOrdersNow(store: Store, orderIds: string[]): Promise<{ checked: number; updated: number; error?: string }> {
+  if (!orderIds.length) return { checked: 0, updated: 0 };
+  const accounts = (await courierAccountsFor(store.id)).filter((a) => a.status === "connected" && courierById(a.courier)?.kind === "api" && PROVIDERS[a.courier] && !a.creds.viaShopify);
+  if (!accounts.length) return { checked: 0, updated: 0, error: "No courier connected for live tracking." };
+  const list: Watch[] = await db.select({ id: orders.id, awb: orders.awb, courier: orders.courier, gid: orders.shopifyOrderId, shipStatus: orders.shipStatus, accountId: orders.courierAccountId, orderStatus: orders.status }).from(orders)
+    .where(and(eq(orders.storeId, store.id), inArray(orders.id, orderIds.slice(0, 500)), isNotNull(orders.awb), isNotNull(orders.courier)));
+  const firstOf = new Map<string, number>();
+  for (const a of accounts) if (!firstOf.has(a.courier)) firstOf.set(a.courier, a.id);
+  let checked = 0, updated = 0, error: string | undefined;
+  for (const acc of accounts) {
+    const mine = list.filter((o) => (o.accountId && accounts.some((a) => a.id === o.accountId) ? o.accountId : firstOf.get(o.courier ?? "")) === acc.id);
+    const p = PROVIDERS[acc.courier];
+    try {
+      for (let i = 0; i < mine.length; i += p.batch) {
+        const part = mine.slice(i, i + p.batch);
+        const got = new Map((await p.track(acc.creds, part.map((o) => o.awb!))).map((r) => [r.awb, r]));
+        for (const o of part) {
+          const r = got.get(o.awb!);
+          if (!r) continue;
+          checked++;
+          updated += await saveStatus(o, r);
+        }
+      }
+    } catch (e) {
+      error = e instanceof Error ? e.message : String(e);
+      console.error(`[logistics] ${store.name} sync now:`, error);
+    }
+  }
+  return { checked, updated, error: checked ? undefined : error };
+}
+
 /** Status updates pushed by a courier (Shipnex). Matches by AWB, or by order reference to link a new AWB. */
 export async function applyPushedStatuses(storeId: number, courier: string, items: { awb: string; status: string; ref?: string; at?: string }[]) {
   let matched = 0, changed = 0;

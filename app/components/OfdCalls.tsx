@@ -68,6 +68,7 @@ export function OfdCalls({ data, tab, manager, query, range, onToast }: { data: 
             </div>
             <button type="submit" className="btn-secondary">Search</button>
           </Form>
+          <SyncButton onToast={onToast} />
         </div>
         <nav className="flex gap-1 overflow-x-auto px-3 pt-1 sm:px-4" aria-label="Delivery call status">
           {tabs.map((t) => (
@@ -93,6 +94,19 @@ export function OfdCalls({ data, tab, manager, query, range, onToast }: { data: 
       )}
       {openId && <OfdSheet key={openId} items={data.items} startId={openId} team={data.team} manager={manager} onClose={() => setOpenId(null)} onToast={onToast} />}
     </div>
+  );
+}
+
+/** Fetches the latest courier status of the open parcels (out for delivery / NDR) right now. */
+function SyncButton({ onToast }: { onToast: (r: Res) => void }) {
+  const f = useFetcher<Res>();
+  useEffect(() => { if (f.state === "idle" && f.data) onToast(f.data); }, [f.state, f.data]); // eslint-disable-line react-hooks/exhaustive-deps
+  const busy = f.state !== "idle";
+  return (
+    <button type="button" disabled={busy} onClick={() => f.submit({ intent: "ofd-sync" }, { method: "post" })} title="Get the latest status from the courier"
+      className="btn-secondary shrink-0" {...(busy ? { "data-ofd-busy": "1" } : {})}>
+      <Icon name="refresh" className={`h-4 w-4 ${busy ? "animate-spin" : ""}`} />{busy ? "Syncing…" : "Sync"}
+    </button>
   );
 }
 

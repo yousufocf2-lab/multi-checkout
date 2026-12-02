@@ -7,21 +7,21 @@ import { eq } from "drizzle-orm";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Icon } from "~/components/Icons";
 import { db, stores } from "~/db.server";
-import { can, requireStore, requireViewer } from "~/lib/auth.server";
+import { isPrincipal, requireStore, requireViewer } from "~/lib/auth.server";
 import { DEFAULT_LABEL, LABEL_SIZES, resolveLabel, type LabelConfig } from "~/lib/label-config";
 import { storePath } from "~/lib/store-code";
 
 export async function loader({ request, params }: LoaderFunctionArgs) {
   const viewer = await requireViewer(request);
   const store = await requireStore(viewer, params.id);
-  if (!can(viewer, "rto") && !can(viewer, "settings")) throw new Response("Not allowed", { status: 403 });
+  if (!isPrincipal(viewer)) throw new Response("Not allowed", { status: 403 });
   return json({ storeId: store.id, name: store.name, storeLogo: store.logoUrl, cfg: resolveLabel(store.labelConfig) });
 }
 
 export async function action({ request, params }: ActionFunctionArgs) {
   const viewer = await requireViewer(request);
   const store = await requireStore(viewer, params.id);
-  if (!can(viewer, "rto") && !can(viewer, "settings")) return json({ ok: null, error: "Not allowed" }, { status: 403 });
+  if (!isPrincipal(viewer)) return json({ ok: null, error: "Not allowed" }, { status: 403 });
   const fd = await request.formData();
   let raw: unknown = {};
   try { raw = JSON.parse(String(fd.get("cfg") ?? "{}")); } catch { return json({ ok: null, error: "Couldn't read the design." }); }

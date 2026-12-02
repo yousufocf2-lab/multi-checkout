@@ -3,7 +3,7 @@
 // attempt (2nd, 3rd…) comes back to them. Failed deliveries (NDR) can be sent for a re-attempt through the courier API.
 import { and, asc, desc, eq, gte, inArray, isNotNull, isNull, lt, notInArray, or, sql } from "drizzle-orm";
 import { db, ofdCallEvents, orders, stores, teamMembers, type OrderEvent, type Store } from "~/db.server";
-import { accountForOrder } from "./logistics.server";
+import { accountForOrder, syncOrdersNow } from "./logistics.server";
 import { delhiveryReattempt } from "./couriers/delhivery.server";
 
 export const OFD_PERM = "ofd_calls";
@@ -224,4 +224,21 @@ export async function reattemptOrders(store: Store, orderIds: string[], by: stri
   }
   if (!ok.length) return { error: skipped ? "Re-attempt works for Delhivery shipments booked through Growpefy." : "Nothing was sent." };
   return { ok: `Re-attempt requested for ${ok.length} shipment${ok.length === 1 ? "" : "s"}.${skipped ? ` ${skipped} skipped (not Delhivery).` : ""}` };
+}
+
+const lastSync = new Map<string, number>();
+/** "Sync" on delivery-day calls: fetch the latest courier status of this caller's open parcels (out for delivery / NDR). Once a minute per person. */
+export async function syncOfdNow(store: Store, me: number | null) {
+  const key = `${store.id}:${me ?? "all"}`;
+  const wait = 60_000 - (Date.now() - (lastSync.get(key) ?? 0));
+  if (wait > 0) return { error: `Just synced. Try again in ${Math.ceil(wait / 1000)}s.` };
+  lastSync.set(key, Date.now());
+  const rows = await db.select({ id: orders.id }).from(orders).where(and(
+    eq(orders.storeId, store.id), me == null ? undefined : eq(orders.ofdAssignedTo, me), isNotNull(orders.awb),
+    inArray(orders.shipStatus, ["out_for_delivery", "ndr"]), gte(orders.ofdAt, new Date(Date.now() - 30 * 86400_000)),
+  )).limit(500);
+  if (!rows.length) return { ok: "Nothing to sync" };
+  const r = await syncOrdersNow(store, rows.map((x) => x.id));
+  if (r.error) { lastSync.delete(key); return { error: r.error }; }
+  return { ok: r.updated ? `Synced: ${r.updated} parcel${r.updated === 1 ? "" : "s"} updated` : "Synced: no changes" };
 }

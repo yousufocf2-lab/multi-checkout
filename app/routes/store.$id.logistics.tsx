@@ -6,7 +6,7 @@ import { useEffect, useState } from "react";
 import { CourierLogo } from "~/components/CourierLogo";
 import { Icon } from "~/components/Icons";
 import { Notice, PasswordInput, Spinner, SubmitButton } from "~/components/ui";
-import { requireStore, requireViewer } from "~/lib/auth.server";
+import { isPrincipal, requireStore, requireViewer } from "~/lib/auth.server";
 import { labelSummary } from "~/lib/labels-batch.server";
 import { COURIERS, type CourierInfo } from "~/lib/courier-catalog";
 import { env } from "~/lib/env.server";
@@ -43,6 +43,7 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
   ]);
   return json({
     storeId: store.id,
+    labelsOk: isPrincipal(viewer), // shipping labels: owner / super admin only, never team logins
     rule: shipRuleOf(store),
     waConfirm: store.confirmEnabled && store.confirmWhatsapp,
     callers: await callersFor(store).then((l) => l.length).catch(() => 0),
@@ -228,7 +229,7 @@ function Overview({ d, total, canBook, onGear }: { d: D; total: number; canBook:
             <Icon name="refresh" className={`h-4 w-4 ${syncing ? "animate-spin" : ""}`} />{syncing ? "Syncing" : "Sync now"}
           </button>
         </Form>
-        {d.labels.on && (
+        {d.labels.on && d.labelsOk && (
           <form method="post" action={`${base}/logistics/labels`} target="_blank" onSubmit={(e) => { if (!d.labels.pending) { e.preventDefault(); return; } setTimeout(() => revalidator.revalidate(), 4000); }}>
             <button type="submit" aria-label={d.labels.pending ? `Download ${d.labels.pending} new shipping labels` : "No new labels to download"} title={d.labels.pending ? `Download ${d.labels.pending} new label${d.labels.pending === 1 ? "" : "s"}` : "Every label is printed"}
               className="relative flex h-9 w-9 items-center justify-center rounded-lg bg-white text-ink shadow-[inset_0_0_0_1px_#d4d4d4] hover:bg-paper disabled:opacity-50">
@@ -376,7 +377,7 @@ function SettingsSheet({ d, tab, setTab, onClose, onAdd, onEdit }: { d: D; tab: 
     const prev = document.body.style.overflow; document.body.style.overflow = "hidden";
     return () => { window.removeEventListener("keydown", k); document.body.style.overflow = prev; };
   }, [onClose]);
-  const tabs = [["couriers", "Couriers"], ["rules", "Auto-shipping"], ["labels", "Labels"]] as const;
+  const tabs = ([["couriers", "Couriers"], ["rules", "Auto-shipping"], ["labels", "Labels"]] as const).filter(([id]) => id !== "labels" || d.labelsOk);
   return (
     <div className="fixed inset-0 z-50 flex justify-end bg-slate-950/35" onClick={onClose}>
       <aside className="flex h-full w-full flex-col bg-white shadow-2xl sm:max-w-[34rem]" onClick={(e) => e.stopPropagation()} role="dialog" aria-modal aria-label="Shipping settings">
@@ -390,7 +391,7 @@ function SettingsSheet({ d, tab, setTab, onClose, onAdd, onEdit }: { d: D; tab: 
         <div className="flex-1 overflow-y-auto p-5">
           {tab === "couriers" && <CourierAccounts d={d} onAdd={onAdd} onEdit={onEdit} />}
           {tab === "rules" && (d.accounts.some((a) => a.books) ? <ShipRules d={d} /> : <p className="text-[13px] text-ink-soft">Connect Delhivery (with a pickup location) or Shiprocket with its login to book orders automatically.</p>)}
-          {tab === "labels" && <LabelSettings d={d} />}
+          {tab === "labels" && d.labelsOk && <LabelSettings d={d} />}
         </div>
       </aside>
     </div>
@@ -708,7 +709,7 @@ function Shipments({ d }: { d: D }) {
                 {st === "ndr" && r.ndrReason && <p className="text-[11.5px] text-[#b54708]">{r.ndrReason}</p>}
                 {ndrMode && canRe(r) && <div className="mt-1.5"><ReattemptButton id={r.id} at={r.reattemptAt} /></div>}
                 <p className="truncate text-[12px] text-ink-soft">{r.customer.firstName} {r.customer.lastName} · {r.customer.city} · {r.method === "cod" ? "COD" : r.method === "partial" ? "Partial COD" : "Prepaid"} ₹{Math.round(r.total / 100).toLocaleString("en-IN")}</p>
-                <p className="flex items-center justify-between gap-2 text-[11.5px] text-ink-faint"><span className="truncate">{accName2(r.accountId, r.courier)} · <span className="font-mono">{r.awb}</span></span><LabelChip r={r} base={storePath(d.storeId)} /></p>
+                <p className="flex items-center justify-between gap-2 text-[11.5px] text-ink-faint"><span className="truncate">{accName2(r.accountId, r.courier)} · <span className="font-mono">{r.awb}</span></span><LabelChip r={r} base={storePath(d.storeId)} ok={d.labelsOk} /></p>
               </li>
             );
           })}
@@ -729,7 +730,7 @@ function Shipments({ d }: { d: D }) {
                     <td className="px-3">{accName2(r.accountId, r.courier)}<span className="block font-mono text-[11px] text-ink-faint">{r.awb}</span></td>
                     <td className="px-3"><span className="inline-flex flex-wrap items-center gap-1.5 font-medium"><span className={`h-1.5 w-1.5 rounded-full ${STATUS_DOT[st] ?? "bg-sky-500"}`} />{SHIP_STATUS_LABELS[st] ?? st}<AttemptBadge n={r.attempts} status={st} /></span>
                       {st === "ndr" && r.ndrReason ? <span className="block max-w-[220px] truncate text-[11px] text-[#b54708]" title={r.ndrReason}>{r.ndrReason}</span> : r.raw && <span className="block max-w-[200px] truncate text-[11px] text-ink-faint">{r.raw}</span>}</td>
-                    <td className="px-3">{ndrMode ? (canRe(r) ? <ReattemptButton id={r.id} at={r.reattemptAt} /> : <span className="text-[11.5px] text-ink-faint">—</span>) : <LabelChip r={r} base={storePath(d.storeId)} />}</td>
+                    <td className="px-3">{ndrMode ? (canRe(r) ? <ReattemptButton id={r.id} at={r.reattemptAt} /> : <span className="text-[11.5px] text-ink-faint">—</span>) : <LabelChip r={r} base={storePath(d.storeId)} ok={d.labelsOk} />}</td>
                     <td className="px-5 text-right text-[12px] text-ink-soft">{when(r.at)}</td>
                   </tr>
                 );
@@ -775,9 +776,11 @@ function ReattemptButton({ id, at }: { id: string; at: string | null }) {
   );
 }
 
-function LabelChip({ r, base }: { r: { id: string; courier: string | null; awb: string | null; status: string | null; labelAt: string | null; labelBatch: string | null }; base: string }) {
+function LabelChip({ r, base, ok }: { r: { id: string; courier: string | null; awb: string | null; status: string | null; labelAt: string | null; labelBatch: string | null }; base: string; ok: boolean }) {
   if ((r.courier !== "delhivery" && r.courier !== "shiprocket") || !r.awb) return null;
   if (!r.labelAt && r.status !== "pickup_pending") return <span className="text-[11.5px] text-ink-faint">—</span>;
+  // team logins see whether it's printed, but can't open the label
+  if (!ok) return <span className={`inline-flex items-center gap-1 px-1.5 py-0.5 text-[11.5px] font-medium ${r.labelAt ? "text-[#067647]" : "text-ink-faint"}`}>{r.labelAt && <Icon name="check" className="h-3.5 w-3.5" />}{r.labelAt ? "Printed" : "Not printed"}</span>;
   return (
     <a href={`${base}/logistics/labels?order=${encodeURIComponent(r.id)}`} target="_blank" rel="noreferrer" title={r.labelAt ? `Printed${r.labelBatch ? ` · ${r.labelBatch}` : ""}. Click to reprint.` : "Not printed. Click to print."}
       className={`inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11.5px] font-medium ${r.labelAt ? "text-[#067647] hover:bg-[#e3f1ea]" : "bg-[#fff1e3] text-[#8a4b00] hover:bg-[#ffe6cc]"}`}>

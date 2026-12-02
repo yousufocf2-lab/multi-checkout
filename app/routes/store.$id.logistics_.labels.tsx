@@ -1,13 +1,14 @@
 // Shipping labels (4×6 PDF). POST = print every label not printed yet as a new batch; GET ?batch= reprints a batch,
 // GET ?order= prints one shipment's label.
 import type { ActionFunctionArgs, LoaderFunctionArgs } from "@remix-run/node";
-import { can, requireStore, requireViewer } from "~/lib/auth.server";
+import { isPrincipal, requireStore, requireViewer } from "~/lib/auth.server";
 import { previewLabel, printNewLabels, printOne, reprintBatch } from "~/lib/labels-batch.server";
 import { resolveLabel } from "~/lib/label-config";
 
 async function storeFor(request: Request, id: string | undefined) {
   const viewer = await requireViewer(request);
-  if (!can(viewer, "rto") && !can(viewer, "orders")) throw new Response("Not allowed", { status: 403 });
+  // labels are for the store owner / super admin only: team logins can never download them
+  if (!isPrincipal(viewer)) throw new Response("Not allowed", { status: 403 });
   return requireStore(viewer, id);
 }
 

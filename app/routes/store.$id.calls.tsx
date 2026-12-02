@@ -28,7 +28,7 @@ import {
   ABANDON_TABS, abandonBoard, abandonCallersFor, abandonOutcome, abandonPhone, convertAbandoned, reassignAbandoned, saveAbandonEdit, type AbandonTab,
 } from "~/lib/abandoned-calls.server";
 import { searchDraftProducts } from "~/lib/drafts.server";
-import { OFD_TABS, ofdBoard, ofdCallersFor, reassignOfd, reattemptOrders, recordOfdCall, type OfdTab } from "~/lib/ofd-calls.server";
+import { OFD_TABS, ofdBoard, ofdCallersFor, reassignOfd, reattemptOrders, recordOfdCall, syncOfdNow, type OfdTab } from "~/lib/ofd-calls.server";
 import { OfdCalls } from "~/components/OfdCalls";
 
 /** The caller's own team-member id, or null for the owner / managers (they see everything). */
@@ -127,6 +127,7 @@ export async function action({ request, params }: ActionFunctionArgs) {
       const r = await reattemptOrders(store, ids, by);
       return out("error" in r ? { error: r.error } : { ok: r.ok });
     }
+    if (intent === "ofd-sync") return out(await syncOfdNow(store, ofdMe));
     if (intent === "ofd-reassign") {
       if (!ofdManager) return out({ error: "Only the owner or a manager can reassign." });
       return out(await reassignOfd(store, id, Number(fd.get("member"))));
