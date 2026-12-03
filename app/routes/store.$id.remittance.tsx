@@ -148,7 +148,9 @@ export default function Remittance() {
       <PageHeader title="P&L Analytics" description="What every shipped order cost you and what it earned." icon="rupee"
         actions={<div className="flex items-center gap-2">
           <DownloadMenu href={`${base}/remittance/export?${params.toString()}`} />
-          {d.owner && <button type="button" onClick={() => setCosts(true)} title="Costs: product, packing, team pay" aria-label="Cost settings" className="btn-secondary pnl-gear h-9 w-9 justify-center p-0"><Icon name="settings" className="h-[18px] w-[18px]" /></button>}
+          {d.owner && <button type="button" onClick={() => setCosts(true)} title="Costs: product, packing, team pay" aria-label="Cost settings" className="pnl-gear grid h-9 w-9 place-items-center rounded-lg border border-rule-strong bg-surface text-ink-soft shadow-sm transition hover:text-ink">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden><path d="M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6Z" /><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z" /></svg>
+          </button>}
           <RangePicker current={d.range} align="right" />
         </div>} />
       <nav className="flex gap-6 border-b border-rule text-[13.5px] font-medium" aria-label="Views">
@@ -253,7 +255,7 @@ function Funnel({ d }: { d: LD }) {
   return (
     <section className="panel rise px-5 py-4" style={{ animationDelay: "240ms" }}>
       <div className="flex flex-wrap items-baseline justify-between gap-3">
-        <p className="text-[13px] text-ink-soft"><b className="num text-[20px] font-semibold text-ink">{p.shipped.toLocaleString("en-IN")}</b> shipped {d.label.toLowerCase()}</p>
+        <p className="text-[13px] text-ink-soft"><b className="num text-[20px] font-semibold text-ink">{p.shipped.toLocaleString("en-IN")}</b> shipped {/\d/.test(d.label) ? d.label : d.label.toLowerCase()}</p>
         <div className="flex flex-wrap gap-4 text-[12.5px]">
           {parts.map((x) => <span key={x.l} className="flex items-center gap-1.5"><i className="h-2 w-2 rounded-full" style={{ background: x.c }} /><span className="text-ink-soft">{x.l}</span><b className="num">{x.v.toLocaleString("en-IN")}</b><span className="num text-ink-faint">{Math.round((x.v / n) * 100)}%</span></span>)}
         </div>
