@@ -54,7 +54,7 @@ export async function remittance(storeId: number, range: Range, pay: PayFilter) 
     totals: { ...t, total: t.cod + t.prepaid, orders: t.codOrders + t.prepaidOrders },
     buckets: [...buckets.values()],
     couriers: [...byCourier.values()].sort((a, b) => b.cod + b.prepaid - (a.cod + a.prepaid)),
-    list: list.slice(0, 300),
+    list,
     listTotal: list.length,
   };
 }

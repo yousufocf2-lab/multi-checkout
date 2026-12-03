@@ -2,8 +2,8 @@
 // earned (delivered value), COD expected from the courier, and the delivered-value view (COD vs prepaid).
 import type { ActionFunctionArgs, LoaderFunctionArgs } from "@remix-run/node";
 import { json } from "@remix-run/node";
-import { Link, useFetcher, useLoaderData, useSearchParams } from "@remix-run/react";
-import { useState } from "react";
+import { Link, useFetcher, useLoaderData, useNavigate, useSearchParams } from "@remix-run/react";
+import { useEffect, useRef, useState } from "react";
 import { and, eq } from "drizzle-orm";
 import { costHistory, db, incentiveRules, stores, teamMembers, type PackItem, type PackSet } from "~/db.server";
 import { addCost, catalogCosts, istDay } from "~/lib/costs.server";
@@ -32,8 +32,21 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
   const p = url.searchParams.get("pay");
   const pay: PayFilter = p === "cod" || p === "prepaid" ? p : "all";
   const owner = isPrincipal(viewer);
-  const [rem, money, cod, products] = await Promise.all([remittance(store.id, range, pay), pnl(store, range), codIncoming(store), owner ? catalogCosts(store.id) : Promise.resolve([])]);
-  return json({ range, pay, label: rangeLabel(range), ...rem, pnl: money, cod, owner, products, today: istDay(new Date()), costAction: `${storePath(store.id)}/product-costs` });
+  const view = url.searchParams.get("view") === "delivered" ? "delivered" : "pnl";
+  // Pages of 10 by default; the store can show up to 100 at a time
+  const pg = (k: string, n: string) => {
+    const size = [10, 25, 50, 100].includes(Number(url.searchParams.get(n))) ? Number(url.searchParams.get(n)) : 10;
+    return { size, page: Math.max(1, Number(url.searchParams.get(k)) || 1) };
+  };
+  const [rem, money, cod, products] = await Promise.all([remittance(store.id, range, pay), pnl(store, range, { all: true }), codIncoming(store), owner ? catalogCosts(store.id) : Promise.resolve([])]);
+  const op = pg("op", "os"), dp = pg("dp", "ds");
+  const cut = <T,>(list: T[], p: { size: number; page: number }) => { const pages = Math.max(1, Math.ceil(list.length / p.size)); const page = Math.min(p.page, pages); return { rows: list.slice((page - 1) * p.size, page * p.size), page, pages, size: p.size, total: list.length }; };
+  const orders = cut(money.list, op), delivered = cut(rem.list, dp);
+  return json({
+    range, pay, view, label: rangeLabel(range), ...rem, list: delivered.rows, deliveredPage: { ...delivered, rows: undefined },
+    pnl: { ...money, list: orders.rows }, ordersPage: { ...orders, rows: undefined },
+    cod, owner, products, today: istDay(new Date()), costAction: `${storePath(store.id)}/product-costs`,
+  });
 }
 
 export async function action({ request, params }: ActionFunctionArgs) {
@@ -126,164 +139,182 @@ const when = (iso: string) => new Date(iso).toLocaleDateString("en-IN", { timeZo
 export default function Remittance() {
   const d = useLoaderData<typeof loader>();
   const [params] = useSearchParams();
-  const [showAll, setShowAll] = useState(false);
-  const t = d.totals;
-  const payHref = (id: string) => { const q = new URLSearchParams(params); id === "all" ? q.delete("pay") : q.set("pay", id); return `?${q}`; };
-  const rows = showAll ? d.list : d.list.slice(0, 25);
-
+  const [costs, setCosts] = useState(false);
+  const base = d.costAction.replace(/\/product-costs$/, "");
+  const tab = (v: string) => { const q = new URLSearchParams(params); v === "pnl" ? q.delete("view") : q.set("view", v); return `?${q}`; };
   return (
-    <div className="space-y-5">
-      <PageHeader title="P&L Analytics" description="What every shipped order cost you and earned: ads, shipping, RTO, packing and salaries against delivered value." icon="rupee"
-        actions={<div className="flex items-center gap-2"><DownloadMenu href={`${d.costAction.replace(/\/product-costs$/, "")}/remittance/export?${params.toString()}`} /><RangePicker current={d.range} align="right" /></div>} />
-
-      <PnlOverview d={d} />
-      <CodComing d={d} />
-      {d.owner && <PnlSettings d={d} />}
-      <PnlOrders d={d} />
-
-      <h2 className="pt-2 text-[16px] font-semibold tracking-tight">Delivered value</h2>
-
-      <div className="flex flex-wrap items-center gap-2">
-        <div className="inline-flex rounded-lg border border-rule-strong bg-surface p-0.5 shadow-sm" role="tablist" aria-label="Payment method">
-          {PAY_FILTERS.map((f) => (
-            <Link key={f.id} to={payHref(f.id)} preventScrollReset role="tab" aria-selected={d.pay === f.id}
-              className={`rounded-md px-3 py-1.5 text-[13px] font-medium transition ${d.pay === f.id ? "bg-ink text-white" : "text-ink-soft hover:text-ink"}`}>{f.label}</Link>
-          ))}
-        </div>
-        <span className="text-xs text-ink-faint">Delivered {d.label.toLowerCase()} · by delivery date</span>
-      </div>
-
-      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-        <Card label="Total delivered value" value={inr(t.total)} sub={`${t.orders.toLocaleString("en-IN")} delivered orders`} accent="#1f2a37" />
-        <Card label="COD to be remitted" value={inr(t.cod)} sub={`${t.codOrders.toLocaleString("en-IN")} COD orders${t.advance > 0 ? ` · ${inr(t.advance)} advance paid online` : ""}`} accent={COD} muted={d.pay === "prepaid"} />
-        <Card label="Prepaid (paid online)" value={inr(t.prepaid)} sub={`${t.prepaidOrders.toLocaleString("en-IN")} prepaid orders`} accent={PREPAID} muted={d.pay === "cod"} />
-        <Card label="Average delivered order" value={t.orders ? inr(t.total / t.orders) : "—"} sub={t.orders ? `COD share ${Math.round((t.cod / (t.total || 1)) * 100)}%` : "No delivered orders"} accent="#2a78d6" />
-      </div>
-
-      <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_320px]">
-        <section className="panel p-5">
-          <h2 className="mb-3 text-[15px] font-semibold">Delivered value over time</h2>
-          {t.orders ? <RevenueChart buckets={d.buckets} showAds={false} /> : <Empty />}
-        </section>
-
-        <section className="panel p-5">
-          <h2 className="mb-3 text-[15px] font-semibold">COD vs prepaid</h2>
-          {t.orders ? <Donut cod={t.cod} prepaid={t.prepaid} codOrders={t.codOrders} prepaidOrders={t.prepaidOrders} /> : <Empty />}
-        </section>
-      </div>
-
-      {d.couriers.length > 0 && (
-        <section className="panel overflow-hidden">
-          <h2 className="border-b border-rule px-5 py-3 text-[15px] font-semibold">By courier</h2>
-          <div className="overflow-x-auto">
-            <table className="w-full min-w-[560px] text-sm">
-              <thead className="text-left text-xs text-ink-soft"><tr className="border-b border-rule">
-                <th className="px-5 py-2.5 font-medium">Courier</th><th className="px-3 py-2.5 text-right font-medium">COD orders</th><th className="px-3 py-2.5 text-right font-medium">COD to remit</th>
-                <th className="px-3 py-2.5 text-right font-medium">Prepaid orders</th><th className="px-3 py-2.5 text-right font-medium">Prepaid value</th><th className="px-5 py-2.5 font-medium">Share</th>
-              </tr></thead>
-              <tbody className="divide-y divide-rule">
-                {d.couriers.map((c) => {
-                  const share = t.total ? ((c.cod + c.prepaid) / t.total) * 100 : 0;
-                  return (
-                    <tr key={c.name}>
-                      <td className="px-5 py-2.5 font-medium">{c.name}</td>
-                      <td className="num px-3 py-2.5 text-right">{c.codOrders.toLocaleString("en-IN")}</td>
-                      <td className="num px-3 py-2.5 text-right font-semibold">{inr(c.cod)}</td>
-                      <td className="num px-3 py-2.5 text-right">{c.prepaidOrders.toLocaleString("en-IN")}</td>
-                      <td className="num px-3 py-2.5 text-right">{inr(c.prepaid)}</td>
-                      <td className="px-5 py-2.5"><div className="flex items-center gap-2"><div className="h-1.5 w-24 overflow-hidden rounded-full bg-paper-sunk"><div className="h-full rounded-full bg-ink" style={{ width: `${share}%` }} /></div><span className="num text-xs text-ink-soft">{Math.round(share)}%</span></div></td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
-        </section>
-      )}
-
-      {d.list.length > 0 && (
-        <section className="panel overflow-hidden">
-          <div className="flex items-center justify-between border-b border-rule px-5 py-3">
-            <h2 className="text-[15px] font-semibold">Delivered orders <span className="font-normal text-ink-faint">{d.listTotal.toLocaleString("en-IN")}</span></h2>
-            {d.listTotal > d.list.length && <span className="text-xs text-ink-faint">Showing the latest {d.list.length}</span>}
-          </div>
-          <div className="overflow-x-auto">
-            <table className="w-full min-w-[640px] text-sm">
-              <thead className="text-left text-xs text-ink-soft"><tr className="border-b border-rule">
-                <th className="px-5 py-2.5 font-medium">Order</th><th className="px-3 py-2.5 font-medium">Delivered</th><th className="px-3 py-2.5 font-medium">Customer</th>
-                <th className="px-3 py-2.5 font-medium">Courier · AWB</th><th className="px-3 py-2.5 font-medium">Payment</th><th className="px-5 py-2.5 text-right font-medium">Amount</th>
-              </tr></thead>
-              <tbody className="divide-y divide-rule">
-                {rows.map((o) => (
-                  <tr key={o.id} className="hover:bg-paper">
-                    <td className="num px-5 py-2.5 font-medium">{o.name}</td>
-                    <td className="px-3 py-2.5 text-ink-soft">{when(o.at)}</td>
-                    <td className="px-3 py-2.5">{o.customer}<span className="block text-xs text-ink-faint">{o.city}</span></td>
-                    <td className="px-3 py-2.5 text-ink-soft">{o.courier}{o.awb ? <span className="num block text-xs text-ink-faint">{o.awb}</span> : null}</td>
-                    <td className="px-3 py-2.5"><span className="rounded-full px-2 py-0.5 text-[11px] font-semibold" style={{ background: o.method === "COD" ? "#fdf0ea" : "#e6f2ee", color: o.method === "COD" ? "#b0461a" : PREPAID }}>{o.method}</span></td>
-                    <td className="num px-5 py-2.5 text-right font-semibold">{inr(o.amount)}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-          {d.list.length > 25 && (
-            <button type="button" onClick={() => setShowAll((s) => !s)} className="w-full border-t border-rule py-2.5 text-sm font-medium text-ink-soft hover:bg-paper hover:text-ink">
-              {showAll ? "Show less" : `Show all ${d.list.length}`}
-            </button>
-          )}
-        </section>
-      )}
-
-      <p className="flex items-start gap-1.5 text-xs text-ink-faint"><Icon name="help" className="mt-px h-3.5 w-3.5 shrink-0" />
-        Worked out from your orders' delivery status. Your courier's payout can differ by its fees, COD charges and payout cycle.</p>
+    <div className="pnl space-y-5">
+      <style>{PNL_CSS}</style>
+      <PageHeader title="P&L Analytics" description="What every shipped order cost you and what it earned." icon="rupee"
+        actions={<div className="flex items-center gap-2">
+          <DownloadMenu href={`${base}/remittance/export?${params.toString()}`} />
+          {d.owner && <button type="button" onClick={() => setCosts(true)} title="Costs: product, packing, team pay" aria-label="Cost settings" className="btn-secondary pnl-gear h-9 w-9 justify-center p-0"><Icon name="settings" className="h-[18px] w-[18px]" /></button>}
+          <RangePicker current={d.range} align="right" />
+        </div>} />
+      <nav className="flex gap-6 border-b border-rule text-[13.5px] font-medium" aria-label="Views">
+        {([["pnl", "Profit & loss"], ["delivered", "Delivered value"]] as const).map(([v, l]) => (
+          <Link key={v} to={tab(v)} preventScrollReset className={`-mb-px border-b-2 pb-2.5 transition ${d.view === v ? "border-ink text-ink" : "border-transparent text-ink-soft hover:text-ink"}`}>{l}</Link>
+        ))}
+      </nav>
+      {d.view === "pnl" ? <PnlView d={d} onCosts={() => setCosts(true)} /> : <DeliveredView d={d} />}
+      {costs && d.owner && <CostsSheet d={d} onClose={() => setCosts(false)} />}
     </div>
   );
+}
+
+const PNL_CSS = `
+.pnl .rise{animation:pnlRise .5s cubic-bezier(.2,.8,.2,1) both}
+@keyframes pnlRise{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:none}}
+.pnl .lift{transition:transform .18s ease,box-shadow .18s ease}
+.pnl .lift:hover{transform:translateY(-2px);box-shadow:0 1px 2px rgba(16,24,40,.06),0 10px 24px -12px rgba(16,24,40,.25)}
+.pnl .grow{transform-origin:left;animation:pnlGrow .9s cubic-bezier(.2,.8,.2,1) both}
+@keyframes pnlGrow{from{transform:scaleX(0)}to{transform:scaleX(1)}}
+.pnl .bar-row:hover .bar-fill{filter:brightness(1.08)}
+.pnl .bar-row .bar-tip{opacity:0;transform:translateY(2px);transition:opacity .15s,transform .15s}
+.pnl .bar-row:hover .bar-tip{opacity:1;transform:none}
+.pnl tbody tr{transition:background-color .12s}
+.pnl-gear svg{transition:transform .4s ease}.pnl-gear:hover svg{transform:rotate(60deg)}
+.pnl-sheet{animation:pnlSheet .28s cubic-bezier(.2,.8,.2,1)}@keyframes pnlSheet{from{transform:translateX(24px);opacity:0}to{transform:none;opacity:1}}
+.pnl-dim{animation:pnlDim .2s ease}@keyframes pnlDim{from{opacity:0}to{opacity:1}}
+@media (prefers-reduced-motion:reduce){.pnl .rise,.pnl .grow,.pnl-sheet,.pnl-dim{animation:none}.pnl .lift:hover{transform:none}}
+`;
+
+/** Counts up to the value once (respects reduced motion). */
+function useCount(target: number, ms = 800) {
+  const [v, setV] = useState(target);
+  const first = useRef(true);
+  useEffect(() => {
+    if (typeof window === "undefined" || window.matchMedia("(prefers-reduced-motion: reduce)").matches) { setV(target); return; }
+    const from = first.current ? 0 : v;
+    first.current = false;
+    let raf = 0; const t0 = performance.now();
+    const step = (t: number) => { const k = Math.min(1, (t - t0) / ms); const e = 1 - Math.pow(1 - k, 3); setV(from + (target - from) * e); if (k < 1) raf = requestAnimationFrame(step); };
+    raf = requestAnimationFrame(step);
+    return () => cancelAnimationFrame(raf);
+  }, [target]); // eslint-disable-line react-hooks/exhaustive-deps
+  return v;
+}
+function Money({ paise, className = "" }: { paise: number; className?: string }) {
+  const v = useCount(paise);
+  return <span className={`num ${className}`}>{rp(v)}</span>;
 }
 
 type LD = ReturnType<typeof useLoaderData<typeof loader>>;
 const rp = (p: number) => inr(p / 100);
 
-/** Overview: totals, per shipped order, and a bar chart of where the money went. */
-function PnlOverview({ d }: { d: LD }) {
+function PnlView({ d, onCosts }: { d: LD; onCosts: () => void }) {
   const p = d.pnl;
-  const bars = [
-    { l: "Delivered value", v: p.revenue, c: "#0B5D4B" },
-    { l: "Product cost", v: -p.product, c: "#475467" },
-    { l: "Ads", v: -p.ads, c: "#2a78d6" },
-    { l: "Shipping (incl. RTO)", v: -p.shipping, c: "#eb6834" },
-    { l: "Packing", v: -p.packing, c: "#a15c07" },
-    { l: "Salaries", v: -p.salaries, c: "#7c3aed" },
-    { l: "Incentives", v: -p.incentives, c: "#c026d3" },
-    { l: p.profit >= 0 ? "Profit" : "Loss", v: p.profit, c: p.profit >= 0 ? "#067647" : "#d92d20" },
-  ];
-  const max = Math.max(1, ...bars.map((b) => Math.abs(b.v)));
-  const rate = p.shipped ? Math.round((p.delivered / p.shipped) * 100) : 0;
+  const cost = p.product + p.ads + p.shipping + p.packing + p.salaries + p.incentives;
+  const margin = p.revenue ? Math.round((p.profit / p.revenue) * 100) : null;
+  const missing = d.owner && (p.noProductCost > 0 || !p.pack.sets.length);
   return (
-    <div className="space-y-4">
+    <div className="space-y-5">
+      {missing && (
+        <button type="button" onClick={onCosts} className="rise flex w-full items-center gap-3 rounded-xl bg-[#fffaeb] px-4 py-3 text-left text-[13px] ring-1 ring-[#fedf89] transition hover:bg-[#fef0c7]">
+          <Icon name="alert" className="h-4 w-4 shrink-0 text-[#b54708]" />
+          <span className="flex-1 text-[#93370d]">{p.noProductCost > 0 ? `${p.noProductCost} delivered order${p.noProductCost === 1 ? " has" : "s have"} a product without a purchase cost` : "Packing costs aren't set yet"}, so profit is higher than it really is.</span>
+          <span className="font-semibold text-[#93370d]">Add costs →</span>
+        </button>
+      )}
       <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-        <Card label={p.profit >= 0 ? "Profit" : "Loss"} value={rp(p.profit)} sub={`${p.shipped.toLocaleString("en-IN")} shipped · ${p.delivered} delivered · ${p.rto} RTO · ${p.inTransit} in transit`} accent={p.profit >= 0 ? "#067647" : "#d92d20"} />
-        <Card label="Ads per shipped order" value={rp(p.perShipped.ads)} sub={p.adsError ?? `${rp(p.ads)} spent ÷ ${p.shipped} shipped`} accent="#2a78d6" />
-        <Card label="Shipping per order" value={rp(p.perShipped.shipping)} sub={`RTO cost ${rp(p.rtoLoss)}${p.missingCosts ? ` · ${p.missingCosts} without a rate yet` : ""}`} accent="#eb6834" />
-        <Card label="Salary per shipped order" value={rp(p.perShipped.salary)} sub={`${rp(p.salaries + p.incentives)} pay for ${p.days} day${p.days === 1 ? "" : "s"} · packing ${rp(p.perShipped.packing)} each`} accent="#7c3aed" />
+        <Kpi i={0} label={p.profit >= 0 ? "Profit" : "Loss"} paise={p.profit} tone={p.profit >= 0 ? "good" : "bad"} sub={margin == null ? "No delivered orders yet" : `${margin}% of delivered value`} />
+        <Kpi i={1} label="Delivered value" paise={p.revenue} sub={`${p.delivered.toLocaleString("en-IN")} delivered order${p.delivered === 1 ? "" : "s"}`} />
+        <Kpi i={2} label="Total cost" paise={cost} sub={`${rp(p.shipped ? cost / p.shipped : 0)} per shipped order`} />
+        <Kpi i={3} label="Ads per shipped order" paise={p.perShipped.ads} sub={p.adsError ?? `${rp(p.ads)} ÷ ${p.shipped.toLocaleString("en-IN")} shipped`} />
       </div>
-      <section className="panel p-5">
-        <div className="mb-4 flex flex-wrap items-baseline justify-between gap-2">
-          <h2 className="text-[15px] font-semibold">Where the money went</h2>
-          <span className="text-xs text-ink-faint">Orders shipped {d.label.toLowerCase()} · {rate}% delivered so far{p.inTransit ? ` · ${p.inTransit} still on the way` : ""}</span>
+      <Funnel d={d} />
+      <div className="grid gap-4 lg:grid-cols-[minmax(0,1.45fr)_minmax(0,1fr)]">
+        <Breakdown d={d} />
+        <div className="space-y-4">
+          <UnitEconomics d={d} />
+          <CodComing d={d} />
         </div>
-        <div className="space-y-2.5">
-          {bars.map((b) => (
-            <div key={b.l} className="grid grid-cols-[130px_minmax(0,1fr)_100px] items-center gap-3 text-[13px] sm:grid-cols-[170px_minmax(0,1fr)_110px]">
-              <span className="text-ink-soft">{b.l}</span>
-              <div className="h-6 overflow-hidden rounded-md bg-paper-sunk"><div className="h-full rounded-md" style={{ width: `${(Math.abs(b.v) / max) * 100}%`, background: b.c }} /></div>
-              <span className={`num text-right font-semibold ${b.v < 0 ? "text-[#b42318]" : ""}`}>{b.v < 0 ? "−" : ""}{rp(Math.abs(b.v))}</span>
-            </div>
-          ))}
-        </div>
-        <p className="mt-3 text-[11.5px] text-ink-faint">Ad spend is shared only across orders that shipped, so cancelled orders don't make the cost look lower. Shipping is the courier's rate for each parcel; RTO parcels count the trip out and back. Product cost counts on delivered orders only (RTO stock comes back).{p.noProductCost ? ` ${p.noProductCost} delivered order${p.noProductCost === 1 ? " has" : "s have"} a product with no cost set.` : ""}</p>
-      </section>
+      </div>
+      <PnlOrders d={d} />
     </div>
+  );
+}
+
+function Kpi({ i, label, paise, sub, tone }: { i: number; label: string; paise: number; sub: string; tone?: "good" | "bad" }) {
+  return (
+    <div className="panel lift rise px-4 py-3.5" style={{ animationDelay: `${i * 60}ms` }}>
+      <p className="text-[12px] font-medium text-ink-soft">{label}</p>
+      <Money paise={paise} className={`mt-1 block text-[26px] font-semibold tracking-tight ${tone === "good" ? "text-[#067647]" : tone === "bad" ? "text-[#b42318]" : ""}`} />
+      <p className="mt-0.5 truncate text-[12px] text-ink-faint" title={sub}>{sub}</p>
+    </div>
+  );
+}
+
+/** Shipped → delivered / RTO / in transit as one bar. */
+function Funnel({ d }: { d: LD }) {
+  const p = d.pnl;
+  const n = p.shipped || 1;
+  const parts = [{ l: "Delivered", v: p.delivered, c: "#12b76a" }, { l: "RTO", v: p.rto, c: "#f04438" }, { l: "In transit", v: p.inTransit, c: "#98a2b3" }];
+  return (
+    <section className="panel rise px-5 py-4" style={{ animationDelay: "240ms" }}>
+      <div className="flex flex-wrap items-baseline justify-between gap-3">
+        <p className="text-[13px] text-ink-soft"><b className="num text-[20px] font-semibold text-ink">{p.shipped.toLocaleString("en-IN")}</b> shipped {d.label.toLowerCase()}</p>
+        <div className="flex flex-wrap gap-4 text-[12.5px]">
+          {parts.map((x) => <span key={x.l} className="flex items-center gap-1.5"><i className="h-2 w-2 rounded-full" style={{ background: x.c }} /><span className="text-ink-soft">{x.l}</span><b className="num">{x.v.toLocaleString("en-IN")}</b><span className="num text-ink-faint">{Math.round((x.v / n) * 100)}%</span></span>)}
+        </div>
+      </div>
+      <div className="mt-3 flex h-2.5 overflow-hidden rounded-full bg-paper-sunk">
+        {parts.map((x, i) => x.v > 0 && <div key={x.l} className="grow h-full" title={`${x.l}: ${x.v}`} style={{ width: `${(x.v / n) * 100}%`, background: x.c, animationDelay: `${300 + i * 120}ms` }} />)}
+      </div>
+    </section>
+  );
+}
+
+function Breakdown({ d }: { d: LD }) {
+  const p = d.pnl;
+  const rows = [
+    { l: "Delivered value", v: p.revenue, c: "#0B5D4B" },
+    { l: "Product cost", v: -p.product, c: "#667085" },
+    { l: "Ads", v: -p.ads, c: "#2e90fa" },
+    { l: "Shipping & RTO", v: -p.shipping, c: "#f79009" },
+    { l: "Packing", v: -p.packing, c: "#b54708" },
+    { l: "Team pay", v: -(p.salaries + p.incentives), c: "#7a5af8" },
+  ];
+  const max = Math.max(1, ...rows.map((r) => Math.abs(r.v)), Math.abs(p.profit));
+  const base = p.revenue || 1;
+  return (
+    <section className="panel rise p-5" style={{ animationDelay: "300ms" }}>
+      <div className="mb-4 flex items-baseline justify-between gap-2">
+        <h2 className="text-[15px] font-semibold">Where the money went</h2>
+        <span className="text-[12px] text-ink-faint">hover a bar for its share</span>
+      </div>
+      <div className="space-y-2">
+        {rows.map((r, i) => (
+          <div key={r.l} className="bar-row grid grid-cols-[120px_minmax(0,1fr)_96px] items-center gap-3 text-[13px] sm:grid-cols-[150px_minmax(0,1fr)_110px]">
+            <span className="text-ink-soft">{r.l}</span>
+            <div className="relative h-7 rounded-md bg-paper-sunk">
+              <div className="bar-fill grow h-full rounded-md" style={{ width: `${(Math.abs(r.v) / max) * 100}%`, background: r.c, animationDelay: `${350 + i * 70}ms` }} />
+              {i > 0 && p.revenue > 0 && <span className="bar-tip pointer-events-none absolute right-2 top-1/2 -translate-y-1/2 rounded bg-ink px-1.5 py-0.5 text-[11px] font-medium text-white">{Math.round((Math.abs(r.v) / base) * 100)}% of delivered value</span>}
+            </div>
+            <span className={`num text-right font-semibold ${r.v < 0 ? "text-ink-soft" : ""}`}>{r.v < 0 ? "−" : ""}{rp(Math.abs(r.v))}</span>
+          </div>
+        ))}
+        <div className="bar-row grid grid-cols-[120px_minmax(0,1fr)_96px] items-center gap-3 border-t border-rule pt-2.5 text-[13.5px] sm:grid-cols-[150px_minmax(0,1fr)_110px]">
+          <span className="font-semibold">{p.profit >= 0 ? "Profit" : "Loss"}</span>
+          <div className="relative h-7 rounded-md bg-paper-sunk"><div className="bar-fill grow h-full rounded-md" style={{ width: `${(Math.abs(p.profit) / max) * 100}%`, background: p.profit >= 0 ? "#12b76a" : "#f04438", animationDelay: "800ms" }} /></div>
+          <Money paise={p.profit} className={`text-right font-bold ${p.profit >= 0 ? "text-[#067647]" : "text-[#b42318]"}`} />
+        </div>
+      </div>
+    </section>
+  );
+}
+
+function UnitEconomics({ d }: { d: LD }) {
+  const p = d.pnl;
+  const rows = [["Ads", p.perShipped.ads], ["Shipping & RTO", p.perShipped.shipping], ["Packing", p.perShipped.packing], ["Team pay", p.perShipped.salary]] as const;
+  return (
+    <section className="panel rise p-5" style={{ animationDelay: "360ms" }}>
+      <h2 className="mb-3 text-[15px] font-semibold">Per shipped order</h2>
+      <dl className="divide-y divide-rule text-[13px]">
+        {rows.map(([l, v]) => <div key={l} className="flex items-center justify-between py-2"><dt className="text-ink-soft">{l}</dt><dd className="num font-semibold">{rp(v)}</dd></div>)}
+      </dl>
+      {p.missingCosts > 0 && <p className="mt-2 text-[11.5px] text-ink-faint">{p.missingCosts} shipment{p.missingCosts === 1 ? "" : "s"} without a courier rate yet.</p>}
+    </section>
   );
 }
 
@@ -294,40 +325,70 @@ function CodComing({ d }: { d: LD }) {
   const day = (s: string) => s === c.today ? "Today" : new Date(`${s}T00:00:00Z`).toLocaleDateString("en-IN", { timeZone: "UTC", weekday: "short", day: "numeric", month: "short" });
   const total = c.days.reduce((a, x) => a + x.paise, 0);
   return (
-    <section className="panel p-5">
-      <div className="mb-3 flex flex-wrap items-baseline justify-between gap-2">
-        <h2 className="text-[15px] font-semibold">COD coming to you</h2>
-        <span className="text-xs text-ink-faint">Delivered COD, expected {c.cycle} day{c.cycle === 1 ? "" : "s"} after delivery · {rp(total)} in all</span>
+    <section className="panel rise p-5" style={{ animationDelay: "420ms" }}>
+      <div className="mb-3 flex items-baseline justify-between gap-2">
+        <h2 className="text-[15px] font-semibold">COD coming</h2>
+        <span className="num text-[13px] font-semibold">{rp(total)}</span>
       </div>
-      <div className="flex gap-2 overflow-x-auto pb-1">
-        {c.days.map((x) => (
-          <div key={x.day} className={`min-w-[120px] rounded-xl px-3.5 py-3 ring-1 ${x.day === c.today ? "bg-[#ecfdf3] ring-[#abefc6]" : "bg-paper ring-rule"}`}>
-            <p className="text-[12px] font-medium text-ink-soft">{day(x.day)}</p>
-            <p className="num mt-0.5 text-[17px] font-semibold">{rp(x.paise)}</p>
-            <p className="text-[11px] text-ink-faint">{x.orders} order{x.orders === 1 ? "" : "s"}</p>
-          </div>
+      <ul className="space-y-1.5 text-[13px]">
+        {c.days.slice(0, 5).map((x) => (
+          <li key={x.day} className="flex items-center justify-between rounded-lg px-2 py-1.5 transition hover:bg-paper">
+            <span className={x.day === c.today ? "font-semibold text-[#067647]" : "text-ink-soft"}>{day(x.day)}</span>
+            <span className="text-[12px] text-ink-faint">{x.orders} order{x.orders === 1 ? "" : "s"}</span>
+            <span className="num font-semibold">{rp(x.paise)}</span>
+          </li>
         ))}
-      </div>
+      </ul>
+      <p className="mt-2 text-[11px] text-ink-faint">Delivered COD, expected {c.cycle} day{c.cycle === 1 ? "" : "s"} after delivery.</p>
     </section>
   );
 }
 
-/** Product costs, packing, team salaries and incentives (owner only). */
-function PnlSettings({ d }: { d: LD }) {
-  const [tab, setTab] = useState<"products" | "packing" | "team" | null>(d.products.some((p) => p.sold > 0 && p.variants.some((v) => v.cost == null)) ? "products" : null);
+/** Product costs, packing, team pay and COD payout days, in a side sheet (owner only). */
+function CostsSheet({ d, onClose }: { d: LD; onClose: () => void }) {
+  const [tab, setTab] = useState<"products" | "packing" | "team">("products");
+  useEffect(() => { const k = (e: KeyboardEvent) => e.key === "Escape" && onClose(); window.addEventListener("keydown", k); return () => window.removeEventListener("keydown", k); }, [onClose]);
   const tabs = [["products", "Product costs"], ["packing", "Packing"], ["team", "Team pay"]] as const;
   return (
-    <section className="panel overflow-hidden">
-      <div className="flex flex-wrap items-center justify-between gap-3 px-5 py-3.5">
-        <span><span className="text-[15px] font-semibold">Costs</span><span className="block text-xs text-ink-soft">Each cost applies from its date, so price changes, raises and people leaving land on the right orders.</span></span>
-        <div className="inline-flex rounded-lg bg-black/[.05] p-0.5 text-[12.5px] font-semibold">
-          {tabs.map(([k, l]) => <button key={k} type="button" onClick={() => setTab(tab === k ? null : k)} className={`rounded-md px-3 py-1 ${tab === k ? "bg-white shadow-sm" : "text-ink-soft"}`}>{l}</button>)}
+    <div className="fixed inset-0 z-[60] flex justify-end">
+      <button type="button" aria-label="Close" onClick={onClose} className="pnl-dim absolute inset-0 bg-black/30" />
+      <aside className="pnl-sheet relative flex h-full w-full max-w-[760px] flex-col bg-surface shadow-2xl" role="dialog" aria-label="Costs">
+        <div className="flex items-center justify-between border-b border-rule px-5 py-3.5">
+          <div><h2 className="text-[16px] font-semibold">Costs</h2><p className="text-[12px] text-ink-soft">Each cost applies from its date, so price changes, raises and people leaving land on the right orders.</p></div>
+          <button type="button" onClick={onClose} aria-label="Close" className="grid h-9 w-9 place-items-center rounded-lg text-ink-soft hover:bg-paper"><Icon name="x" className="h-4 w-4" /></button>
         </div>
+        <nav className="flex gap-5 border-b border-rule px-5 text-[13px] font-medium">
+          {tabs.map(([k, l]) => <button key={k} type="button" onClick={() => setTab(k)} className={`-mb-px border-b-2 py-2.5 transition ${tab === k ? "border-ink text-ink" : "border-transparent text-ink-soft hover:text-ink"}`}>{l}</button>)}
+        </nav>
+        <div className="scroll-thin min-h-0 flex-1 overflow-y-auto">
+          {tab === "products" && <ProductCosts d={d} />}
+          {tab === "packing" && <Packing d={d} />}
+          {tab === "team" && <TeamPay d={d} />}
+        </div>
+      </aside>
+    </div>
+  );
+}
+
+/** Page through a list: rows per page and < > (search params `${k}` page, `${n}` size). */
+function Pager({ info, k, n }: { info: { page: number; pages: number; size: number; total: number }; k: string; n: string }) {
+  const [params] = useSearchParams();
+  const to = (page: number, size = info.size) => { const q = new URLSearchParams(params); q.set(k, String(page)); q.set(n, String(size)); return `?${q}`; };
+  const navigate = useNavigate();
+  const from = info.total ? (info.page - 1) * info.size + 1 : 0, till = Math.min(info.total, info.page * info.size);
+  const btn = "grid h-8 w-8 place-items-center rounded-lg ring-1 ring-rule transition hover:bg-paper";
+  return (
+    <div className="flex flex-wrap items-center justify-between gap-3 border-t border-rule px-5 py-2.5 text-[12.5px] text-ink-soft">
+      <label className="flex items-center gap-2">Rows per page
+        <select value={info.size} onChange={(e) => navigate(to(1, Number(e.target.value)), { preventScrollReset: true })} className="input h-8 w-[72px] py-0 text-[12.5px]">
+          {[10, 25, 50, 100].map((x) => <option key={x} value={x}>{x}</option>)}
+        </select></label>
+      <div className="flex items-center gap-2">
+        <span className="num">{from.toLocaleString("en-IN")}–{till.toLocaleString("en-IN")} of {info.total.toLocaleString("en-IN")}</span>
+        {info.page > 1 ? <Link to={to(info.page - 1)} preventScrollReset aria-label="Previous page" className={btn}>‹</Link> : <span className={`${btn} opacity-40`} aria-hidden>‹</span>}
+        {info.page < info.pages ? <Link to={to(info.page + 1)} preventScrollReset aria-label="Next page" className={btn}>›</Link> : <span className={`${btn} opacity-40`} aria-hidden>›</span>}
       </div>
-      {tab === "products" && <ProductCosts d={d} />}
-      {tab === "packing" && <Packing d={d} />}
-      {tab === "team" && <TeamPay d={d} />}
-    </section>
+    </div>
   );
 }
 
@@ -531,31 +592,30 @@ function MemberPay({ m, d }: { m: LD["pnl"]["team"][number]; d: LD }) {
   );
 }
 
-/** Every shipped order: revenue against its share of ads, shipping, packing and salaries. */
+/** Every shipped order: revenue against its costs (10 a page; up to 100). */
 function PnlOrders({ d }: { d: LD }) {
-  const [all, setAll] = useState(false);
-  const list = all ? d.pnl.list : d.pnl.list.slice(0, 25);
-  if (!d.pnl.list.length) return null;
-  const st = (s: string | null) => s === "delivered" ? ["Delivered", "text-[#067647]"] : s === "rto" || s === "rto_transit" || s === "returned" ? ["RTO", "text-[#b42318]"] : ["On the way", "text-ink-soft"];
+  const st = (s: string | null) => s === "delivered" ? ["Delivered", "bg-[#ecfdf3] text-[#067647]"] : s === "rto" || s === "rto_transit" || s === "returned" ? ["RTO", "bg-[#fef3f2] text-[#b42318]"] : ["On the way", "bg-paper-sunk text-ink-soft"];
+  if (!d.ordersPage.total) return null;
   return (
-    <section className="panel overflow-hidden">
-      <div className="flex items-center justify-between border-b border-rule px-5 py-3">
-        <h2 className="text-[15px] font-semibold">Order by order <span className="font-normal text-ink-faint">{d.pnl.listTotal.toLocaleString("en-IN")} shipped</span></h2>
+    <section className="panel rise overflow-hidden" style={{ animationDelay: "480ms" }}>
+      <div className="flex items-center justify-between px-5 py-3.5">
+        <h2 className="text-[15px] font-semibold">Order by order</h2>
+        <span className="text-[12px] text-ink-faint">{d.ordersPage.total.toLocaleString("en-IN")} shipped</span>
       </div>
       <div className="overflow-x-auto">
-        <table className="w-full min-w-[820px] text-[13px]">
-          <thead className="text-left text-xs text-ink-soft"><tr className="border-b border-rule">
+        <table className="w-full min-w-[860px] text-[13px]">
+          <thead className="bg-[#fafafa] text-left text-[11.5px] uppercase tracking-wide text-ink-faint"><tr className="border-y border-rule">
             <th className="px-5 py-2.5 font-medium">Order</th><th className="px-3 py-2.5 font-medium">Status</th><th className="px-3 py-2.5 text-right font-medium">Revenue</th><th className="px-3 py-2.5 text-right font-medium">Product</th>
             <th className="px-3 py-2.5 text-right font-medium">Ads</th><th className="px-3 py-2.5 text-right font-medium">Shipping</th><th className="px-3 py-2.5 text-right font-medium">Packing</th>
             <th className="px-3 py-2.5 text-right font-medium">Team pay</th><th className="px-5 py-2.5 text-right font-medium">Net</th>
           </tr></thead>
           <tbody className="divide-y divide-rule">
-            {list.map((o) => {
+            {d.pnl.list.map((o) => {
               const [label, tone] = st(o.status);
               return (
-                <tr key={o.id} className="hover:bg-paper">
-                  <td className="px-5 py-2"><span className="num font-medium">{o.name}</span><span className="block text-[11.5px] text-ink-faint">{o.method} · {o.city}</span></td>
-                  <td className={`px-3 font-medium ${tone}`}>{label}</td>
+                <tr key={o.id} className="hover:bg-[#f9fafb]">
+                  <td className="px-5 py-2.5"><span className="num font-semibold">{o.name}</span><span className="block text-[11.5px] text-ink-faint">{o.method} · {o.city}</span></td>
+                  <td className="px-3"><span className={`rounded-full px-2 py-0.5 text-[11.5px] font-semibold ${tone}`}>{label}</span></td>
                   <td className="num px-3 text-right">{o.revenue ? rp(o.revenue) : "—"}</td>
                   <td className="num px-3 text-right text-ink-soft">{o.product == null ? <span className="text-[#b54708]" title="No purchase cost set for this product">not set</span> : o.product ? rp(o.product) : "—"}</td>
                   <td className="num px-3 text-right text-ink-soft">{rp(o.ads)}</td>
@@ -569,14 +629,103 @@ function PnlOrders({ d }: { d: LD }) {
           </tbody>
         </table>
       </div>
-      {d.pnl.list.length > 25 && <button type="button" onClick={() => setAll(!all)} className="w-full border-t border-rule py-2.5 text-sm font-medium text-ink-soft hover:bg-paper hover:text-ink">{all ? "Show less" : `Show all ${d.pnl.list.length}`}</button>}
+      <Pager info={d.ordersPage} k="op" n="os" />
     </section>
+  );
+}
+
+/** Delivered value by payment method and courier (the old Remittance view). */
+function DeliveredView({ d }: { d: LD }) {
+  const [params] = useSearchParams();
+  const t = d.totals;
+  const payHref = (id: string) => { const q = new URLSearchParams(params); id === "all" ? q.delete("pay") : q.set("pay", id); q.delete("dp"); return `?${q}`; };
+  return (
+    <div className="space-y-5">
+      <div className="flex flex-wrap items-center gap-2">
+        <div className="inline-flex rounded-lg border border-rule-strong bg-surface p-0.5 shadow-sm" role="tablist" aria-label="Payment method">
+          {PAY_FILTERS.map((f) => (
+            <Link key={f.id} to={payHref(f.id)} preventScrollReset role="tab" aria-selected={d.pay === f.id}
+              className={`rounded-md px-3 py-1.5 text-[13px] font-medium transition ${d.pay === f.id ? "bg-ink text-white" : "text-ink-soft hover:text-ink"}`}>{f.label}</Link>
+          ))}
+        </div>
+        <span className="text-xs text-ink-faint">Delivered {d.label.toLowerCase()} · by delivery date</span>
+      </div>
+      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+        <Card label="Total delivered value" value={inr(t.total)} sub={`${t.orders.toLocaleString("en-IN")} delivered orders`} accent="#1f2a37" />
+        <Card label="COD to be remitted" value={inr(t.cod)} sub={`${t.codOrders.toLocaleString("en-IN")} COD orders${t.advance > 0 ? ` · ${inr(t.advance)} advance paid online` : ""}`} accent={COD} muted={d.pay === "prepaid"} />
+        <Card label="Prepaid (paid online)" value={inr(t.prepaid)} sub={`${t.prepaidOrders.toLocaleString("en-IN")} prepaid orders`} accent={PREPAID} muted={d.pay === "cod"} />
+        <Card label="Average delivered order" value={t.orders ? inr(t.total / t.orders) : "—"} sub={t.orders ? `COD share ${Math.round((t.cod / (t.total || 1)) * 100)}%` : "No delivered orders"} accent="#2a78d6" />
+      </div>
+      <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_320px]">
+        <section className="panel rise p-5"><h2 className="mb-3 text-[15px] font-semibold">Delivered value over time</h2>{t.orders ? <RevenueChart buckets={d.buckets} showAds={false} /> : <Empty />}</section>
+        <section className="panel rise p-5"><h2 className="mb-3 text-[15px] font-semibold">COD vs prepaid</h2>{t.orders ? <Donut cod={t.cod} prepaid={t.prepaid} codOrders={t.codOrders} prepaidOrders={t.prepaidOrders} /> : <Empty />}</section>
+      </div>
+      {d.couriers.length > 0 && (
+        <section className="panel overflow-hidden">
+          <h2 className="px-5 py-3.5 text-[15px] font-semibold">By courier</h2>
+          <div className="overflow-x-auto">
+            <table className="w-full min-w-[560px] text-sm">
+              <thead className="bg-[#fafafa] text-left text-[11.5px] uppercase tracking-wide text-ink-faint"><tr className="border-y border-rule">
+                <th className="px-5 py-2.5 font-medium">Courier</th><th className="px-3 py-2.5 text-right font-medium">COD orders</th><th className="px-3 py-2.5 text-right font-medium">COD to remit</th>
+                <th className="px-3 py-2.5 text-right font-medium">Prepaid orders</th><th className="px-3 py-2.5 text-right font-medium">Prepaid value</th><th className="px-5 py-2.5 font-medium">Share</th>
+              </tr></thead>
+              <tbody className="divide-y divide-rule">
+                {d.couriers.map((c) => {
+                  const share = t.total ? ((c.cod + c.prepaid) / t.total) * 100 : 0;
+                  return (
+                    <tr key={c.name} className="hover:bg-[#f9fafb]">
+                      <td className="px-5 py-2.5 font-medium">{c.name}</td>
+                      <td className="num px-3 py-2.5 text-right">{c.codOrders.toLocaleString("en-IN")}</td>
+                      <td className="num px-3 py-2.5 text-right font-semibold">{inr(c.cod)}</td>
+                      <td className="num px-3 py-2.5 text-right">{c.prepaidOrders.toLocaleString("en-IN")}</td>
+                      <td className="num px-3 py-2.5 text-right">{inr(c.prepaid)}</td>
+                      <td className="px-5 py-2.5"><div className="flex items-center gap-2"><div className="h-1.5 w-24 overflow-hidden rounded-full bg-paper-sunk"><div className="grow h-full rounded-full bg-ink" style={{ width: `${share}%` }} /></div><span className="num text-xs text-ink-soft">{Math.round(share)}%</span></div></td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      )}
+      {d.deliveredPage.total > 0 && (
+        <section className="panel overflow-hidden">
+          <div className="flex items-center justify-between px-5 py-3.5">
+            <h2 className="text-[15px] font-semibold">Delivered orders</h2>
+            <span className="text-[12px] text-ink-faint">{d.deliveredPage.total.toLocaleString("en-IN")} orders</span>
+          </div>
+          <div className="overflow-x-auto">
+            <table className="w-full min-w-[640px] text-sm">
+              <thead className="bg-[#fafafa] text-left text-[11.5px] uppercase tracking-wide text-ink-faint"><tr className="border-y border-rule">
+                <th className="px-5 py-2.5 font-medium">Order</th><th className="px-3 py-2.5 font-medium">Delivered</th><th className="px-3 py-2.5 font-medium">Customer</th>
+                <th className="px-3 py-2.5 font-medium">Courier · AWB</th><th className="px-3 py-2.5 font-medium">Payment</th><th className="px-5 py-2.5 text-right font-medium">Amount</th>
+              </tr></thead>
+              <tbody className="divide-y divide-rule">
+                {d.list.map((o) => (
+                  <tr key={o.id} className="hover:bg-[#f9fafb]">
+                    <td className="num px-5 py-2.5 font-medium">{o.name}</td>
+                    <td className="px-3 py-2.5 text-ink-soft">{when(o.at)}</td>
+                    <td className="px-3 py-2.5">{o.customer}<span className="block text-xs text-ink-faint">{o.city}</span></td>
+                    <td className="px-3 py-2.5 text-ink-soft">{o.courier}{o.awb ? <span className="num block text-xs text-ink-faint">{o.awb}</span> : null}</td>
+                    <td className="px-3 py-2.5"><span className="rounded-full px-2 py-0.5 text-[11px] font-semibold" style={{ background: o.method === "COD" ? "#fdf0ea" : "#e6f2ee", color: o.method === "COD" ? "#b0461a" : PREPAID }}>{o.method}</span></td>
+                    <td className="num px-5 py-2.5 text-right font-semibold">{inr(o.amount)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          <Pager info={d.deliveredPage} k="dp" n="ds" />
+        </section>
+      )}
+      <p className="flex items-start gap-1.5 text-xs text-ink-faint"><Icon name="help" className="mt-px h-3.5 w-3.5 shrink-0" />
+        Worked out from your orders' delivery status. Your courier's payout can differ by its fees, COD charges and payout cycle.</p>
+    </div>
   );
 }
 
 function Card({ label, value, sub, accent, muted }: { label: string; value: string; sub: string; accent: string; muted?: boolean }) {
   return (
-    <div className={`panel relative overflow-hidden px-4 py-3.5 ${muted ? "opacity-50" : ""}`}>
+    <div className={`panel lift rise relative overflow-hidden px-4 py-3.5 ${muted ? "opacity-50" : ""}`}>
       <span className="absolute inset-y-0 left-0 w-1" style={{ background: accent }} aria-hidden />
       <p className="text-xs text-ink-soft">{label}</p>
       <p className="num mt-1 text-[24px] font-semibold tracking-tight">{value}</p>
