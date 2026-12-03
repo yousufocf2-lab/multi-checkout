@@ -1,4 +1,6 @@
 // Growpefy Store → add / edit one product (dish, course, room ...): details, photos, options, variants, categories.
+import { WaMediaPanel } from "~/components/WaMediaPanel";
+import { readWaMedia, type WaMediaItem } from "~/lib/wa-media";
 import type { ActionFunctionArgs, LoaderFunctionArgs } from "@remix-run/node";
 import { json, redirect } from "@remix-run/node";
 import { Form, Link, useActionData, useLoaderData, useNavigation, useParams } from "@remix-run/react";
@@ -81,6 +83,7 @@ export async function action({ request, params }: ActionFunctionArgs) {
       hsn: str(fd.get("hsn")) || null, origin: str(fd.get("origin")) || null, weightUnit: unit,
       dims: { l: num(fd.get("dimL")), w: num(fd.get("dimW")), h: num(fd.get("dimH")) },
       site: readSite(fd),
+      waMedia: readWaMedia(str(fd.get("waMedia"))),
       // Restaurant dishes: veg / non-veg, sold out today, spice, bestseller, serves and add-on groups
       ...(store.businessType === "restaurant" ? (() => {
         let addons: unknown = [];
@@ -182,11 +185,12 @@ function combine(options: { name: string; values: string[] }[], old: Row[]): Row
 }
 
 type SiteDetails = { banners?: Banner[]; badge?: string; subtitle?: string; feature?: string; chips?: string[]; usp?: string[]; specs?: { label: string; value: string }[]; faqs?: { q: string; a: string }[] };
-type Extra = { site?: SiteDetails; costPaise?: number | null; chargeTax?: boolean; gstRate?: number | null; barcode?: string | null; continueSelling?: boolean; physical?: boolean; files?: DigitalFile[]; hsn?: string | null; origin?: string | null; weightUnit?: "kg" | "g"; dims?: { l: number | null; w: number | null; h: number | null } };
+type Extra = { waMedia?: WaMediaItem[]; site?: SiteDetails; costPaise?: number | null; chargeTax?: boolean; gstRate?: number | null; barcode?: string | null; continueSelling?: boolean; physical?: boolean; files?: DigitalFile[]; hsn?: string | null; origin?: string | null; weightUnit?: "kg" | "g"; dims?: { l: number | null; w: number | null; h: number | null } };
 const plain = (html: string) => html.replace(/<[^>]+>/g, " ").replace(/&nbsp;/g, " ").replace(/\s+/g, " ").trim();
 
 export default function EditItem() {
   const d = useLoaderData<typeof loader>();
+  const params = useParams();
   const { pack, categories, facets, site, item, variants, categoryIds } = d;
   const a = useActionData<typeof action>();
   const nav = useNavigation();
@@ -431,6 +435,8 @@ export default function EditItem() {
           {pack.id === "restaurant" && <DishPanel initial={dishOf(item?.extra)} onDirty={() => setDirty(true)} />}
 
           <BannerList initial={ex.site?.banners ?? []} onDirty={() => setDirty(true)} />
+
+          {pack.id !== "restaurant" && <WaMediaPanel initial={ex.waMedia ?? []} uploadUrl={`${storePath(params.id!)}/media`} onDirty={() => setDirty(true)} />}
 
           <section className="panel p-4">
             <h2 className="text-[13.5px] font-semibold">Website details</h2>
