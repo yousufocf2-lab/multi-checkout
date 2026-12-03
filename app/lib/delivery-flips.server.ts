@@ -1,6 +1,6 @@
 // Parcels the courier marked delivered and later changed (usually to RTO). Shown at once as a red alert on every
 // dashboard page, and listed in Order confirmation → Parcel alerts until someone deals with it.
-import { and, desc, eq, gt, inArray, isNotNull, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, isNotNull, sql } from "drizzle-orm";
 import { db, orders, type Store } from "~/db.server";
 import { can, viewerStores, type Viewer } from "./auth.server";
 import { createTicket } from "./ofd-tickets.server";
@@ -14,7 +14,7 @@ export async function flipsFor(storeIds: number[], opts: { unseen?: boolean; lim
   const rows = await db.select({
     id: orders.id, storeId: orders.storeId, name: orders.shopifyOrderName, customer: orders.customer, total: orders.total, method: orders.paymentMethod,
     awb: orders.awb, courier: orders.courier, ship: orders.shipStatus, flip: orders.deliveryFlip, deliveredAt: orders.deliveredAt,
-  }).from(orders).where(and(inArray(orders.storeId, storeIds), isNotNull(orders.deliveryFlip), gt(sql`(${orders.deliveryFlip}->>'at')::timestamptz`, new Date(Date.now() - DAYS * 86400_000)),
+  }).from(orders).where(and(inArray(orders.storeId, storeIds), isNotNull(orders.deliveryFlip), sql`(${orders.deliveryFlip}->>'at')::timestamptz > ${new Date(Date.now() - DAYS * 86400_000).toISOString()}::timestamptz`,
     opts.unseen ? sql`${orders.deliveryFlip}->'seen' is null` : undefined)).orderBy(desc(sql`${orders.deliveryFlip}->>'at'`)).limit(opts.limit ?? 50);
   return rows.map((o) => ({
     id: o.id, storeId: o.storeId, name: o.name ?? `#${o.id.slice(-6).toUpperCase()}`, customer: `${o.customer.firstName} ${o.customer.lastName}`.trim(), phone: o.customer.phone,
