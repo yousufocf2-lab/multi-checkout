@@ -357,7 +357,7 @@ function CostsSheet({ d, onClose }: { d: LD; onClose: () => void }) {
       <aside className="pnl-sheet relative flex h-full w-full max-w-[760px] flex-col bg-surface shadow-2xl" role="dialog" aria-label="Costs">
         <div className="flex items-center justify-between border-b border-rule px-5 py-3.5">
           <div><h2 className="text-[16px] font-semibold">Costs</h2><p className="text-[12px] text-ink-soft">Each cost applies from its date, so price changes, raises and people leaving land on the right orders.</p></div>
-          <button type="button" onClick={onClose} aria-label="Close" className="grid h-9 w-9 place-items-center rounded-lg text-ink-soft hover:bg-paper"><Icon name="x" className="h-4 w-4" /></button>
+          <button type="button" onClick={onClose} aria-label="Close" className="grid h-9 w-9 shrink-0 place-items-center rounded-lg text-ink-soft transition hover:bg-paper hover:text-ink"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden><path d="M6 6l12 12M18 6 6 18" /></svg></button>
         </div>
         <nav className="flex gap-5 border-b border-rule px-5 text-[13px] font-medium">
           {tabs.map(([k, l]) => <button key={k} type="button" onClick={() => setTab(k)} className={`-mb-px border-b-2 py-2.5 transition ${tab === k ? "border-ink text-ink" : "border-transparent text-ink-soft hover:text-ink"}`}>{l}</button>)}
