@@ -937,6 +937,8 @@ export type OrderLine = {
 /** Orders placed through this checkout. Money fields are paise. */
 /** Fake-NDR check on a failed delivery: why it looks doubtful, and what the customer told the team. */
 export type NdrCheck = { flags: string[]; at: string; code?: string; verdict?: "fake" | "genuine"; by?: string; verdictAt?: string };
+/** The courier marked the parcel delivered and later changed it. `seen` = someone dismissed the alert. */
+export type DeliveryFlip = { at: string; to: string; raw?: string | null; deliveredAt?: string | null; seen?: { by: string; at: string } };
 /** RTO just started: the team's last-chance call. */
 export type RtoSave = { verdict?: "wants" | "refused" | "no_answer"; by?: string; at?: string };
 /** Parcel size used for courier rates: grams and centimetres, and the pickup pincode. */
@@ -1002,6 +1004,7 @@ export const orders = pgTable(
     ndrCheck: jsonb("ndr_check").$type<NdrCheck>(), // fake-NDR check: why it looks doubtful and what the customer said
     rtoSave: jsonb("rto_save").$type<RtoSave>(), // RTO just started: last-chance call
     metaDeliveredAt: timestamp("meta_delivered_at", { withTimezone: true }), // "Delivered" event sent to Meta
+    deliveryFlip: jsonb("delivery_flip").$type<DeliveryFlip>(), // marked delivered, then changed (RTO, NDR…)
     labelPrintedAt: timestamp("label_printed_at", { withTimezone: true }), // shipping label printed from Growpefy
     labelBatch: text("label_batch"), // which print batch it was in
     labelStyle: text("label_style"), // label design on the parcel: marketplace | classic | courier (the courier's own label)

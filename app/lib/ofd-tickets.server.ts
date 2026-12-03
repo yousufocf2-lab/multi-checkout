@@ -42,7 +42,7 @@ export async function rewriteTicket(note: string, ctx: { awb: string | null; ord
     const res = await fetch("https://api.anthropic.com/v1/messages", {
       method: "POST",
       headers: { "x-api-key": key, "anthropic-version": "2023-06-01", "content-type": "application/json" },
-      body: JSON.stringify({ model: aiModel(), max_tokens: 600, system, messages: [{ role: "user", content: user }] }),
+      body: JSON.stringify({ model: aiModel(), max_tokens: 4000, system, messages: [{ role: "user", content: user }] }), // room for the model's own thinking before the text (600 ran out with no text)
       signal: AbortSignal.timeout(30_000),
     });
     const j = (await res.json().catch(() => ({}))) as { content?: { type: string; text?: string }[]; stop_reason?: string; error?: { message?: string } };

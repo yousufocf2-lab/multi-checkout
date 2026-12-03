@@ -360,7 +360,7 @@ async function callClaude(store: Store, messages: Msg[], opts: Opts = {}) {
     method: "POST",
     headers: { "x-api-key": process.env.ANTHROPIC_API_KEY ?? "", "anthropic-version": "2023-06-01", "content-type": "application/json" },
     body: JSON.stringify({
-      model: aiModel(), max_tokens: 1500,
+      model: aiModel(), max_tokens: 4000,
       system: [{ type: "text", text: systemPrompt(store, opts), cache_control: { type: "ephemeral" } }],
       tools: toolsFor(opts), messages: withCacheMark(messages),
     }),

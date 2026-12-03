@@ -673,6 +673,13 @@
       "when": 1797030000000,
       "tag": "0095_cost_history",
       "breakpoints": true
+    },
+    {
+      "idx": 96,
+      "version": "7",
+      "when": 1797040000000,
+      "tag": "0096_delivery_flip",
+      "breakpoints": true
     }
   ]
 }

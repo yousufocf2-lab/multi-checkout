@@ -30,6 +30,7 @@ import { PasskeyPrompt } from "~/components/Passkey";
 import { startPaymentRecheck } from "~/lib/gateways/index.server";
 import { pendingConnectCount } from "~/lib/connect.server";
 import { DemoBar, type NextDemo } from "~/components/DemoBar";
+import { FlipAlert } from "~/components/FlipAlert";
 import { FollowUpAlert } from "~/components/FollowUpAlert";
 import { storeCode, storeIdFromCode, storePath } from "~/lib/store-code";
 import { WaiLauncher } from "~/components/Wai";
@@ -349,6 +350,7 @@ export default function DashboardLayout() {
         <ActionLoader stores={stores} />
         {nextDemo && <DemoBar demo={nextDemo} login={login} />}
         {viewer.role === "owner" && (!viewer.perms || viewer.perms.includes("confirm") || viewer.perms.includes("ofd_calls")) && <FollowUpAlert />}
+        <FlipAlert />
         {idleMs > 0 && <IdleLogout idleMs={idleMs} />}
         {viewer.isTeam && <AutoRefresh />}
         <div className={`mx-auto px-4 pb-24 pt-5 sm:px-7 lg:px-8 lg:pb-12 lg:pt-7 ${inSettings ? "max-w-[960px]" : "max-w-[1320px]"}`}>

@@ -173,6 +173,10 @@ async function saveStatus(o: Watch, r: TrackResult | null, courier?: string) {
   if (r?.edd) tracked.edd = r.edd.toISOString();
   if (r?.hubCity != null) { tracked.hubAt = now.toISOString(); if (r.hubCity) tracked.hubCity = r.hubCity; }
   if (Object.keys(tracked).length) (extra as Record<string, unknown>).waAlerts = sql`${orders.waAlerts} || ${JSON.stringify(tracked)}::jsonb`;
+  // Was delivered, now something else (often RTO): alert the store right away
+  if (o.shipStatus === "delivered" && r?.status && r.status !== "delivered" && r.status !== "cancelled") {
+    extra.deliveryFlip = { at: now.toISOString(), to: r.status, raw: r.raw ?? null };
+  }
   // Last scan, delivery centre and RTO start (stuck parcels, hub report card, last-chance calls)
   if (r?.scanAt) extra.scanAt = r.scanAt;
   if (r?.hub) extra.hub = r.hub;

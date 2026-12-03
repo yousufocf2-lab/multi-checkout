@@ -7,6 +7,7 @@ import { and, asc, desc, eq, gt, inArray, isNotNull, isNull, lt, or, sql } from 
 import { db, orders, type Store } from "~/db.server";
 import { createTicket } from "./ofd-tickets.server";
 import { reattemptOrders } from "./ofd-calls.server";
+import { flipsFor } from "./delivery-flips.server";
 
 export const NDR_FLAG_LABELS: Record<string, string> = {
   marked_at_hub: "Marked at the delivery centre, not at the customer",
@@ -43,7 +44,7 @@ export async function alertBoard(store: Store, me: number | null) {
     ndrReason: o.ndrReason, ndrAt: o.ndrAt?.toISOString() ?? null, flags: (o.ndrCheck?.flags ?? []).map((f) => NDR_FLAG_LABELS[f] ?? f),
     rtoStartedAt: o.rtoStartedAt?.toISOString() ?? null, scanAt: (o.scanAt ?? o.statusAt)?.toISOString() ?? null, hub: o.hub, attempts: o.attempts,
   });
-  return { ndr: ndr.map(view), rto: rto.map(view), stuck: stuck.map(view) };
+  return { ndr: ndr.map(view), rto: rto.map(view), stuck: stuck.map(view), flips: await flipsFor([store.id], { unseen: true }) };
 }
 
 export async function alertCounts(storeId: number, me: number | null) {
@@ -53,6 +54,8 @@ export async function alertCounts(storeId: number, me: number | null) {
          and jsonb_array_length(coalesce(ndr_check->'flags', '[]'::jsonb)) > 0 and ndr_at > now() - interval '6 days')
     + (select count(*) from orders where store_id = ${storeId} ${mine} and ship_status = 'rto_transit' and rto_save is not null and rto_save->>'verdict' is null
          and (rto_started_at is null or rto_started_at > now() - interval '3 days'))
+    + (select count(*) from orders where store_id = ${storeId} and delivery_flip is not null and delivery_flip->'seen' is null
+         and (delivery_flip->>'at')::timestamptz > now() - interval '30 days')
     )::int as n`);
   return Number(r?.n ?? 0);
 }

@@ -34,6 +34,7 @@ import { TicketList } from "~/components/OfdTickets";
 import { OfdCalls } from "~/components/OfdCalls";
 import { ParcelAlerts } from "~/components/ParcelAlerts";
 import { alertBoard, alertCounts, ndrVerdict, rtoVerdict, stuckTicket } from "~/lib/parcel-alerts.server";
+import { flipTicket, markFlipSeen } from "~/lib/delivery-flips.server";
 
 /** The caller's own team-member id, or null for the owner / managers (they see everything). */
 async function whoAmI(viewer: Viewer, store: Parameters<typeof callersFor>[0]) {
@@ -127,7 +128,10 @@ export async function action({ request, params }: ActionFunctionArgs) {
     if (ofdMe === null && !mgr) return json({ ok: null, error: "Not allowed" }, { status: 403 });
     const r = intent === "alert-ndr-fake" || intent === "alert-ndr-genuine" ? await ndrVerdict(store, id, ofdMe, by, intent === "alert-ndr-fake" ? "fake" : "genuine")
       : intent === "alert-rto-wants" || intent === "alert-rto-refused" || intent === "alert-rto-noanswer" ? await rtoVerdict(store, id, ofdMe, by, intent === "alert-rto-wants" ? "wants" : intent === "alert-rto-refused" ? "refused" : "no_answer")
-        : intent === "alert-stuck" ? await stuckTicket(store, id, ofdMe, by) : { error: "Unknown action" };
+        : intent === "alert-stuck" ? await stuckTicket(store, id, ofdMe, by)
+          : intent === "alert-flip-ticket" ? await flipTicket(store, id, by)
+            : intent === "alert-flip-seen" ? await markFlipSeen([store.id], id, by).then(() => ({ ok: "Closed." }))
+              : { error: "Unknown action" };
     return json("error" in r && r.error ? { ok: null, error: r.error } : { ok: ("ok" in r ? r.ok : null) ?? "Done", error: null });
   }
   if (intent.startsWith("ofd-")) {

@@ -115,6 +115,9 @@ export function WaiChat({ storeId, action, storeName, firstName, compact = false
     if ((!question && !files.length) || busy) return;
     const sending = files;
     const history = turns.filter((t) => !t.error).map(({ role, text, files: fs }) => ({ role, text: fs?.length ? `${text}\n[Attached earlier: ${fs.join(", ")}]` : text }));
+    // A new chat gets its id now, before the question goes out: the reply is matched to this id, and React may run the
+    // state update below later (the first answer used to be dropped because the id didn't exist yet)
+    if (!chatRef.current) { chatRef.current = newId(); setChatId(chatRef.current); }
     setTurns((t) => [...t, { role: "user", text: question || "(files)", ...(sending.length ? { files: sending.map((f) => f.name) } : {}) }]);
     setText(""); setFiles([]); setFileErr(null);
     setBusy(true);

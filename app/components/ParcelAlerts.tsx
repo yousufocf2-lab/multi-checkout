@@ -7,7 +7,8 @@ type A = {
   id: string; name: string; customer: string; phone: string; city: string; pin: string; cod: boolean; total: number; awb: string | null; courier: string | null;
   ship: string | null; ndrReason: string | null; ndrAt: string | null; flags: string[]; rtoStartedAt: string | null; scanAt: string | null; hub: string | null; attempts: number;
 };
-export type AlertData = { ndr: A[]; rto: A[]; stuck: A[] };
+type Flip = { id: string; name: string; customer: string; phone: string; city: string; pin: string; total: number; cod: boolean; awb: string | null; now: string; raw: string | null; at: string; deliveredAt: string | null };
+export type AlertData = { ndr: A[]; rto: A[]; stuck: A[]; flips: Flip[] };
 type R = { ok: string | null; error: string | null };
 
 const when = (iso: string | null) => (iso ? new Date(iso).toLocaleString("en-IN", { timeZone: "Asia/Kolkata", day: "numeric", month: "short", hour: "numeric", minute: "2-digit" }) : "—");
@@ -71,9 +72,39 @@ function Section({ title, hint, list, kind, onToast }: { title: string; hint: st
   );
 }
 
+function FlipCard({ a, onToast }: { a: Flip; onToast: (t: R) => void }) {
+  const f = useFetcher<R>();
+  useEffect(() => { if (f.state === "idle" && f.data) onToast(f.data); }, [f.state, f.data]); // eslint-disable-line react-hooks/exhaustive-deps
+  const busy = f.state !== "idle";
+  const tel = a.phone.replace(/\D/g, "").slice(-10);
+  return (
+    <li className={`rounded-xl bg-white p-4 shadow-[0_1px_2px_rgba(0,0,0,.05)] ring-1 ring-[#fda29b] ${busy ? "opacity-60" : ""}`} data-ofd-busy={busy || undefined}>
+      <div className="flex flex-wrap items-start justify-between gap-2">
+        <div className="min-w-0">
+          <p className="text-[14px] font-semibold">{a.name} · {a.customer || "Customer"}</p>
+          <p className="text-[12px] text-ink-soft">{a.city} {a.pin} · {a.cod ? "COD" : "Prepaid"} {inr(a.total)} · <span className="font-mono">{a.awb}</span></p>
+        </div>
+        {tel && <a href={`tel:${tel}`} className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-[#0B5D4B] px-3 text-[13px] font-semibold text-white"><Icon name="phone" className="h-4 w-4" />{tel}</a>}
+      </div>
+      <p className="mt-2 text-[12.5px]">Was <b className="text-[#067647]">Delivered</b>{a.deliveredAt ? ` on ${when(a.deliveredAt)}` : ""}, now <b className="text-[#b42318]">{a.now}</b>{a.raw ? <span className="text-ink-faint"> · {a.raw}</span> : null}</p>
+      <p className="text-[12px] text-ink-soft">Ask the customer if they got it. Then raise it with the courier.</p>
+      <div className="mt-2 flex flex-wrap gap-2">
+        <button type="button" disabled={busy} onClick={() => f.submit({ intent: "alert-flip-ticket", orderId: a.id }, { method: "post" })} className="btn-primary h-9 px-3 text-[12.5px]">Raise ticket with courier</button>
+        <button type="button" disabled={busy} onClick={() => f.submit({ intent: "alert-flip-seen", orderId: a.id }, { method: "post" })} className="btn-secondary h-9 px-3 text-[12.5px]">Checked, close</button>
+      </div>
+    </li>
+  );
+}
+
 export function ParcelAlerts({ data, onToast }: { data: AlertData; onToast: (t: R) => void }) {
   return (
     <div className="space-y-6">
+      {data.flips.length > 0 && (
+        <section className="space-y-2.5">
+          <div><h2 className="text-[15px] font-semibold text-[#b42318]">Delivered, then changed <span className="text-ink-faint">({data.flips.length})</span></h2><p className="text-[12px] text-ink-soft">The courier marked these delivered and later changed them, usually to RTO.</p></div>
+          <ul className="grid gap-2.5 lg:grid-cols-2">{data.flips.map((a) => <FlipCard key={a.id} a={a} onToast={onToast} />)}</ul>
+        </section>
+      )}
       <Section title="RTO just started" hint="The courier is sending these back. A quick call can still save them." list={data.rto} kind="rto" onToast={onToast} />
       <Section title="Doubtful failed deliveries" hint="These NDRs look fake from the courier's own scans. Check with the customer." list={data.ndr} kind="ndr" onToast={onToast} />
       <Section title="Stuck parcels" hint="No new scan for 4 days or more." list={data.stuck} kind="stuck" onToast={onToast} />
