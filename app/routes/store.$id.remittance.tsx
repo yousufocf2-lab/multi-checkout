@@ -146,7 +146,7 @@ export default function Remittance() {
     <div className="pnl space-y-5">
       <style>{PNL_CSS}</style>
       <PageHeader title="P&L Analytics" description="What every shipped order cost you and what it earned." icon="rupee"
-        actions={<div className="flex items-center gap-2">
+        actions={<div className="flex flex-wrap items-center gap-2">
           <DownloadMenu href={`${base}/remittance/export?${params.toString()}`} />
           {d.owner && <button type="button" onClick={() => setCosts(true)} title="Costs: product, packing, team pay" aria-label="Cost settings" className="pnl-gear grid h-9 w-9 place-items-center rounded-lg border border-rule-strong bg-surface text-ink-soft shadow-sm transition hover:text-ink">
             <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden><path d="M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6Z" /><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z" /></svg>
@@ -218,7 +218,7 @@ function PnlView({ d, onCosts }: { d: LD; onCosts: () => void }) {
           <span className="font-semibold text-[#93370d]">Add costs →</span>
         </button>
       )}
-      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+      <div className="grid grid-cols-2 gap-2.5 sm:gap-3 lg:grid-cols-4">
         <Kpi i={0} label={p.profit >= 0 ? "Profit" : "Loss"} paise={p.profit} tone={p.profit >= 0 ? "good" : "bad"} sub={margin == null ? "No delivered orders yet" : `${margin}% of delivered value`} />
         <Kpi i={1} label="Delivered value" paise={p.revenue} sub={`${p.delivered.toLocaleString("en-IN")} delivered order${p.delivered === 1 ? "" : "s"}`} />
         <Kpi i={2} label="Total cost" paise={cost} sub={`${rp(p.shipped ? cost / p.shipped : 0)} per shipped order`} />
@@ -239,9 +239,9 @@ function PnlView({ d, onCosts }: { d: LD; onCosts: () => void }) {
 
 function Kpi({ i, label, paise, sub, tone }: { i: number; label: string; paise: number; sub: string; tone?: "good" | "bad" }) {
   return (
-    <div className="panel lift rise px-4 py-3.5" style={{ animationDelay: `${i * 60}ms` }}>
-      <p className="text-[12px] font-medium text-ink-soft">{label}</p>
-      <Money paise={paise} className={`mt-1 block text-[26px] font-semibold tracking-tight ${tone === "good" ? "text-[#067647]" : tone === "bad" ? "text-[#b42318]" : ""}`} />
+    <div className="panel lift rise min-w-0 px-3.5 py-3 sm:px-4 sm:py-3.5" style={{ animationDelay: `${i * 60}ms` }}>
+      <p className="truncate text-[12px] font-medium text-ink-soft">{label}</p>
+      <Money paise={paise} className={`mt-1 block truncate text-[20px] font-semibold tracking-tight sm:text-[26px] ${tone === "good" ? "text-[#067647]" : tone === "bad" ? "text-[#b42318]" : ""}`} />
       <p className="mt-0.5 truncate text-[12px] text-ink-faint" title={sub}>{sub}</p>
     </div>
   );
@@ -253,14 +253,14 @@ function Funnel({ d }: { d: LD }) {
   const n = p.shipped || 1;
   const parts = [{ l: "Delivered", v: p.delivered, c: "#12b76a" }, { l: "RTO", v: p.rto, c: "#f04438" }, { l: "In transit", v: p.inTransit, c: "#98a2b3" }];
   return (
-    <section className="panel rise px-5 py-4" style={{ animationDelay: "240ms" }}>
+    <section className="panel rise px-4 py-3.5 sm:px-5 sm:py-4" style={{ animationDelay: "240ms" }}>
       <div className="flex flex-wrap items-baseline justify-between gap-3">
         <p className="text-[13px] text-ink-soft"><b className="num text-[20px] font-semibold text-ink">{p.shipped.toLocaleString("en-IN")}</b> shipped {/\d/.test(d.label) ? d.label : d.label.toLowerCase()}</p>
-        <div className="flex flex-wrap gap-4 text-[12.5px]">
+        <div className="flex flex-wrap gap-x-4 gap-y-1 text-[12.5px]">
           {parts.map((x) => <span key={x.l} className="flex items-center gap-1.5"><i className="h-2 w-2 rounded-full" style={{ background: x.c }} /><span className="text-ink-soft">{x.l}</span><b className="num">{x.v.toLocaleString("en-IN")}</b><span className="num text-ink-faint">{Math.round((x.v / n) * 100)}%</span></span>)}
         </div>
       </div>
-      <div className="mt-3 flex h-2.5 overflow-hidden rounded-full bg-paper-sunk">
+      <div className="mt-3 flex h-2 overflow-hidden rounded-full bg-paper-sunk">
         {parts.map((x, i) => x.v > 0 && <div key={x.l} className="grow h-full" title={`${x.l}: ${x.v}`} style={{ width: `${(x.v / n) * 100}%`, background: x.c, animationDelay: `${300 + i * 120}ms` }} />)}
       </div>
     </section>
@@ -278,30 +278,30 @@ function Breakdown({ d }: { d: LD }) {
     { l: "Team pay", v: -(p.salaries + p.incentives), c: "#7a5af8" },
   ];
   const max = Math.max(1, ...rows.map((r) => Math.abs(r.v)), Math.abs(p.profit));
-  const base = p.revenue || 1;
   return (
-    <section className="panel rise p-5" style={{ animationDelay: "300ms" }}>
-      <div className="mb-4 flex items-baseline justify-between gap-2">
-        <h2 className="text-[15px] font-semibold">Where the money went</h2>
-        <span className="text-[12px] text-ink-faint">hover a bar for its share</span>
-      </div>
-      <div className="space-y-2">
+    <section className="panel rise p-4 sm:p-5" style={{ animationDelay: "300ms" }}>
+      <h2 className="mb-4 text-[15px] font-semibold">Where the money went</h2>
+      <ul className="space-y-3.5">
         {rows.map((r, i) => (
-          <div key={r.l} className="bar-row grid grid-cols-[120px_minmax(0,1fr)_96px] items-center gap-3 text-[13px] sm:grid-cols-[150px_minmax(0,1fr)_110px]">
-            <span className="text-ink-soft">{r.l}</span>
-            <div className="relative h-7 rounded-md bg-paper-sunk">
-              <div className="bar-fill grow h-full rounded-md" style={{ width: `${(Math.abs(r.v) / max) * 100}%`, background: r.c, animationDelay: `${350 + i * 70}ms` }} />
-              {i > 0 && p.revenue > 0 && <span className="bar-tip pointer-events-none absolute right-2 top-1/2 -translate-y-1/2 rounded bg-ink px-1.5 py-0.5 text-[11px] font-medium text-white">{Math.round((Math.abs(r.v) / base) * 100)}% of delivered value</span>}
+          <li key={r.l} className="bar-row">
+            <div className="mb-1.5 flex items-baseline justify-between gap-3 text-[13px]">
+              <span className="text-ink-soft">{r.l}{i > 0 && p.revenue > 0 && Math.abs(r.v) > 0 && <span className="ml-1.5 text-[11.5px] text-ink-faint">{Math.round((Math.abs(r.v) / p.revenue) * 100)}%</span>}</span>
+              <span className={`num font-semibold ${r.v < 0 ? "text-ink-soft" : ""}`}>{r.v < 0 ? "−" : ""}{rp(Math.abs(r.v))}</span>
             </div>
-            <span className={`num text-right font-semibold ${r.v < 0 ? "text-ink-soft" : ""}`}>{r.v < 0 ? "−" : ""}{rp(Math.abs(r.v))}</span>
-          </div>
+            <div className="h-1.5 overflow-hidden rounded-full bg-paper-sunk">
+              <div className="bar-fill grow h-full rounded-full" style={{ width: `${Math.max(Math.abs(r.v) > 0 ? 0.8 : 0, (Math.abs(r.v) / max) * 100)}%`, background: r.c, animationDelay: `${350 + i * 70}ms` }} />
+            </div>
+          </li>
         ))}
-        <div className="bar-row grid grid-cols-[120px_minmax(0,1fr)_96px] items-center gap-3 border-t border-rule pt-2.5 text-[13.5px] sm:grid-cols-[150px_minmax(0,1fr)_110px]">
-          <span className="font-semibold">{p.profit >= 0 ? "Profit" : "Loss"}</span>
-          <div className="relative h-7 rounded-md bg-paper-sunk"><div className="bar-fill grow h-full rounded-md" style={{ width: `${(Math.abs(p.profit) / max) * 100}%`, background: p.profit >= 0 ? "#12b76a" : "#f04438", animationDelay: "800ms" }} /></div>
-          <Money paise={p.profit} className={`text-right font-bold ${p.profit >= 0 ? "text-[#067647]" : "text-[#b42318]"}`} />
-        </div>
-      </div>
+        <li className="bar-row border-t border-rule pt-3">
+          <div className="mb-1.5 flex items-baseline justify-between gap-3">
+            <span className="text-[14px] font-semibold">{p.profit >= 0 ? "Profit" : "Loss"}{p.revenue > 0 && <span className="ml-1.5 text-[11.5px] font-normal text-ink-faint">{Math.round((p.profit / p.revenue) * 100)}% of delivered value</span>}</span>
+            <Money paise={p.profit} className={`text-[15px] font-bold ${p.profit >= 0 ? "text-[#067647]" : "text-[#b42318]"}`} />
+          </div>
+          <div className="h-2 overflow-hidden rounded-full bg-paper-sunk"><div className="bar-fill grow h-full rounded-full" style={{ width: `${(Math.abs(p.profit) / max) * 100}%`, background: p.profit >= 0 ? "#12b76a" : "#f04438", animationDelay: "800ms" }} /></div>
+        </li>
+      </ul>
+      <p className="mt-3 text-[11.5px] text-ink-faint">% = share of delivered value.</p>
     </section>
   );
 }
@@ -380,8 +380,8 @@ function Pager({ info, k, n }: { info: { page: number; pages: number; size: numb
   const from = info.total ? (info.page - 1) * info.size + 1 : 0, till = Math.min(info.total, info.page * info.size);
   const btn = "grid h-8 w-8 place-items-center rounded-lg ring-1 ring-rule transition hover:bg-paper";
   return (
-    <div className="flex flex-wrap items-center justify-between gap-3 border-t border-rule px-5 py-2.5 text-[12.5px] text-ink-soft">
-      <label className="flex items-center gap-2">Rows per page
+    <div className="flex flex-wrap items-center justify-between gap-3 border-t border-rule px-4 py-2.5 text-[12.5px] text-ink-soft sm:px-5">
+      <label className="flex items-center gap-2"><span className="hidden sm:inline">Rows per page</span><span className="sm:hidden">Rows</span>
         <select value={info.size} onChange={(e) => navigate(to(1, Number(e.target.value)), { preventScrollReset: true })} className="input h-8 w-[72px] py-0 text-[12.5px]">
           {[10, 25, 50, 100].map((x) => <option key={x} value={x}>{x}</option>)}
         </select></label>
@@ -604,7 +604,22 @@ function PnlOrders({ d }: { d: LD }) {
         <h2 className="text-[15px] font-semibold">Order by order</h2>
         <span className="text-[12px] text-ink-faint">{d.ordersPage.total.toLocaleString("en-IN")} shipped</span>
       </div>
-      <div className="overflow-x-auto">
+      <ul className="divide-y divide-rule border-t border-rule sm:hidden">
+        {d.pnl.list.map((o) => {
+          const [label, tone] = st(o.status);
+          const cost = (o.product ?? 0) + o.ads + (o.shipping ?? 0) + o.packing + o.salary;
+          return (
+            <li key={o.id} className="px-4 py-3">
+              <div className="flex items-center justify-between gap-2">
+                <span className="flex min-w-0 items-center gap-2"><span className="num truncate font-semibold">{o.name}</span><span className={`shrink-0 rounded-full px-2 py-0.5 text-[11px] font-semibold ${tone}`}>{label}</span></span>
+                <span className={`num shrink-0 font-semibold ${o.net < 0 ? "text-[#b42318]" : "text-[#067647]"}`}>{o.net < 0 ? "−" : ""}{rp(Math.abs(o.net))}</span>
+              </div>
+              <p className="mt-0.5 truncate text-[12px] text-ink-faint">{o.method} · {o.city} · revenue {o.revenue ? rp(o.revenue) : "—"} · cost {rp(cost)}</p>
+            </li>
+          );
+        })}
+      </ul>
+      <div className="hidden overflow-x-auto sm:block">
         <table className="w-full min-w-[860px] text-[13px]">
           <thead className="bg-[#fafafa] text-left text-[11.5px] uppercase tracking-wide text-ink-faint"><tr className="border-y border-rule">
             <th className="px-5 py-2.5 font-medium">Order</th><th className="px-3 py-2.5 font-medium">Status</th><th className="px-3 py-2.5 text-right font-medium">Revenue</th><th className="px-3 py-2.5 text-right font-medium">Product</th>
@@ -696,7 +711,15 @@ function DeliveredView({ d }: { d: LD }) {
             <h2 className="text-[15px] font-semibold">Delivered orders</h2>
             <span className="text-[12px] text-ink-faint">{d.deliveredPage.total.toLocaleString("en-IN")} orders</span>
           </div>
-          <div className="overflow-x-auto">
+          <ul className="divide-y divide-rule border-t border-rule sm:hidden">
+            {d.list.map((o) => (
+              <li key={o.id} className="flex items-center justify-between gap-3 px-4 py-3">
+                <span className="min-w-0"><span className="num block font-semibold">{o.name} <span className="text-[11px] font-semibold" style={{ color: o.method === "COD" ? "#b0461a" : PREPAID }}>{o.method}</span></span><span className="block truncate text-[12px] text-ink-faint">{o.customer} · {o.city} · {when(o.at)}</span></span>
+                <span className="num shrink-0 font-semibold">{inr(o.amount)}</span>
+              </li>
+            ))}
+          </ul>
+          <div className="hidden overflow-x-auto sm:block">
             <table className="w-full min-w-[640px] text-sm">
               <thead className="bg-[#fafafa] text-left text-[11.5px] uppercase tracking-wide text-ink-faint"><tr className="border-y border-rule">
                 <th className="px-5 py-2.5 font-medium">Order</th><th className="px-3 py-2.5 font-medium">Delivered</th><th className="px-3 py-2.5 font-medium">Customer</th>

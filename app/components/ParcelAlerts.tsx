@@ -1,5 +1,5 @@
 // Parcel alerts for the delivery-day team: doubtful NDRs, RTOs that just started (last chance) and stuck parcels.
-import { useFetcher } from "@remix-run/react";
+import { useFetcher, useSearchParams } from "@remix-run/react";
 import { useEffect } from "react";
 import { Icon } from "./Icons";
 
@@ -62,15 +62,6 @@ function Card({ a, kind, onToast }: { a: A; kind: "ndr" | "rto" | "stuck"; onToa
   );
 }
 
-function Section({ title, hint, list, kind, onToast }: { title: string; hint: string; list: A[]; kind: "ndr" | "rto" | "stuck"; onToast: (t: R) => void }) {
-  return (
-    <section className="space-y-2.5">
-      <div><h2 className="text-[15px] font-semibold">{title} <span className="text-ink-faint">({list.length})</span></h2><p className="text-[12px] text-ink-soft">{hint}</p></div>
-      {list.length === 0 ? <p className="rounded-xl bg-white px-4 py-5 text-center text-[12.5px] text-ink-faint ring-1 ring-black/[.06]">Nothing here right now.</p>
-        : <ul className="grid gap-2.5 lg:grid-cols-2">{list.map((a) => <Card key={a.id} a={a} kind={kind} onToast={onToast} />)}</ul>}
-    </section>
-  );
-}
 
 function FlipCard({ a, onToast }: { a: Flip; onToast: (t: R) => void }) {
   const f = useFetcher<R>();
@@ -96,18 +87,40 @@ function FlipCard({ a, onToast }: { a: Flip; onToast: (t: R) => void }) {
   );
 }
 
+type Tab = "flips" | "rto" | "ndr" | "stuck";
+const TABS: { id: Tab; label: string; hint: string; tone: string }[] = [
+  { id: "flips", label: "Delivered, then changed", hint: "The courier marked these delivered and later changed them, usually to RTO.", tone: "bg-[#d92d20]" },
+  { id: "rto", label: "RTO just started", hint: "The courier is sending these back. A quick call can still save them.", tone: "bg-[#d92d20]" },
+  { id: "ndr", label: "Doubtful NDR", hint: "These failed deliveries look fake from the courier's own scans. Check with the customer.", tone: "bg-[#f79009]" },
+  { id: "stuck", label: "Stuck", hint: "No new scan for 4 days or more.", tone: "bg-[#667085]" },
+];
+
 export function ParcelAlerts({ data, onToast }: { data: AlertData; onToast: (t: R) => void }) {
+  const count = (t: Tab) => data[t].length;
+  // Opens on the first tab that has something; the choice is kept in the address (?at=) so a refresh stays put
+  const [params, setParams] = useSearchParams();
+  const asked = params.get("at") as Tab | null;
+  const tab: Tab = asked && TABS.some((x) => x.id === asked) ? asked : TABS.find((x) => count(x.id) > 0)?.id ?? "rto";
+  const cur = TABS.find((x) => x.id === tab)!;
+  const pick = (t: Tab) => { const q = new URLSearchParams(params); q.set("at", t); setParams(q, { replace: true, preventScrollReset: true }); };
   return (
-    <div className="space-y-6">
-      {data.flips.length > 0 && (
-        <section className="space-y-2.5">
-          <div><h2 className="text-[15px] font-semibold text-[#b42318]">Delivered, then changed <span className="text-ink-faint">({data.flips.length})</span></h2><p className="text-[12px] text-ink-soft">The courier marked these delivered and later changed them, usually to RTO.</p></div>
-          <ul className="grid gap-2.5 lg:grid-cols-2">{data.flips.map((a) => <FlipCard key={a.id} a={a} onToast={onToast} />)}</ul>
-        </section>
-      )}
-      <Section title="RTO just started" hint="The courier is sending these back. A quick call can still save them." list={data.rto} kind="rto" onToast={onToast} />
-      <Section title="Doubtful failed deliveries" hint="These NDRs look fake from the courier's own scans. Check with the customer." list={data.ndr} kind="ndr" onToast={onToast} />
-      <Section title="Stuck parcels" hint="No new scan for 4 days or more." list={data.stuck} kind="stuck" onToast={onToast} />
+    <div className="space-y-4">
+      <div className="-mx-1 flex gap-1.5 overflow-x-auto px-1 pb-1" role="tablist" aria-label="Parcel alerts">
+        {TABS.map((x) => {
+          const n = count(x.id), on = x.id === tab;
+          return (
+            <button key={x.id} type="button" role="tab" aria-selected={on} onClick={() => pick(x.id)}
+              className={`flex shrink-0 items-center gap-2 whitespace-nowrap rounded-full px-3.5 py-1.5 text-[13px] font-semibold ring-1 transition ${on ? "bg-ink text-white ring-ink" : "bg-white text-ink-soft ring-black/[.08] hover:text-ink"}`}>
+              {x.label}
+              <span className={`min-w-[20px] rounded-full px-1.5 text-center text-[11px] leading-[18px] ${n ? (on ? "bg-white/20 text-white" : `${x.tone} text-white`) : on ? "bg-white/20" : "bg-black/[.06] text-ink-faint"}`}>{n}</span>
+            </button>
+          );
+        })}
+      </div>
+      <p className="text-[12.5px] text-ink-soft">{cur.hint}</p>
+      {count(tab) === 0 ? <p className="rounded-xl bg-white px-4 py-8 text-center text-[13px] text-ink-faint ring-1 ring-black/[.06]">Nothing here right now.</p>
+        : tab === "flips" ? <ul className="grid gap-2.5 lg:grid-cols-2">{data.flips.map((a) => <FlipCard key={a.id} a={a} onToast={onToast} />)}</ul>
+          : <ul className="grid gap-2.5 lg:grid-cols-2">{data[tab].map((a) => <Card key={a.id} a={a} kind={tab} onToast={onToast} />)}</ul>}
     </div>
   );
 }
