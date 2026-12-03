@@ -24,11 +24,13 @@ export async function productCosts(storeId: number) {
   ]);
   const byId = new Map(vars.map((v) => [v.id, v]));
   const bySrc = new Map<string, number>(), byName = new Map<string, number>(), itemFirst = new Map<number, number>(), itemBySrc = new Map<string, number>();
+  const byItemName = new Map<string, number>(); // product name → its first variant
   for (const v of vars) {
     if (digits(v.src)) bySrc.set(digits(v.src), v.id);
     if (digits(v.itemSrc)) itemBySrc.set(digits(v.itemSrc), v.itemId);
     byName.set(`${norm(v.itemTitle)}|${norm(v.title === "Default" ? "" : v.title)}`, v.id);
     if (!itemFirst.has(v.itemId)) itemFirst.set(v.itemId, v.id);
+    if (!byItemName.has(norm(v.itemTitle))) byItemName.set(norm(v.itemTitle), v.id);
   }
   const hist = new Map<string, { from: string; v: number }[]>();
   for (const r of rows) hist.set(r.ref, [...(hist.get(r.ref) ?? []), { from: r.from, v: r.v }]);
@@ -45,6 +47,11 @@ export async function productCosts(storeId: number) {
     if (d && bySrc.has(d)) return bySrc.get(d)!;
     const named = byName.get(`${norm(l.title)}|${norm(l.variantTitle ?? "")}`) ?? byName.get(`${norm(l.title)}|`);
     if (named) return named;
+    // Same product, other variant names: an order routed in from another store (its variant ids and names are that
+    // store's), or variants renamed since. Matched on the product name.
+    const t = norm(l.title);
+    const sameItem = byItemName.get(t) ?? [...byItemName.entries()].find(([k]) => t.length >= 30 && k.length >= 30 && (k.startsWith(t.slice(0, 50)) || t.startsWith(k.slice(0, 50))))?.[1];
+    if (sameItem) return sameItem;
     const item = l.productId?.startsWith("gp:") ? Number(l.productId.slice(3)) : itemBySrc.get(digits(l.productId));
     return item ? itemFirst.get(item) ?? null : null;
   };

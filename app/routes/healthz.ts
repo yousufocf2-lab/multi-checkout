@@ -10,7 +10,6 @@ import { startSourceFill } from "~/lib/order-source.server";
 import { startShipmentWatcher } from "~/lib/logistics.server";
 import { startOrderAlerts } from "~/lib/wa-alerts.server";
 import { startShipCosts } from "~/lib/ship-cost.server";
-import { probeCosts } from "~/lib/probe-costs.server";
 import { startMetaDelivered } from "~/lib/meta-delivered.server";
 
 // Railway's health check (and the server itself) hits this right after every deploy: a good moment to start
@@ -22,7 +21,6 @@ export const loader = () => {
   startSourceFill();
   startOrderAlerts(); // WhatsApp order alerts from stores' own numbers
   startMetaDelivered(); // "Delivered" events to Meta
-  setTimeout(() => void probeCosts(), 20_000).unref?.();
   startShipCosts(); // shipping / RTO cost per order from the courier rate API
   startShipmentWatcher(); // shipment statuses (was only started when someone opened the dashboard)
   void ensureFallback().then(() => syncWorker()).catch((e) => console.error("[cloudflare] setup:", e instanceof Error ? e.message : e));
