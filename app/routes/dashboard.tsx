@@ -34,6 +34,7 @@ import { FlipAlert } from "~/components/FlipAlert";
 import { FollowUpAlert } from "~/components/FollowUpAlert";
 import { storeCode, storeIdFromCode, storePath } from "~/lib/store-code";
 import { WaiLauncher } from "~/components/Wai";
+import { avatarOf, openCount, openQuestions } from "~/lib/wai-avatar.server";
 import { startWalletBilling } from "~/lib/wallet-billing.server";
 
 export const links: LinksFunction = () => [
@@ -92,7 +93,13 @@ export async function loader({ request }: LoaderFunctionArgs) {
   // Store's own WhatsApp connected: its inbox moves to the main menu with an unread count
   const sel = list.find((s) => s.id === selected) ?? (list.length === 1 ? list[0] : null);
   const inboxUnread = sel && ownConnected(sel.waOwn) && can(viewer, "inbox") ? await unreadCount(sel.id).catch(() => 0) : 0;
+  // Questions Wai (as the owner's digital avatar) passed on from the team: the owner sees a bar until they're answered
+  const ownIds = viewer.role === "owner" && !viewer.member ? list.filter((s) => s.ownerId === viewer.userId && avatarOf(s)).map((s) => s.id) : [];
+  const waiAsks = ownIds.length
+    ? await Promise.all([openCount(ownIds), openQuestions(ownIds, 1)]).then(([n, q]) => (n && q[0] ? { n, storeId: q[0].storeId, asker: q[0].asker } : null)).catch(() => null)
+    : null;
   return json({
+    waiAsks,
     inboxUnread,
     kycPending: needsKyc(viewer),
     dropshipAlerts, waPending, connectPending, support, nextDemo, adminWa, hasPasskey, login: nextDemo ? await loginStamp(request) : "",
@@ -104,7 +111,9 @@ export async function loader({ request }: LoaderFunctionArgs) {
       pay: myPay,
     },
     idleMs: IDLE_MS,
-    stores: list.map((s) => ({ id: s.id, name: s.name, active: s.active, logoUrl: s.logoUrl, domain: s.shopDomain, profitEnabled: s.profitEnabled, storefront: s.storefrontEnabled, platform: s.platform, businessType: s.businessType, usageBilling: s.usageBilling, ownerId: s.ownerId, live: isLive(s), waOwn: ownConnected(s.waOwn), ai: aiEnabledFor(s) })),
+    stores: list.map((s) => ({ id: s.id, name: s.name, active: s.active, logoUrl: s.logoUrl, domain: s.shopDomain, profitEnabled: s.profitEnabled, storefront: s.storefrontEnabled, platform: s.platform, businessType: s.businessType, usageBilling: s.usageBilling, ownerId: s.ownerId, live: isLive(s), waOwn: ownConnected(s.waOwn), ai: aiEnabledFor(s),
+      // Team members chat with the owner's digital avatar (only the name goes to the page, never the intro)
+      avatar: team && viewer.role === "owner" && avatarOf(s) ? s.waiAvatar?.name || viewer.name : null })),
     selected,
   }, { headers });
 }
@@ -124,7 +133,7 @@ type StoreItem = ReturnType<typeof useLoaderData<typeof loader>>["stores"][numbe
 const STORE_TOOL = /^\/dashboard(\/?$|\/orders|\/ads$|\/compare$)|^\/store\//;
 
 export default function DashboardLayout() {
-  const { kycPending, viewer, stores, selected, idleMs, dropshipAlerts, waPending, connectPending, support, nextDemo, login, adminWa, hasPasskey, inboxUnread } = useLoaderData<typeof loader>();
+  const { kycPending, viewer, stores, selected, idleMs, dropshipAlerts, waPending, connectPending, support, nextDemo, login, adminWa, hasPasskey, inboxUnread, waiAsks } = useLoaderData<typeof loader>();
   const [open, setOpen] = useState(false);
   const [palette, setPalette] = useState(false);
   const [themeMode, setThemeMode] = useState<"light" | "dark">("light");
@@ -351,6 +360,13 @@ export default function DashboardLayout() {
         {nextDemo && <DemoBar demo={nextDemo} login={login} />}
         {viewer.role === "owner" && (!viewer.perms || viewer.perms.includes("confirm") || viewer.perms.includes("ofd_calls")) && <FollowUpAlert />}
         <FlipAlert />
+        {waiAsks && !location.pathname.endsWith("/wai-avatar") && (
+          <Link to={`${storePath(waiAsks.storeId)}/wai-avatar`} className="mx-4 mt-3 flex items-center gap-2.5 rounded-xl bg-[#05524a] px-4 py-2.5 text-[13px] text-white shadow-sm transition hover:opacity-95 sm:mx-7 lg:mx-8">
+            <img src="/wai-96.png" alt="" className="h-6 w-6 rounded-md" />
+            <span className="min-w-0 flex-1 truncate">{waiAsks.n === 1 ? `${waiAsks.asker} asked Wai something only you can answer` : `${waiAsks.n} questions from your team are waiting for you`}</span>
+            <span className="shrink-0 font-semibold">Answer →</span>
+          </Link>
+        )}
         {idleMs > 0 && <IdleLogout idleMs={idleMs} />}
         {viewer.isTeam && <AutoRefresh />}
         <div className={`mx-auto px-4 pb-24 pt-5 sm:px-7 lg:px-8 lg:pb-12 lg:pt-7 ${inSettings ? "max-w-[960px]" : "max-w-[1320px]"}`}>
@@ -368,7 +384,7 @@ export default function DashboardLayout() {
 
       {palette && <CommandPalette items={searchable} onClose={() => setPalette(false)} />}
       {focus?.ai && may("analytics") && !/\/ai$/.test(location.pathname) && (
-        <WaiLauncher key={focus.id} storeId={focus.id} storeName={focus.name} action={`/api/wai/${storeCode(focus.id)}`} page={`${storePath(focus.id)}/ai`} editor={storefront && may("online_store") ? `${storePath(focus.id)}/editor` : undefined} firstName={(viewer.name ?? "").split(" ")[0] || undefined} />
+        <WaiLauncher key={focus.id} storeId={focus.id} storeName={focus.name} action={`/api/wai/${storeCode(focus.id)}`} page={`${storePath(focus.id)}/ai`} editor={storefront && may("online_store") ? `${storePath(focus.id)}/editor` : undefined} firstName={(viewer.person ?? "").split(" ")[0] || undefined} avatar={focus.avatar ?? undefined} />
       )}
     </div>
   );

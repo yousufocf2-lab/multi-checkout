@@ -376,6 +376,7 @@ export const stores = pgTable("stores", {
   weightUnit: text("weight_unit").$type<"kg" | "g" | "lb" | "oz">().notNull().default("kg"),
   package: jsonb("package").$type<PackageSize>(), // default parcel size + pickup pincode for courier rates
   pnl: jsonb("pnl").$type<PnlSettings>(),
+  waiAvatar: jsonb("wai_avatar").$type<WaiAvatar>(), // Wai as the owner's digital avatar for their team (owner only)
   // Order IDs on Growpefy Store orders: prefix + number + suffix. Numbers start at orderStart (1001); orderSeq is the last one used.
   orderPrefix: text("order_prefix").notNull().default(""),
   orderSuffix: text("order_suffix").notNull().default(""),
@@ -825,6 +826,8 @@ export type WaAlertConfig = { on?: boolean; since?: string; products?: { id: str
 
 /** Wai for a store (super admin): on/off, and max questions per day / month (0 or empty = no limit). */
 export type AiSettings = { on?: boolean; daily?: number; monthly?: number };
+/** Wai talks to the store's team as the owner's "digital avatar", using the owner's own intro. */
+export type WaiAvatar = { on: boolean; name: string; intro: string; updatedAt?: string };
 
 export type CallCartLine = { variantId: string | null; productId?: string; title: string; variantTitle: string | null; image: string | null; quantity: number; pricePaise: number; listPaise: number; basePaise?: number };
 
@@ -1916,6 +1919,19 @@ export const aiUsage = pgTable("ai_usage", {
   cacheRead: bigint("cache_read", { mode: "number" }).notNull().default(0),
   cacheWrite: bigint("cache_write", { mode: "number" }).notNull().default(0),
 }, (t) => ({ pk: primaryKey({ columns: [t.storeId, t.day] }) }));
+
+/** Questions Wai (as the owner's avatar) couldn't answer for a team member: the owner sees them and can answer. */
+export const waiQuestions = pgTable("wai_questions", {
+  id: serial("id").primaryKey(),
+  storeId: integer("store_id").notNull().references(() => stores.id, { onDelete: "cascade" }),
+  memberId: integer("member_id"),
+  asker: text("asker").notNull(),
+  question: text("question").notNull(),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  answer: text("answer"),
+  answeredAt: timestamp("answered_at", { withTimezone: true }),
+  dismissedAt: timestamp("dismissed_at", { withTimezone: true }),
+});
 
 /** Courier tickets from the delivery-day calls: the caller's note, the AI's English version (≤300 chars per part), status. */
 export const ofdTickets = pgTable("ofd_tickets", {

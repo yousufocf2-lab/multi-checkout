@@ -58,7 +58,7 @@ export function WaiTyping() {
 }
 
 type Hooks = { beforeSend?: () => Promise<void>; onDesignChange?: () => void };
-export function WaiChat({ storeId, action, storeName, firstName, compact = false, editor, beforeSend, onDesignChange }: { storeId: number; action: string; storeName: string; firstName?: string; compact?: boolean; editor?: string } & Hooks) {
+export function WaiChat({ storeId, action, storeName, firstName, compact = false, editor, avatar, beforeSend, onDesignChange }: { storeId: number; action: string; storeName: string; firstName?: string; compact?: boolean; editor?: string; /** owner's name when Wai is the owner's digital avatar (team only) */ avatar?: string } & Hooks) {
   const navigate = useNavigate();
   const location = useLocation();
   const [busy, setBusy] = useState(false);
@@ -190,7 +190,9 @@ export function WaiChat({ storeId, action, storeName, firstName, compact = false
           <div className={`flex min-h-full flex-col items-center justify-center text-center ${compact ? "py-5" : "py-8"}`}>
             <WaiLogo className={compact ? "h-12 w-12" : "h-16 w-16"} />
             <h2 className={`mt-3 font-semibold tracking-tight ${compact ? "text-[16px]" : "text-xl"}`}>{firstName ? `Hi ${firstName}, ` : "Hi, "}I'm Wai</h2>
-            <p className={`mt-1 max-w-md text-ink-soft ${compact ? "text-[12.5px]" : "text-sm"}`}>Ask me about {storeName}'s orders, sales, shipping, RTO, products and ads, in English or Hinglish.</p>
+            <p className={`mt-1 max-w-md text-ink-soft ${compact ? "text-[12.5px]" : "text-sm"}`}>{avatar
+              ? `${avatar}'s digital avatar. Ask me anything: about me, or ${storeName}'s orders, sales and shipping.`
+              : `Ask me about ${storeName}'s orders, sales, shipping, RTO, products and ads, in English or Hinglish.`}</p>
             <div className={`mt-5 grid w-full gap-2 ${compact ? "" : "sm:grid-cols-2"}`}>
               {(compact ? SUGGESTIONS.slice(0, 4) : SUGGESTIONS).map((s) => (
                 <button key={s.text} type="button" onClick={() => send(s.text)}
@@ -336,7 +338,7 @@ function useDragPos() {
   };
 }
 
-export function WaiLauncher({ storeId, action, page, storeName, firstName, editor, beforeSend, onDesignChange, maxClass }: { storeId: number; action: string; page: string; storeName: string; firstName?: string; editor?: string; maxClass?: string } & Hooks) {
+export function WaiLauncher({ storeId, action, page, storeName, firstName, editor, avatar, beforeSend, onDesignChange, maxClass }: { storeId: number; action: string; page: string; storeName: string; firstName?: string; editor?: string; avatar?: string; maxClass?: string } & Hooks) {
   const [mode, setModeState] = useState<Mode>("closed");
   useEffect(() => { try { const m = sessionStorage.getItem(MODE_KEY) as Mode | null; if (m && m !== "closed") setModeState(m); } catch { /* storage off */ } }, []);
   const setMode = (m: Mode) => { setModeState(m); try { sessionStorage.setItem(MODE_KEY, m); } catch { /* storage off */ } };
@@ -387,7 +389,7 @@ export function WaiLauncher({ storeId, action, page, storeName, firstName, edito
         <WaiLogo className="h-8 w-8 rounded-[10px] ring-1 ring-white/20" />
         <div className="min-w-0 flex-1">
           <p className="text-[14.5px] font-semibold leading-tight">Wai</p>
-          <p className="truncate text-[11px] text-white/70">AI assistant · {storeName}</p>
+          <p className="truncate text-[11px] text-white/70">{avatar ? `${avatar}'s digital avatar` : `AI assistant · ${storeName}`}</p>
         </div>
         <button type="button" onClick={() => setMode("min")} title="Minimise" aria-label="Minimise" className="grid h-8 w-8 place-items-center rounded-lg text-white/80 transition hover:bg-white/15 hover:text-white">
           <svg viewBox="0 0 16 16" className="h-4 w-4" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round"><path d="M3.5 8h9" /></svg>
@@ -402,7 +404,7 @@ export function WaiLauncher({ storeId, action, page, storeName, firstName, edito
         </button>
       </header>
       <div className={`min-h-0 flex-1 bg-surface ${max ? "mx-auto w-full max-w-3xl px-2 sm:px-4" : ""}`}>
-        <WaiChat storeId={storeId} action={action} storeName={storeName} firstName={firstName} compact={!max} editor={editor} beforeSend={beforeSend} onDesignChange={onDesignChange} />
+        <WaiChat storeId={storeId} action={action} storeName={storeName} firstName={firstName} compact={!max} editor={editor} avatar={avatar} beforeSend={beforeSend} onDesignChange={onDesignChange} />
       </div>
       {!max && <a href={page} className="sr-only">Open Wai page</a>}
     </section>

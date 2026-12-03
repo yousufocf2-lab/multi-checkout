@@ -6,6 +6,7 @@ import { readFiles } from "~/lib/ai-files.server";
 import { aiLimitReached, recordAiUsage } from "~/lib/ai-usage.server";
 import { describePage } from "~/lib/ai-nav.server";
 import { can, requireStore, requireViewer } from "~/lib/auth.server";
+import { avatarOf } from "~/lib/wai-avatar.server";
 
 export const loader = () => new Response("Not found", { status: 404 });
 
@@ -34,7 +35,11 @@ export async function action({ request, params }: ActionFunctionArgs) {
     const read = uploads.length ? await readFiles(store, uploads) : { parts: [], notes: [] as string[] };
     const own = store.platform === "growpefy";
     const by = viewer.role === "admin" ? (viewer.staff?.name ?? "Growpefy admin") : (viewer.member?.name ?? viewer.name ?? "Owner");
+    // A team member talks to the owner's digital avatar (when the owner has turned it on)
+    const av = viewer.role === "owner" && viewer.member ? avatarOf(store) : null;
+    const avatar = av && viewer.role === "owner" && viewer.member ? { name: av.name || viewer.name, intro: av.intro, asker: viewer.member.name, memberId: viewer.member.id } : undefined;
     const r = await askStoreAI(store, history, question, {
+      avatar,
       here: await describePage(store.id, body.page), files: read.parts, design, nav, by, products: own && can(viewer, "products"), offers: can(viewer, "offers"),
       orders: can(viewer, "orders"), ndr: can(viewer, "rto") || can(viewer, "orders"), settings: can(viewer, "settings"),
     });

@@ -680,6 +680,13 @@
       "when": 1797040000000,
       "tag": "0096_delivery_flip",
       "breakpoints": true
+    },
+    {
+      "idx": 97,
+      "version": "7",
+      "when": 1797041000000,
+      "tag": "0097_wai_avatar",
+      "breakpoints": true
     }
   ]
 }
