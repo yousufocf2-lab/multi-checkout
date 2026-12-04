@@ -7,9 +7,9 @@ import { dropWalletEntries, getWallet, postTransaction } from "./wallet.server";
 
 export async function moveRoutedOtps(orderId: string) {
   const out = { codes: 0, paise: 0 };
-  const [o] = await db.select({ id: orders.id, storeId: orders.storeId, sessionId: orders.sessionId, name: orders.shopifyOrderName, tags: orders.manualTags })
+  const [o] = await db.select({ id: orders.id, storeId: orders.storeId, sessionId: orders.sessionId, name: orders.shopifyOrderName, tags: orders.manualTags, tracking: orders.tracking })
     .from(orders).where(eq(orders.id, orderId)).limit(1);
-  if (!o?.sessionId || !(o.tags ?? []).includes(OUTSOURCE_TAG)) return out;
+  if (!o?.sessionId || !((o.tags ?? []).includes(OUTSOURCE_TAG) || o.tracking?.outsource)) return out;
   const name = o.name ?? `#${o.id.slice(-6).toUpperCase()}`;
   const otps = await db.select({ id: checkoutOtps.id, storeId: checkoutOtps.storeId }).from(checkoutOtps)
     .where(and(eq(checkoutOtps.sessionId, o.sessionId), ne(checkoutOtps.storeId, o.storeId)));

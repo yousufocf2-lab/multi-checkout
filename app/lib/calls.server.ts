@@ -144,7 +144,7 @@ export async function callBoard(store: Store, me: number | null, tab: CallTab, s
   const full = (o: Mine & { tab: CallTab }) => ({
     risk: risks.get(o.id) ?? null,
     id: o.id, name: o.shopifyOrderName ?? `#${o.id.slice(-6).toUpperCase()}`, at: o.createdAt.toISOString(), method: o.paymentMethod, status: o.status,
-    outsource: (o.manualTags ?? []).includes(OUTSOURCE_TAG),
+    outsource: (o.manualTags ?? []).includes(OUTSOURCE_TAG) ? "Outsource" : (o.manualTags ?? []).find((t) => /^old store/i.test(t)) ?? null,
     total: o.total, toCollect: o.paymentMethod === "cod" ? o.total : o.paymentMethod === "partial" ? o.total - (o.amountPaid ?? o.advance ?? 0) : 0,
     items: o.items.map((l) => ({ title: l.title, variant: l.variantTitle, qty: l.quantity, variantId: l.variantId, productId: l.productId, image: l.image, pricePaise: l.pricePaise, comparePaise: l.comparePaise })),
     subtotal: o.subtotal, shippingPaise: o.shipping,

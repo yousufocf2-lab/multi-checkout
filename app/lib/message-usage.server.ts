@@ -36,7 +36,7 @@ function freeSends(storeId: number) {
     where s.created_at >= '2026-11-19T00:00:00+05:30'::timestamptz
       and not exists (select 1 from wallet_transactions t where t.ref_id in (s.id, 'moved:' || s.id))
       and not exists (select 1 from billing_usage u where u.ref_id = s.id)
-      and not exists (select 1 from orders o where s.session_id is not null and o.session_id = s.session_id and o.store_id <> ${storeId} and o.manual_tags ? 'Order from outsource')
+      and not exists (select 1 from orders o where s.session_id is not null and o.session_id = s.session_id and o.store_id <> ${storeId} and (o.manual_tags ? 'Order from outsource' or o.tracking ? 'outsource'))
       and (exists (select 1 from checkout_otps e where e.store_id = ${storeId} and e.id <> s.id and right(regexp_replace(e.phone, '\\D', '', 'g'), 10) = s.p and e.created_at < s.created_at and e.created_at >= s.created_at - interval '15 minutes')
         or exists (select 1 from customer_otps e where e.store_id = ${storeId} and e.id <> s.id and e.channel = 'phone' and right(regexp_replace(e.target, '\\D', '', 'g'), 10) = s.p and e.created_at < s.created_at and e.created_at >= s.created_at - interval '15 minutes'))
   )`;

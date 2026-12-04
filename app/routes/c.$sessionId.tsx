@@ -379,7 +379,11 @@ export async function action({ request, params }: ActionFunctionArgs) {
   const proxyOrigin = isProxied(request) ? cleanProxyOrigin(store, fd.get("origin")) ?? new URL(store.storefrontUrl).origin : null;
 
   // Special logic (super admin): this COD order may be placed on another store; nothing changes for the customer
-  const routedTo = !proxyOrigin && !restInfo && !digitalOnly && store.businessType !== "restaurant" ? await routeTarget(store, method, fromMetaAd(session.tracking)) : null;
+  // An old website whose orders all live on another store: every COD order is created there, with the store's tag
+  const sendAll = store.ordersTo && store.ordersTo !== store.id && method === "cod" && !proxyOrigin && !restInfo && !digitalOnly
+    ? (await db.select().from(stores).where(eq(stores.id, store.ordersTo)).limit(1))[0] ?? null : null;
+  const routedTag = sendAll ? (store.ordersToTag?.trim() || "Old Store") : OUTSOURCE_TAG;
+  const routedTo = sendAll ?? (!proxyOrigin && !restInfo && !digitalOnly && store.businessType !== "restaurant" ? await routeTarget(store, method, fromMetaAd(session.tracking)) : null);
 
   const [order] = await db
     .insert(orders)
@@ -403,7 +407,7 @@ export async function action({ request, params }: ActionFunctionArgs) {
         ...(() => { const g = geoFromHeaders(request) ?? session.tracking?.geo; return g ? { geo: g } : {}; })(),
         ...(routedTo ? { outsource: { from: store.id } } : {}),
       }, store.smartCheckout ? "premium_checkout" : "native"),
-      ...(routedTo || otpSkipped ? { manualTags: [...(routedTo ? [OUTSOURCE_TAG] : []), ...(otpSkipped ? [OTP_SKIPPED_TAG] : [])] } : {}),
+      ...(routedTo || otpSkipped ? { manualTags: [...(routedTo ? [routedTag] : []), ...(otpSkipped ? [OTP_SKIPPED_TAG] : [])] } : {}),
     })
     .returning();
   if (routedTo) {

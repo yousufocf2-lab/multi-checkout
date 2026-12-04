@@ -306,6 +306,9 @@ export const stores = pgTable("stores", {
   payuMode: text("payu_mode").notNull().default("test"), // test | live
   payuViaStorefront: boolean("payu_via_storefront").notNull().default(false), // open PayU from the store's own website (Shopify App Proxy)
   // Take online payments through another store's website (its Shopify App Proxy): payment page and return URL on that domain
+  /** Super admin: COD orders on this store's checkout are created on this other store instead (customer never sees it). */
+  ordersTo: integer("orders_to"),
+  ordersToTag: text("orders_to_tag"),
   payViaStoreId: integer("pay_via_store_id"),
   // Online payment gateways in priority order (max 3): primary, then backups. Secrets live in creds.
   gateways: jsonb("gateways").$type<StoreGateway[]>().notNull().default([]),

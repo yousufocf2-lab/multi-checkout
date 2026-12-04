@@ -12,13 +12,15 @@ import { DEFAULT_BLOCK_ON, MAX_GROUPS, MAX_STORES, MIN_STORES, newGroupId, PLACE
 import { connectGroups, linkedOrders, saveConnectGroups } from "~/lib/store-connect.server";
 import { getRoute, saveRoute, sendMissedRoutedEvents } from "~/lib/order-route.server";
 import { OUTSOURCE_TAG, ROUTE_MAX, ROUTE_MIN } from "~/lib/order-route";
+import { copyWebsite } from "~/lib/store-copy.server";
+import { eq } from "drizzle-orm";
 
 const TABS = [{ id: "store-connect", label: "Store data connect" }] as const;
 
 export async function loader({ request }: LoaderFunctionArgs) {
   await requireSuperAdmin(request);
   const [all, groups, route] = await Promise.all([
-    db.select({ id: stores.id, name: stores.name, logoUrl: stores.logoUrl }).from(stores).orderBy(asc(stores.name)),
+    db.select({ id: stores.id, name: stores.name, logoUrl: stores.logoUrl, ordersTo: stores.ordersTo, ordersToTag: stores.ordersToTag }).from(stores).orderBy(asc(stores.name)),
     connectGroups(true),
     getRoute(),
   ]);
@@ -43,6 +45,21 @@ export async function action({ request }: ActionFunctionArgs) {
     return json({ error: short ? `"${short.name}" needs at least ${MIN_STORES} stores before it can be turned on. It was saved as off.` : null, saved: true, test: null });
   }
 
+  if (intent === "copy-site") {
+    const from = Number(fd.get("from")), to = Number(fd.get("to"));
+    if (!names.has(from) || !names.has(to) || from === to) return json({ error: "Pick two different stores to copy the website.", saved: false, test: null }, { status: 400 });
+    try {
+      const r = await copyWebsite(from, to);
+      return json({ error: null, saved: false, test: null, copied: `Copied ${names.get(from)} → ${names.get(to)}: ${r.products} products${r.skippedProducts ? ` (${r.skippedProducts} already there, left as they are)` : ""}, ${r.categories} categories, ${r.reviews} reviews, ${r.pages} pages, ${r.menus} menus${r.design ? ", design" : ""}, checkout and payment settings.` });
+    } catch (e) { return json({ error: e instanceof Error ? e.message : "Couldn't copy", saved: false, test: null }, { status: 400 }); }
+  }
+  if (intent === "send-all") {
+    const from = Number(fd.get("from")), to = Number(fd.get("to")) || null;
+    if (!names.has(from) || (to && (!names.has(to) || to === from))) return json({ error: "Pick the old store and a different store to send its orders to.", saved: false, test: null }, { status: 400 });
+    const tag = String(fd.get("tag") ?? "").trim().slice(0, 40) || "Old Store";
+    await db.update(stores).set({ ordersTo: to, ordersToTag: to ? tag : null }).where(eq(stores.id, from));
+    return json({ error: null, saved: true, test: null });
+  }
   if (intent === "route-events") {
     const r = await sendMissedRoutedEvents();
     return json({ error: null, saved: false, test: null, events: r });
@@ -219,6 +236,40 @@ export default function SpecialLogic() {
             </p>
           )}
         </Form>
+      </section>
+
+      <section className="panel space-y-4 p-5">
+        <div>
+          <h2 className="text-[15px] font-semibold">Old website → another store</h2>
+          <p className="mt-1 text-[13px] text-ink-soft">Make an old website look exactly like another store, and have every Cash on Delivery order placed on it created on that store with a tag. The customer sees only the old website; the thank-you page, pixel and Purchase event stay the old store's.</p>
+        </div>
+        {(a as { copied?: string } | undefined)?.copied && <Notice tone="success">{(a as { copied?: string }).copied}</Notice>}
+        <Form method="post" className="flex flex-wrap items-end gap-2" onSubmit={(e) => { if (!confirm("Copy the website? Products, categories, pages and menus the old store already has (same handle) are left as they are. Its design and checkout settings are replaced.")) e.preventDefault(); }}>
+          <input type="hidden" name="intent" value="copy-site" />
+          <label className="block"><span className="label">Copy website of</span>
+            <select name="from" className="input h-9 w-52"><option value="">Choose store</option>{d.stores.map((s) => <option key={s.id} value={s.id}>{s.name} (#{s.id})</option>)}</select>
+          </label>
+          <label className="block"><span className="label">onto (old store)</span>
+            <select name="to" className="input h-9 w-52"><option value="">Choose store</option>{d.stores.map((s) => <option key={s.id} value={s.id}>{s.name} (#{s.id})</option>)}</select>
+          </label>
+          <SubmitButton className="btn-secondary h-9" busyText="Copying">Copy website</SubmitButton>
+        </Form>
+        <Form method="post" className="flex flex-wrap items-end gap-2 border-t border-rule pt-3">
+          <input type="hidden" name="intent" value="send-all" />
+          <label className="block"><span className="label">COD orders of (old store)</span>
+            <select name="from" className="input h-9 w-52"><option value="">Choose store</option>{d.stores.map((s) => <option key={s.id} value={s.id}>{s.name} (#{s.id})</option>)}</select>
+          </label>
+          <label className="block"><span className="label">are created on</span>
+            <select name="to" className="input h-9 w-52"><option value="">Off (keep them)</option>{d.stores.map((s) => <option key={s.id} value={s.id}>{s.name} (#{s.id})</option>)}</select>
+          </label>
+          <label className="block"><span className="label">with tag</span><input name="tag" defaultValue="Old Store" className="input h-9 w-36" /></label>
+          <SubmitButton className="btn-primary h-9" busyText="Saving">Save</SubmitButton>
+        </Form>
+        {d.stores.some((s) => s.ordersTo) && (
+          <ul className="space-y-0.5 text-[13px] text-ink-soft">
+            {d.stores.filter((s) => s.ordersTo).map((s) => <li key={s.id}>On: COD orders of <b className="text-ink">{s.name}</b> go to <b className="text-ink">{d.stores.find((x) => x.id === s.ordersTo)?.name ?? `#${s.ordersTo}`}</b>, tagged “{s.ordersToTag || "Old Store"}”</li>)}
+          </ul>
+        )}
       </section>
 
       <section className="panel space-y-3 p-5">
