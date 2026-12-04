@@ -1,6 +1,6 @@
 // Hands the customer to the store's payment gateway (primary first; backups if it can't start).
 import type { LoaderFunctionArgs } from "@remix-run/node";
-import { redirect, redirectDocument } from "@remix-run/node";
+import { redirect } from "@remix-run/node";
 import { db, orders } from "~/db.server";
 import { and, eq } from "drizzle-orm";
 import { getOrderWithStore } from "~/lib/orders.server";
@@ -10,10 +10,6 @@ import { prepayOpen } from "~/lib/payment-methods";
 import { checkoutBaseUrl, ensureStoreHost, requestHost, storeBaseUrl } from "~/lib/urls.server";
 
 export async function loader({ request, params }: LoaderFunctionArgs) {
-  // This page is plain HTML (gateway scripts, auto-submit forms). Reached by an in-app navigation it would render blank,
-  // so make the browser load it as a full page.
-  const u = new URL(request.url);
-  if (u.searchParams.has("_data")) { u.searchParams.delete("_data"); return redirectDocument(u.pathname + u.search); }
   const row = await getOrderWithStore(params.orderId!);
   if (!row) throw new Response("Order not found", { status: 404 });
   let { order } = row;

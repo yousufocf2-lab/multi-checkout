@@ -1,5 +1,5 @@
 import type { ActionFunctionArgs, HeadersFunction, LoaderFunctionArgs, MetaFunction } from "@remix-run/node";
-import { json, redirect } from "@remix-run/node";
+import { json, redirect, redirectDocument } from "@remix-run/node";
 import { Form, isRouteErrorResponse, useActionData, type ClientActionFunctionArgs, useFetcher, useLoaderData, useNavigation, useRouteError, type ShouldRevalidateFunction } from "@remix-run/react";
 import { isNetworkError, reportCrash } from "~/lib/crash-report";
 import { and, asc, desc, eq, sql } from "drizzle-orm";
@@ -435,7 +435,8 @@ export async function action({ request, params }: ActionFunctionArgs) {
     return embedded ? json({ top: abs(`/order/${order.id}`) }) : redirect(`/order/${order.id}`);
   }
   const to = await payUrlFor(store, order.id);
-  return embedded ? json({ top: abs(to) }) : redirect(to);
+  // The pay page is plain HTML (gateway script / auto-submit form): load it as a full page, not an in-app navigation
+  return embedded ? json({ top: abs(to) }) : redirectDocument(to);
 }
 
 /**
