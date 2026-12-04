@@ -110,6 +110,9 @@ export function parseGateways(fd: FormData, existing?: Store) {
     const g: StoreGateway = { id, mode: s(`gw${i}_mode`) === "live" ? "live" : "test", on: fd.get(`gw${i}_on`) === "on", creds };
     const missing = info.fields.filter((f) => !f.optional && !creds[f.name]).map((f) => f.label.toLowerCase());
     if (g.on && missing.length) errors[`gw${i}`] = `${info.name}: enter the ${missing.join(", ")}`;
+    // A key copied from a dashboard that hides it ("****abcd") isn't the real value
+    const masked = info.fields.filter((f) => /\*{3,}|•{3,}/.test(creds[f.name] ?? "")).map((f) => f.label);
+    if (masked.length) errors[`gw${i}`] = `${info.name}: the ${masked.join(", ")} you pasted is the hidden version (with ****). Copy the full value from the gateway dashboard.`;
     gateways.push(g);
   }
   const payuGw = gateways.find((g) => g.id === "payu");
