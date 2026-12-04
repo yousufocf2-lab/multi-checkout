@@ -55,7 +55,9 @@ function alertLine(o: Pick<Order, "items">, cfg: WaAlertConfig) {
 
 function productText(o: Pick<Order, "items">, line: Order["items"][number]) {
   const more = o.items.filter((l) => l !== line).reduce((n, l) => n + l.quantity, 0) + Math.max(0, line.quantity - 1);
-  return `${line.title}${more ? ` + ${more} more` : ""}`.slice(0, 120);
+  // Short name: the part before "|" (titles like "Watch X | 1.96\" display | …" read badly in a message)
+  const short = line.title.split("|")[0].trim() || line.title;
+  return `${short}${more ? ` + ${more} more` : ""}`.slice(0, 120);
 }
 const firstName = (o: Order) => (o.customer?.firstName || "").trim().split(/\s+/)[0]?.slice(0, 40) || "Customer";
 const orderName = (o: Order) => o.shopifyOrderName ?? `#${o.id.slice(-6).toUpperCase()}`;
@@ -259,6 +261,8 @@ export async function sendAlertTest(store: Store, rawPhone: string) {
   for (const m of msgs) {
     const r = await sendTemplate(store, phone, m);
     if (!r.id) failed.push(`${r.line === "growpefy" ? GP_T[m.key] : m.name}: ${r.error}`);
+    // In the inbox too, so a reply to the test reaches this store (and Wai), like a real customer's
+    else await logOutbound(store.id, phone, { kind: "template", body: `🔔 Test: ${m.key}`, waMessageId: r.id, sentBy: "Test", line: r.line, chargedPaise: r.charged }).catch(() => {});
   }
   console.log(`[wa-alerts] store ${store.id}: test to ${phone.slice(0, 2)}…${phone.slice(-3)} from order ${o.id}${failed.length ? `; failed ${failed.join(" | ")}` : ""}`);
   return failed.length ? { error: `Some didn't send: ${failed.join(" · ")}`.slice(0, 400) } : { ok: `5 test messages sent (filled from order ${num})` };
