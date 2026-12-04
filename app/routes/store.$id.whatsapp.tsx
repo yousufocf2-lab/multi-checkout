@@ -46,7 +46,7 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
     : [];
   const wai = waAiOf(store);
   return json({
-    wai: { on: wai.on, handoffMemberId: wai.handoffMemberId, info: wai.info, products: wai.products ?? [], ready: aiReady(), team },
+    wai: { on: wai.on, handoffMemberId: wai.handoffMemberId, info: wai.info, prepayPct: wai.prepayPct ?? 0, products: wai.products ?? [], ready: aiReady(), team },
     storeId: store.id, isAdmin: viewer.role === "admin", canSettings: can(viewer, "settings"),
     confirmAsk: Boolean(store.confirmEnabled && store.confirmWhatsapp && store.waVerify?.status === "approved"),
     own: {
@@ -109,7 +109,7 @@ export async function action({ request, params }: ActionFunctionArgs) {
       const member = Number(fd.get("handoff")) || null;
       if (on && !aiReady()) return res(null, "Wai isn't available right now. Contact Growpefy support.");
       if (on && !member) return res(null, "Choose who gets the chats Wai can't handle");
-      await saveWaAi(store, { on, handoffMemberId: member, info: String(fd.get("info") ?? ""), products: parsePicked(fd.get("waiProducts")) });
+      await saveWaAi(store, { on, handoffMemberId: member, info: String(fd.get("info") ?? ""), products: parsePicked(fd.get("waiProducts")), prepayPct: Number(fd.get("prepayPct") ?? 0) || 0 });
       return res(on ? "Wai now answers customers on WhatsApp." : "Saved. Wai won't reply on WhatsApp (off).");
     }
     if (intent === "ownAlertsTest") {
@@ -572,6 +572,11 @@ function WaiReplies({ d, msg }: { d: D; msg: (f: string) => React.ReactNode }) {
           <span className="mb-1 block text-xs font-medium text-ink-soft">Store info for Wai (warranty, returns, delivery, how-tos)</span>
           <textarea name="info" defaultValue={w.info} rows={8} maxLength={6000} placeholder={INFO_PLACEHOLDER} className="input text-[13px] leading-relaxed" disabled={!d.canSettings} />
           <span className="mt-1 block text-[11.5px] text-ink-faint">Wai says only what's written here and on your product pages. It never invents features, offers or dates, and never shares purchase prices.</span>
+        </label>
+        <label className="block">
+          <span className="mb-1 block text-xs font-medium text-ink-soft">Extra discount to pay online (Cash-on-delivery orders), %</span>
+          <input name="prepayPct" type="number" min={0} max={90} step={1} defaultValue={w.prepayPct || ""} placeholder="0 = off" className="input w-28 text-[13px]" disabled={!d.canSettings} />
+          <span className="mt-1 block text-[11.5px] text-ink-faint">Wai offers it only when the customer asks for a discount or says the price is high. It sends a pay-now link for their order (before it ships); once they pay, the same order becomes paid at the lower amount.</span>
         </label>
         {msg("ownWai")}
         {d.canSettings && <div className="flex justify-end"><SubmitButton intent="ownWai">Save</SubmitButton></div>}

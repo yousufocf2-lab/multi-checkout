@@ -277,6 +277,7 @@ function PaymentCard({ o }: { o: OrderRow & Data["order"] }) {
   const count = o.items.reduce((a, l) => a + l.quantity, 0);
   const label = o.status === "failed" ? "Payment failed" : o.status === "pending_payment" || o.status === "cod_placing" ? "Awaiting payment"
     : o.refundStatus === "full" ? "Refunded" : o.refundStatus === "partial" ? "Partially refunded"
+    : o.paymentMethod !== "prepaid" && o.shipStatus === "delivered" ? "Paid (collected on delivery)"
     : o.paymentMethod === "cod" ? "Payment pending (COD)" : o.paymentMethod === "partial" ? "Partially paid" : "Paid";
   const tone = /failed/i.test(label) ? "bg-[#fee9e8] text-[#8e1f0b]" : /pending|Awaiting|Partially/i.test(label) ? "bg-[#fff1e3] text-[#7a4b00]" : "bg-[#eef0f2] text-[#354052]";
   const Row = ({ k, sub, v, strong, neg }: { k: string; sub?: string; v: number | string; strong?: boolean; neg?: boolean }) => (

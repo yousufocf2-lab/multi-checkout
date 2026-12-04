@@ -831,7 +831,7 @@ export type AiSettings = { on?: boolean; daily?: number; monthly?: number };
 /** Call logs pushed by the store's phone system (Superfone). */
 export type CallHook = { token: string; provider: "superfone"; createdAt: string; lastAt?: string; count?: number };
 /** Wai replying to customers on the store's own WhatsApp number. */
-export type WaAi = { on: boolean; handoffMemberId: number | null; info: string; products?: { id: string; title: string; image: string | null }[]; updatedAt?: string };
+export type WaAi = { on: boolean; handoffMemberId: number | null; info: string; prepayPct?: number; products?: { id: string; title: string; image: string | null }[]; updatedAt?: string };
 export type ConvAi = { handoff?: { reason: string; note: string; at: string; memberId: number | null; soft?: boolean } | null; doneAt?: string };
 /** Wai talks to everyone in every store as the Growpefy founder's "digital avatar", using his own intro. */
 export type WaiAvatar = { on: boolean; name: string; intro: string; updatedAt?: string };
@@ -928,6 +928,9 @@ export type OrderCustomer = {
 };
 
 /** Something that happened to an order after it was placed (address changed, note edited…). */
+/** COD order offered to pay online now for less (sent by Wai on WhatsApp). amount: what to pay online, in paise. */
+export type PrepayOffer = { pct: number; amount: number; at: string; by?: string };
+
 export type OrderEvent = { at: string; by: string; text: string; kind?: "comment" };
 
 export type OrderLine = {
@@ -1021,6 +1024,7 @@ export const orders = pgTable(
     courierRef: text("courier_ref"), // the order's id in the courier's panel (e.g. Shiprocket order id)
     staffNote: text("staff_note"), // only the store owner and their team see it
     customerNote: text("customer_note"), // shown to the customer on their order page and account
+    prepayOffer: jsonb("prepay_offer").$type<PrepayOffer>(), // COD → prepaid offer sent on WhatsApp (amount in paise)
     timeline: jsonb("timeline").$type<OrderEvent[]>().notNull().default([]), // edits made after the order was placed
     cancelledAt: timestamp("cancelled_at", { withTimezone: true }),
     cancelReason: text("cancel_reason"),

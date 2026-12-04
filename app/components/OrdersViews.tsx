@@ -321,6 +321,7 @@ export function PaymentPill({ o }: { o: OrderRow }) {
   if (o.status === "pending_payment" || o.status === "cod_placing") return <Pill tone="gray">Awaiting payment</Pill>;
   if (o.refundStatus === "full") return <Pill tone="gray">Refunded</Pill>;
   if (o.refundStatus === "partial") return <Pill tone="orange">Partially refunded</Pill>;
+  if (o.paymentMethod !== "prepaid" && o.shipStatus === "delivered") return <Pill tone="gray" title="Collected on delivery">Paid</Pill>;
   if (o.paymentMethod === "cod") return <Pill tone="orange" title="Cash on delivery">Payment pending</Pill>;
   if (o.paymentMethod === "partial") return <Pill tone="orange" title="Advance paid, rest on delivery">Partially paid</Pill>;
   return <Pill tone="gray">Paid</Pill>;

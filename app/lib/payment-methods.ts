@@ -138,8 +138,12 @@ export function partialAdvance(s: Pick<PartialSettings, "advanceType" | "advance
 }
 
 /** Amount charged online now for an order. */
-export const payNowPaise = (o: { paymentMethod: string; total: number; advance?: number | null }) =>
-  o.paymentMethod === "partial" && o.advance ? o.advance : o.total;
+export const payNowPaise = (o: { paymentMethod: string; total: number; advance?: number | null; status?: string; prepayOffer?: { amount: number } | null; awb?: string | null }) =>
+  prepayOpen(o) ? o.prepayOffer!.amount : o.paymentMethod === "partial" && o.advance ? o.advance : o.total;
+
+/** A COD order the customer can still pay online at the offered price (not shipped yet). */
+export const prepayOpen = (o: { status?: string; prepayOffer?: { amount: number } | null; awb?: string | null }) =>
+  o.status === "cod_placed" && Boolean(o.prepayOffer?.amount) && !o.awb;
 
 export function describeRule(r: ShowRule) {
   const parts: string[] = [];

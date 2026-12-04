@@ -7,7 +7,7 @@ import crypto from "node:crypto";
 import { db, orders, stores, type Order, type PayAttempt, type Store, type StoreGateway } from "~/db.server";
 import { env } from "../env.server";
 import { finalizeOrder, logPaymentEvent } from "../orders.server";
-import { payNowPaise } from "../payment-methods";
+import { payNowPaise, prepayOpen } from "../payment-methods";
 import { formatINR } from "../pricing";
 import { storeBaseUrl } from "../urls.server";
 import { MAX_GATEWAYS, gatewayById } from "./catalog";
@@ -88,7 +88,7 @@ export async function payUrlFor(store: Store, orderId: string, retry = false) {
 }
 
 /** Each try gets its own id; the first try uses the order id (max 22 chars, fits every gateway). */
-const newTxn = (order: Order) => (order.payAttempts.length ? `${order.id}N${crypto.randomBytes(3).toString("hex").toUpperCase().slice(0, 5)}` : order.id);
+const newTxn = (order: Order) => (order.payAttempts.length || order.status === "cod_placed" ? `${order.id}N${crypto.randomBytes(3).toString("hex").toUpperCase().slice(0, 5)}` : order.id);
 
 export async function orderByTxn(txn: string) {
   const [row] = await db.select({ order: orders, store: stores }).from(orders).innerJoin(stores, eq(orders.storeId, stores.id))
@@ -191,10 +191,24 @@ async function markPaid(store: Store, order: Order, gatewayId: string, txn: stri
     return order;
   }
   const debited = v.debitedPaise ?? due;
+  if (order.status === "cod_placed") return markPrepaid(order, gatewayId, v, due, debited);
   return finalizeOrder(store, order, {
     status: "paid", amountPaid: debited, bankDiscount: Math.max(0, due - debited),
     gateway: gatewayId, gatewayRef: v.ref, payuMihpayid: gatewayId === "payu" ? v.ref : order.payuMihpayid, error: null,
   });
+}
+
+/** A COD order paid online through the WhatsApp offer link: now a paid prepaid order for the lower amount. */
+async function markPrepaid(order: Order, gatewayId: string, v: Verification, due: number, debited: number) {
+  const off = order.total - due;
+  const [u] = await db.update(orders).set({
+    status: "paid", paymentMethod: "prepaid", total: due, paymentDiscount: order.paymentDiscount + off, amountPaid: debited, bankDiscount: Math.max(0, due - debited),
+    gateway: gatewayId, gatewayRef: v.ref, error: null, confirmStatus: "confirmed", updatedAt: new Date(),
+    timeline: sql`${orders.timeline} || ${JSON.stringify([{ at: new Date().toISOString(), by: "Customer", text: `Paid online ${formatINR(due)} (was ${formatINR(order.total)} COD, ${order.prepayOffer?.pct ?? 0}% off for paying now)` }])}::jsonb`,
+  }).where(and(eq(orders.id, order.id), eq(orders.status, "cod_placed"), sql`${orders.awb} is null`)).returning();
+  if (u) console.log(`[pay] ${order.id}: COD → prepaid ${due} via ${gatewayId}`);
+  else console.error(`[pay] ${order.id}: paid ${debited} online but the order changed (shipped or cancelled), check it`);
+  return u ?? order;
 }
 
 async function markFailed(order: Order, reason: string) {
@@ -210,7 +224,7 @@ export async function handleReturn(gatewayId: string, txn: string, params: Recor
   const { store } = row;
   let { order } = row;
   await logPaymentEvent({ storeId: store.id, orderId: order.id, source: `${gatewayId}-${source}`, kind: "payment", status: params.status ?? params.STATUS ?? params.order_status ?? null, payload: params });
-  if (order.status !== "pending_payment" && order.status !== "failed") return order;
+  if (order.status !== "pending_payment" && order.status !== "failed" && !prepayOpen(order)) return order;
   const cfg = storeGateways(store).find((g) => g.id === gatewayId);
   const adapter = ADAPTERS[gatewayId];
   if (!cfg || !adapter) return order;
@@ -228,8 +242,9 @@ export async function handleReturn(gatewayId: string, txn: string, params: Recor
 
 /** Asks the gateways about every try of an order (newest first). Used by the order page, webhooks and the dashboard. */
 export async function syncOrderPayment(store: Store, order: Order, source: string): Promise<Order> {
-  if (order.paymentMethod !== "prepaid" && order.paymentMethod !== "partial") return order;
-  if (order.status !== "pending_payment" && order.status !== "failed") return order;
+  const prepay = prepayOpen(order) && order.payAttempts.length > 0;
+  if (order.paymentMethod !== "prepaid" && order.paymentMethod !== "partial" && !prepay) return order;
+  if (order.status !== "pending_payment" && order.status !== "failed" && !prepay) return order;
   const tries: PayAttempt[] = order.payAttempts.length ? [...order.payAttempts].reverse().slice(0, 5) : [{ g: "payu", txn: order.id, at: order.createdAt.toISOString() }];
   const gws = storeGateways(store);
   let latest: Verification["status"] | null = null;
@@ -297,7 +312,10 @@ export function startPaymentRecheck() {
   const run = async () => {
     try {
       const rows = await db.select({ order: orders, store: stores }).from(orders).innerJoin(stores, eq(orders.storeId, stores.id))
-        .where(and(eq(orders.status, "pending_payment"), sql`${orders.createdAt} < now() - interval '10 minutes'`, sql`${orders.createdAt} > now() - interval '2 days'`))
+        .where(or(
+          and(eq(orders.status, "pending_payment"), sql`${orders.createdAt} < now() - interval '10 minutes'`, sql`${orders.createdAt} > now() - interval '2 days'`),
+          // COD orders whose customer opened the pay-now link (WhatsApp offer)
+          and(eq(orders.status, "cod_placed"), sql`${orders.prepayOffer} is not null`, sql`${orders.awb} is null`, sql`jsonb_array_length(${orders.payAttempts}) > 0`, sql`${orders.updatedAt} < now() - interval '10 minutes'`, sql`${orders.updatedAt} > now() - interval '2 days'`)))
         .orderBy(desc(orders.createdAt)).limit(40);
       for (const r of rows) {
         const before = r.order.status;

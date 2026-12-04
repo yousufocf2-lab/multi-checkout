@@ -1,5 +1,6 @@
 // Shopify App Proxy: the customer is on https://<store>/apps/growpefy/pay/<order>,
 // so gateways that check the website see the store's own domain.
+import { prepayOpen } from "~/lib/payment-methods";
 import type { LoaderFunctionArgs } from "@remix-run/node";
 import { redirect } from "@remix-run/node";
 import { and, eq } from "drizzle-orm";
@@ -27,7 +28,7 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
     const [u] = await db.update(orders).set({ status: "pending_payment", error: null, updatedAt: new Date() }).where(and(eq(orders.id, order.id), eq(orders.status, "failed"))).returning();
     if (u) order = u;
   }
-  if (order.status !== "pending_payment") return redirect(orderPageUrl(store, order));
+  if (order.status !== "pending_payment" && !prepayOpen(order)) return redirect(orderPageUrl(store, order));
   // Checkout on the store's domain: the gateway returns there too, and "back" goes to that checkout
   const origin = site === store ? order.tracking?.proxyOrigin : undefined;
   const out = await startPayment(store, order, origin ? `${origin}${PROXY_PATH}` : proxyBase(site), { retry });

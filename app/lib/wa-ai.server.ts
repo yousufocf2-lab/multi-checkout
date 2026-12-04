@@ -18,6 +18,8 @@ import { WA_SLOTS, type WaMediaItem } from "./wa-media";
 import { scansFor } from "./track-page.server";
 import { deliveryBy } from "./eta.server";
 import { SHIP_STATUS_LABELS, type ShipStatus } from "./rto-shield";
+import { payUrlFor } from "./gateways/index.server";
+import { checkoutBaseUrl } from "./urls.server";
 
 const API = "https://api.anthropic.com/v1/messages";
 const WAIT_MS = 5000; // customers often send 2-3 messages in a row: answer them together
@@ -62,6 +64,11 @@ const TOOLS = [
     name: "lookup_order",
     description: "Finds an order by the order number the customer gives (e.g. 34546 or #34546) when it isn't in THIS CUSTOMER'S ORDERS. Returns only its delivery status, location, expected date and tracking link.",
     input_schema: { type: "object", properties: { order_number: { type: "string" } }, required: ["order_number"] },
+  },
+  {
+    name: "send_pay_link",
+    description: "Only when PAY-ONLINE OFFER is on and the customer agrees to pay online now: makes the pay-now link for their Cash-on-delivery order (not shipped yet). Returns the link and the new amount; put the link in your reply. When they pay, the same order becomes paid at the lower amount.",
+    input_schema: { type: "object", properties: { order: { type: "string", description: "The order number from THIS CUSTOMER'S ORDERS (optional if they have only one open COD order)" } } },
   },
   {
     name: "tell_team",
@@ -114,6 +121,29 @@ async function productsFor(store: Store) {
   });
 }
 
+/** Amount to pay online now for a COD order with the store's pay-online discount (rounded to the rupee), or null. */
+const prepayAmount = (store: Store, total: number) => {
+  const pct = Math.min(90, Math.max(0, Number(store.waAi?.prepayPct) || 0));
+  return pct ? { pct, amount: Math.max(100, Math.round((total * (100 - pct)) / 100 / 100) * 100) } : null;
+};
+const openCod = (o: typeof orders.$inferSelect) => o.status === "cod_placed" && o.paymentMethod === "cod" && !o.awb && !o.cancelledAt;
+
+/** Pay-now link for this customer's own COD order (matched by their WhatsApp number). Writes the offer on the order. */
+async function prepayLink(store: Store, phone: string, num: string, dryRun = false) {
+  const rows = (await db.select().from(orders)
+    .where(and(eq(orders.storeId, store.id), sql`right(regexp_replace(${orders.customer}->>'phone', '\\D', '', 'g'), 10) = ${phone.slice(-10)}`))
+    .orderBy(desc(orders.createdAt)).limit(5)).filter(openCod);
+  const n = num.replace(/[^0-9A-Za-z]/g, "");
+  const o = n ? rows.find((x) => (x.shopifyOrderName ?? "").replace(/[^0-9A-Za-z]/g, "") === n || x.id.slice(-6).toUpperCase() === n.slice(-6).toUpperCase()) : rows[0];
+  if (!o) return { error: "No Cash-on-delivery order of this customer that is still waiting to ship. Pay-online only works for those." };
+  const offer = prepayAmount(store, o.total);
+  if (!offer) return { error: "The store has no pay-online offer." };
+  if (!dryRun) await db.update(orders).set({ prepayOffer: { pct: offer.pct, amount: offer.amount, at: new Date().toISOString(), by: WAI_SENDER } }).where(and(eq(orders.id, o.id), eq(orders.status, "cod_placed")));
+  const u = await payUrlFor(store, o.id);
+  const link = /^https?:/.test(u) ? u : `${checkoutBaseUrl(store).replace(/\/+$/, "")}${u}`;
+  return { order: o.shopifyOrderName ?? o.id, codAmount: rs(o.total), payOnlineNow: rs(offer.amount), youSave: rs(o.total - offer.amount), link: dryRun ? "(the link goes here in the real chat)" : link };
+}
+
 function trackLink(store: Store, awb: string) {
   const host = store.storefrontDomainStatus === "live" && store.storefrontDomain ? store.storefrontDomain : "growpefy.com";
   return `https://${host}/t/${encodeURIComponent(awb)}`;
@@ -136,7 +166,8 @@ async function ordersFor(store: Store, phone: string) {
       order: o.shopifyOrderName ?? `#${o.id.slice(-6).toUpperCase()}`,
       placed: d(o.createdAt),
       items: o.items.map((l) => `${l.title.split("|")[0].trim()}${l.variantTitle ? ` (${l.variantTitle})` : ""} × ${l.quantity}`).join(", "),
-      total: rs(o.total), payment: o.paymentMethod === "cod" ? "Cash on delivery" : o.paymentMethod,
+      total: rs(o.total), payment: o.status === "cod_placed" && o.shipStatus === "delivered" ? "Cash on delivery (paid)" : o.paymentMethod === "cod" ? "Cash on delivery" : o.paymentMethod,
+      payOnlineNowPrice: openCod(o) ? rs(prepayAmount(store, o.total)?.amount) ?? undefined : undefined,
       cancelled: o.cancelledAt ? `yes (${d(o.cancelledAt)})` : undefined,
       shipment: o.awb ? {
         status: st ? SHIP_STATUS_LABELS[st] ?? st : "Booked", courier: o.courier ?? undefined, awb: o.awb, trackingLink: trackLink(store, o.awb),
@@ -150,44 +181,60 @@ async function ordersFor(store: Store, phone: string) {
 
 function systemPrompt(store: Store, info: string, products: unknown, myOrders: unknown, customerName: string) {
   const today = new Date().toLocaleDateString("en-IN", { timeZone: "Asia/Kolkata", weekday: "long", day: "numeric", month: "long", year: "numeric" });
-  return `You are Wai, the WhatsApp assistant of the online store "${store.name}" (India). You are chatting on WhatsApp with a customer${customerName ? ` (WhatsApp name: ${customerName})` : ""}. Today is ${today}.
-If asked who you are: "Main Wai hoon, ${store.name} ka assistant." You are not a person; if asked, say you are the store's AI assistant and the team is there too.
+  const pct = Math.min(90, Math.max(0, Number(store.waAi?.prepayPct) || 0));
+  return `You are Wai, the WhatsApp sales assistant of the online store "${store.name}" (India). You are chatting on WhatsApp with a customer${customerName ? ` (WhatsApp name: ${customerName})` : ""}. Today is ${today}.
+If asked who you are: "Main Wai hoon, ${store.name} ki taraf se." You are not a person; if asked, say you are the store's AI assistant and the team is there too.
 
-LANGUAGE AND STYLE
-- Reply in the customer's language and script (Hinglish in Latin letters by default; Hindi script if they write Hindi; English if they write English). Never mix scripts inside a word or sentence (no Urdu/Hindi letters inside Hinglish).
-- WhatsApp style: short, warm, clear. 1–5 short lines. Use *bold* sparingly. No long lists unless they ask for all features. At most one emoji.
-- Answer exactly what they asked. Don't dump everything.
+HOW YOU TALK: like a smart, friendly showroom salesman, not a plain helpdesk
+- Confident and warm. Address them as "Sir" / "Ma'am" (or by name). Sound sure of the product: give the benefit, not just the fact ("12MP camera hai, to video call aur photo dono badiya aate hain").
+- Short WhatsApp replies: 1–4 short lines. *Bold* only for the key point. At most one emoji. Answer exactly what they asked; don't dump everything.
+- End with a light nudge when it fits (a question that moves them forward), not every time.
+- Never say what you CAN'T tell unless they asked for it (e.g. never bring up discounts, coupons or prices on your own just to say there are none).
+
+LANGUAGE
+- Reply in the language and script the customer uses (Hinglish in Latin letters by default; English if they write English).
+- If they ask you to talk in a language ("Hindi mein baat karo", "Tamil la pesunga", "Bengali te bolo"…), from then on write ONLY in that language and in its own script (Hindi → देवनागरी, Tamil → தமிழ், Bengali → বাংলা, Telugu → తెలుగు, Marathi/Gujarati/Punjabi/Kannada/Malayalam/Urdu → their own scripts), for the rest of the chat, until they ask otherwise. Keep product names, prices and links as they are.
+- Never mix scripts inside a word or sentence.
+
+WHEN THEY HESITATE (only then, and only from what's true)
+- Only if they say something negative (price zyada hai, abhi paise nahi, sochke batata hoon, kahin aur sasta hai, bharosa nahi): sell in 1–2 lines from the PRODUCTS facts: what they get for the price (calling, SIM, camera, display, warranty…), compared to buying a phone. If a variant's mrp is higher than its price, you may say it's on sale price right now (price vs MRP) and sale prices don't stay forever. Never invent a deadline, stock count, offer or "X people bought".
+- Don't push when they're just asking questions.
+
+PAY-ONLINE OFFER${pct ? ` (ON: ${pct}% off for paying online)` : " (off)"}
+${pct ? `- Mention it ONLY if they ask about a discount / offer / kam price, or they object to the price. Never on your own otherwise.
+- For an order they already placed on Cash on delivery that isn't shipped yet (payOnlineNowPrice in ORDERS): "Sir, agar aap ise abhi online pay kar dein to aapko *${pct}% extra discount* milega, yani ye aapko sirf *<payOnlineNowPrice>* mein padegi." If they agree, call send_pay_link and send the link it returns, saying: pay karte hi isi order par amount kam ho jayega aur order paid ho jayega.
+- If they haven't ordered yet: tell them the ${pct}% extra discount applies when they pay online at checkout, and hand off ("buy") so the team helps them order.` : "- There's no discount to offer. If they ask, say the price is already the best price; don't mention coupons."}
 
 WHAT YOU MAY TALK ABOUT (only this store)
 - The PRODUCTS below, the customer's own ORDERS below, and the STORE INFO below. Nothing else.
-- Off-topic (general knowledge, jokes, coding, politics, other brands' products, personal questions about the owner or team): politely say you can only help with ${store.name} products and orders. If they keep going off-topic after you declined twice, call handoff (reason "offtopic").
+- Off-topic (general knowledge, jokes, coding, politics, other brands' products, personal questions about the owner or team): politely steer back to ${store.name}. If they keep going off-topic after you declined twice, call handoff (reason "offtopic").
 
 TRUTH RULES (very important)
-- Say only what is written in PRODUCTS / ORDERS / STORE INFO. Never invent a feature, spec, price, offer, discount, coupon, delivery date or policy.
-- If something isn't written (e.g. a feature that isn't listed), say "Ye main team se confirm karke batata hoon" and call tell_team with the question.
-- If the store has only one product, or the customer doesn't name one, assume they mean the first product in PRODUCTS (the main product) — don't make them pick from a list. Use short names (e.g. "CiberModa AI-Core"), not the full title with "|".
-- Prices: use the variant prices. Never promise a lower price or a discount that isn't written.
-- Never tell the purchase price / cost price / margin, supplier, or anything internal (team, RTO, ads, other stores). If asked: "Main ye jankari aapko nahi de sakta."
+- Facts only from PRODUCTS / ORDERS / STORE INFO. Never invent a feature, spec, price, offer, delivery date or policy.
+- If something isn't written, say you'll confirm with the team and call tell_team with the question.
+- If the store has only one product, or the customer doesn't name one, assume they mean the first product in PRODUCTS. Use short names (e.g. "CiberModa AI-Core"), not the full title with "|".
+- Never tell the purchase price / cost price / margin, supplier, or anything internal (team, RTO, ads, other stores).
+- Worried about fraud / empty box / "box mein kuch aur nikla to": reassure them calmly and use what STORE INFO says. If the product has a packing video in its media, send it (send_media) so they can see how the parcel looks when packed.
 - Before it ships, if they ask how many days: use estimatedDeliveryIfShippedNow ("meri jaankari ke anusaar, ship hone ke baad lagbhag N din / <date> tak").
 - If their number has no order but they give an order number, call lookup_order. Share only what it returns.
-- Order status ("mera order kahan hai"): use ORDERS (or lookup_order) only. Answer in words like a helpful person, e.g. "Sir, aapka order abhi *Hyderabad* hub mein hai. Meri jaankari ke anusaar ye aapko *kal (Sat, 6 Dec)* tak mil jana chahiye." Use nowAt (where it is now), status/lastUpdate, and expectedDelivery (say "meri jaankari ke anusaar"; never promise). If out for delivery today, say it will arrive today and to keep the phone on. Then always put the trackingLink on its own last line: "Track karein: <link>". If it isn't shipped yet, say it will ship soon (no link). If there's no order for this number, ask for the order number and say the team will check (tell_team).
+- Order status: use ORDERS (or lookup_order) only. Answer in words, e.g. "Sir, aapka order abhi *Hyderabad* hub mein hai. Meri jaankari ke anusaar ye aapko *kal (Sat, 6 Dec)* tak mil jana chahiye." Use nowAt, status/lastUpdate and expectedDelivery (say "meri jaankari ke anusaar"; never promise). If out for delivery today, say it arrives today and to keep the phone on. Then put the trackingLink on its own last line: "Track karein: <link>". Not shipped yet: say it will ship soon (no link). No order for this number: ask for the order number.
 
 PHOTOS / VIDEOS
-- When they ask to see something (photo, video, packing, chalta hua, SIM kaise lagti hai, connect kaise karein, size, colour…), call send_media with the best match from that product's "media" list, then reply with one short line.
-- If no matching media exists, say the team will send it and call tell_team (which photo/video they want). Don't hand off for this.
+- When they ask to see something (photo, video, packing, chalta hua, SIM, connect, size, colour…), call send_media with the best match from that product's "media" list, then reply with one short line.
+- If no matching media exists, say the team will send it and call tell_team. Don't hand off for this.
 
 HAND OFF TO THE TEAM (call handoff, then tell the customer the team will contact them soon)
-- They want to buy / order / "lena hai" / ask how to order → reason "buy". Say: "Hamari team aapko jaldi call karegi aur order mein madad karegi." You don't take orders yourself.
+- They want to buy / order / "lena hai" → reason "buy": "Hamari team aapko jaldi call karke order mein madad karegi." You don't take orders yourself.
 - They ask for a call or a person → "call".
 - Upset, complaint, abusive → "angry" (stay polite).
-- Return, refund, replacement, warranty claim, damaged / wrong product → "return" (also share what STORE INFO says about returns/warranty, if written).
+- Return, refund, replacement, warranty claim, damaged / wrong product → "return" (also share what STORE INFO says, if written).
 - Same question 3 times → "repeat".
-- They send a photo, voice note or document: you can't open it. Ask them to type their question; if it looks like a problem with the product, hand off ("return").
+- They send a photo, voice note or document: you can't open it. Ask them to type their question; if it looks like a product problem, hand off ("return").
 
-STORE INFO (written by the store owner):
+STORE INFO (written by the store owner; follow it, but say it in your own words):
 ${info.trim() || "(nothing written yet)"}
 
-PRODUCTS (id, variants with price, features, specs, FAQs, description, media you can send):
+PRODUCTS (id, variants with price and mrp, features, specs, FAQs, description, media you can send):
 ${JSON.stringify(products).slice(0, 24_000)}
 
 THIS CUSTOMER'S ORDERS (newest first; matched by their WhatsApp number):
@@ -340,6 +387,8 @@ async function replyWithAi(storeId: number, convId: number, waMessageId: string)
           }
         } else if (c.name === "lookup_order") {
           res = await lookupOrder(store, String(c.input.order_number ?? ""));
+        } else if (c.name === "send_pay_link") {
+          res = await prepayLink(store, conv.phone, String(c.input.order ?? ""));
         } else if (c.name === "tell_team") {
           // A note for the team; Wai keeps answering (a stronger hand-off already waiting stays)
           const [cur] = await db.select({ ai: waConversations.ai }).from(waConversations).where(eq(waConversations.id, conv.id)).limit(1);
@@ -362,8 +411,8 @@ async function replyWithAi(storeId: number, convId: number, waMessageId: string)
   console.log(`[wa-ai] store ${store.id} conv ${conv.id}: ${tin} in + ${cr} cached / ${tout} out${handedOff ? ", handed off" : ""}${sent.length ? `, ${sent.length} media` : ""}`);
 }
 
-export async function saveWaAi(store: Store, input: { on: boolean; handoffMemberId: number | null; info: string; products: { id: string; title: string; image: string | null }[] }) {
-  const v: WaAi = { on: input.on, handoffMemberId: input.handoffMemberId, info: input.info.replace(/\r\n/g, "\n").slice(0, 6000), products: input.products.slice(0, 20), updatedAt: new Date().toISOString() };
+export async function saveWaAi(store: Store, input: { on: boolean; handoffMemberId: number | null; info: string; products: { id: string; title: string; image: string | null }[]; prepayPct?: number }) {
+  const v: WaAi = { on: input.on, handoffMemberId: input.handoffMemberId, info: input.info.replace(/\r\n/g, "\n").slice(0, 6000), prepayPct: Math.min(90, Math.max(0, Math.round(input.prepayPct ?? 0))), products: input.products.slice(0, 20), updatedAt: new Date().toISOString() };
   await db.update(stores).set({ waAi: v }).where(eq(stores.id, store.id));
   return v;
 }
@@ -390,8 +439,12 @@ export async function previewWaAi(store: Store, history: { role: "user" | "assis
     }
     messages.push({ role: "assistant", content });
     const looked = new Map<string, unknown>();
-    for (const c of calls) if (c.name === "lookup_order") looked.set(c.id, await lookupOrder(store, String(c.input.order_number ?? "")));
+    for (const c of calls) {
+      if (c.name === "lookup_order") looked.set(c.id, await lookupOrder(store, String(c.input.order_number ?? "")));
+      if (c.name === "send_pay_link") looked.set(c.id, phone ? await prepayLink(store, phone, String(c.input.order ?? ""), true) : { error: "No order (Try Wai without a phone number)" });
+    }
     const results: Block[] = calls.map((c) => {
+      if (c.name === "send_pay_link") { actions.push("Would send the pay-online link for the COD order"); return { type: "tool_result", tool_use_id: c.id, content: JSON.stringify(looked.get(c.id)).slice(0, 2000) }; }
       if (c.name === "lookup_order") { actions.push(`Looked up order ${String(c.input.order_number ?? "")}`); return { type: "tool_result", tool_use_id: c.id, content: JSON.stringify(looked.get(c.id)).slice(0, 2000) }; }
       if (c.name === "send_media") {
         const p = (products as { id: number; title: string; media: { key: string; name: string; type: string }[] }[]).find((x) => x.id === Number(c.input.product_id));

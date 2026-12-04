@@ -50,8 +50,8 @@ export async function orderFilters(scope: Store[], params: URLSearchParams) {
   else where.push(sql`${orders.status} in ${OK_OR_CANCELLED}`);
 
   if (f.method === "prepaid" || f.method === "cod" || f.method === "partial") push("method", eq(orders.paymentMethod, f.method));
-  if (f.paymentStatus === "paid") push("payment_status", sql`${orders.status} = 'paid'`);
-  if (f.paymentStatus === "pending") push("payment_status", sql`(${orders.paymentMethod} = 'cod' or ${orders.status} in ('pending_payment','cod_placing'))`);
+  if (f.paymentStatus === "paid") push("payment_status", sql`(${orders.status} = 'paid' or (${orders.status} = 'cod_placed' and ${orders.shipStatus} = 'delivered'))`);
+  if (f.paymentStatus === "pending") push("payment_status", sql`((${orders.paymentMethod} = 'cod' and ${orders.shipStatus} is distinct from 'delivered') or ${orders.status} in ('pending_payment','cod_placing'))`);
   if (f.paymentStatus === "refunded") push("payment_status", sql`${orders.refundStatus} = 'full'`);
   if (f.paymentStatus === "partially_refunded") push("payment_status", sql`${orders.refundStatus} = 'partial'`);
   if (f.paymentStatus === "failed") push("payment_status", eq(orders.status, "failed"));
