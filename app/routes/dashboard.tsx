@@ -195,6 +195,7 @@ export default function DashboardLayout() {
     ] },
     { label: "Inbox", to: storeHref("inbox"), icon: "inbox", match: /\/inbox$|next=inbox/, show: ownWa && may("inbox"), badge: inboxUnread || undefined },
     { label: "Team performance", to: storeHref("team-report"), icon: "users", match: /\/team-report$|next=team-report\b/, show: may("team") || may("analytics") },
+    { label: "Call logs", to: storeHref("call-logs"), icon: "phone", match: /\/call-logs$|next=call-logs\b/, show: may("team") || may("analytics") },
     { label: "Analytics", to: storeHref("live"), icon: "chart", match: /\/(live|funnel|diagnostics)$|next=(live|funnel|diagnostics)\b/, show: may("analytics"), children: [
       { label: "Live view", to: storeHref("live"), match: /\/live$|next=live\b/, show: true },
       { label: "Checkout funnel", to: storeHref("funnel"), match: /\/funnel$|next=funnel/, show: true },

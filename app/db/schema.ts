@@ -378,6 +378,7 @@ export const stores = pgTable("stores", {
   package: jsonb("package").$type<PackageSize>(), // default parcel size + pickup pincode for courier rates
   pnl: jsonb("pnl").$type<PnlSettings>(),
   waAi: jsonb("wa_ai").$type<WaAi>(), // Wai replies to customers on the store's own WhatsApp number
+  callHook: jsonb("call_hook").$type<CallHook>(), // Superfone pushes call logs to /webhooks/call-logs/<token>
   // Order IDs on Growpefy Store orders: prefix + number + suffix. Numbers start at orderStart (1001); orderSeq is the last one used.
   orderPrefix: text("order_prefix").notNull().default(""),
   orderSuffix: text("order_suffix").notNull().default(""),
@@ -827,6 +828,8 @@ export type WaAlertConfig = { on?: boolean; since?: string; products?: { id: str
 
 /** Wai for a store (super admin): on/off, and max questions per day / month (0 or empty = no limit). */
 export type AiSettings = { on?: boolean; daily?: number; monthly?: number };
+/** Call logs pushed by the store's phone system (Superfone). */
+export type CallHook = { token: string; provider: "superfone"; createdAt: string; lastAt?: string; count?: number };
 /** Wai replying to customers on the store's own WhatsApp number. */
 export type WaAi = { on: boolean; handoffMemberId: number | null; info: string; products?: { id: string; title: string; image: string | null }[]; updatedAt?: string };
 export type ConvAi = { handoff?: { reason: string; note: string; at: string; memberId: number | null; soft?: boolean } | null; doneAt?: string };
@@ -1924,6 +1927,28 @@ export const aiUsage = pgTable("ai_usage", {
   cacheRead: bigint("cache_read", { mode: "number" }).notNull().default(0),
   cacheWrite: bigint("cache_write", { mode: "number" }).notNull().default(0),
 }, (t) => ({ pk: primaryKey({ columns: [t.storeId, t.day] }) }));
+
+/** One phone call from the store's phone system (Superfone call logs), deduplicated on the provider's call id. */
+export const storeCalls = pgTable("store_calls", {
+  id: serial("id").primaryKey(),
+  storeId: integer("store_id").notNull().references(() => stores.id, { onDelete: "cascade" }),
+  callId: text("call_id").notNull(), // Superfone cdr_uuid
+  direction: text("direction").notNull(), // in | out
+  phone: text("phone").notNull().default(""), // customer, last 10 digits
+  customerName: text("customer_name").notNull().default(""),
+  agent: text("agent").notNull().default(""),
+  agentPhone: text("agent_phone").notNull().default(""),
+  disposition: text("disposition").notNull().default(""), // ANSWER, NOANSWER, BUSY, CANCEL…
+  answered: boolean("answered").notNull().default(false),
+  talkSec: integer("talk_sec").notNull().default(0),
+  ringSec: integer("ring_sec").notNull().default(0),
+  startedAt: timestamp("started_at", { withTimezone: true }).notNull(),
+  endedAt: timestamp("ended_at", { withTimezone: true }),
+  recordingUrl: text("recording_url"),
+  recordingUntil: timestamp("recording_until", { withTimezone: true }),
+  summary: text("summary"),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+}, (t) => [uniqueIndex("store_calls_call_uniq").on(t.storeId, t.callId), index("store_calls_store_started_idx").on(t.storeId, t.startedAt), index("store_calls_phone_idx").on(t.storeId, t.phone)]);
 
 /** Questions Wai (as the founder's avatar) couldn't answer: the super admin sees them and can answer. */
 export const waiQuestions = pgTable("wai_questions", {
