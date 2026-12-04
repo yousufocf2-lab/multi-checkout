@@ -1,0 +1,299 @@
+// Wai on WhatsApp: replies to customers who write to the store's own WhatsApp number.
+// - Answers only about this store: its products (from the product pages), the customer's own orders, and the store
+//   info the owner wrote (warranty, returns, delivery…). Never invents features, offers or dates.
+// - Sends the product's WhatsApp photos / videos when asked (product page → "WhatsApp photos & videos").
+// - Hands the chat to a person (the store's chosen team member) when the customer wants to buy, wants a call, is
+//   upset, asks for a return/refund, keeps going off-topic or repeats the same question. Wai then stays quiet in that
+//   chat until the person marks it done in the inbox. Wai also stays quiet for 2 hours after a person replies.
+// - Only inside the customer's 24-hour window (replies to their message), so Meta charges nothing for the replies.
+import { and, desc, eq, sql } from "drizzle-orm";
+import { catalogItems, catalogVariants, db, orders, stores, waConversations, waMessages, type ConvAi, type Store, type WaAi } from "~/db.server";
+import { aiModel, aiReady } from "./ai.server";
+import { recordAiUsage } from "./ai-usage.server";
+import { logOutbound } from "./inbox.server";
+import { ownConnected, postOwn, waTo } from "./wa-own.server";
+import { WA_SLOTS, type WaMediaItem } from "./wa-media";
+
+const API = "https://api.anthropic.com/v1/messages";
+const WAIT_MS = 5000; // customers often send 2-3 messages in a row: answer them together
+const HUMAN_QUIET_MS = 2 * 3600_000;
+export const WAI_SENDER = "Wai";
+
+export const waAiOf = (s: Pick<Store, "waAi">): WaAi => s.waAi ?? { on: false, handoffMemberId: null, info: "" };
+export const waAiActive = (s: Store) => Boolean(s.waAi?.on && ownConnected(s.waOwn) && aiReady() && process.env.ANTHROPIC_API_KEY);
+
+export const HANDOFF_REASONS: Record<string, string> = {
+  buy: "Wants to buy: call them",
+  call: "Asked for a call",
+  angry: "Upset customer",
+  return: "Return / refund / warranty problem",
+  offtopic: "Keeps asking off-topic things",
+  repeat: "Repeating the same question",
+  other: "Needs a person",
+};
+
+type Conv = typeof waConversations.$inferSelect;
+type Block = { type: "text"; text: string } | { type: "tool_use"; id: string; name: string; input: Record<string, unknown> } | { type: "tool_result"; tool_use_id: string; content: string; is_error?: boolean };
+type Msg = { role: "user" | "assistant"; content: string | Block[] };
+
+const TOOLS = [
+  {
+    name: "send_media",
+    description: "Sends one of the product's WhatsApp photos or videos to the customer right now. Use it whenever they ask to see something (photo, video, packing, working demo, SIM setup, how to connect…). Pick the item whose 'when' matches best. Call it once per file.",
+    input_schema: {
+      type: "object",
+      properties: {
+        product_id: { type: "number", description: "Product id from PRODUCTS" },
+        media: { type: "string", description: "The media key exactly as listed for that product (e.g. 'packing', 'demo', 'front', or 'custom:<name>')" },
+        caption: { type: "string", description: "Short caption in the customer's language (optional)" },
+      },
+      required: ["product_id", "media"],
+    },
+  },
+  {
+    name: "handoff",
+    description: "Hands this chat to a person in the team. Use when the customer wants to buy/order, asks for a call, is upset or complaining, has a return/refund/warranty/damaged-product problem, keeps asking off-topic things after you declined twice, or repeats the same question 3 times. After calling it, tell the customer politely that the team will contact them soon.",
+    input_schema: {
+      type: "object",
+      properties: {
+        reason: { type: "string", enum: Object.keys(HANDOFF_REASONS) },
+        note: { type: "string", description: "One line for the team: what the customer wants (product, variant, problem)." },
+      },
+      required: ["reason", "note"],
+    },
+  },
+] as const;
+
+const strip = (html: string) => html.replace(/<(br|\/p|\/li|\/h\d)>/gi, "\n").replace(/<[^>]+>/g, " ").replace(/&nbsp;/g, " ").replace(/&amp;/g, "&").replace(/[ \t]+/g, " ").replace(/\n\s*\n+/g, "\n").trim();
+const rs = (p: number | null | undefined) => (p == null ? null : `₹${Math.round(p / 100).toLocaleString("en-IN")}`);
+const mediaKey = (m: WaMediaItem) => (m.slot === "custom" ? `custom:${m.label ?? ""}` : m.slot);
+
+async function productsFor(store: Store) {
+  const items = await db.select().from(catalogItems).where(and(eq(catalogItems.storeId, store.id), eq(catalogItems.status, "active"))).orderBy(desc(catalogItems.createdAt)).limit(15);
+  if (!items.length) return [];
+  const vars = await db.select().from(catalogVariants).where(sql`${catalogVariants.itemId} in (${sql.join(items.map((i) => sql`${i.id}`), sql`, `)})`);
+  return items.map((i) => {
+    const ex = (i.extra ?? {}) as { site?: { subtitle?: string; usp?: string[]; specs?: { label: string; value: string }[]; faqs?: { q: string; a: string }[] }; waMedia?: WaMediaItem[] };
+    const v = vars.filter((x) => x.itemId === i.id);
+    return {
+      id: i.id, title: i.title,
+      variants: v.map((x) => ({ name: x.title, price: rs(x.pricePaise), mrp: rs(x.compareAtPaise), inStock: x.stock == null || x.stock > 0 })),
+      subtitle: ex.site?.subtitle || undefined,
+      keyFeatures: ex.site?.usp?.length ? ex.site.usp : undefined,
+      specs: ex.site?.specs?.length ? ex.site.specs.map((s) => `${s.label}: ${s.value}`) : undefined,
+      faqs: ex.site?.faqs?.length ? ex.site.faqs : undefined,
+      description: strip(i.descriptionHtml).slice(0, 1800),
+      media: (ex.waMedia ?? []).map((m) => {
+        const slot = WA_SLOTS.find((s) => s.slot === m.slot);
+        return { key: mediaKey(m), type: m.kind, name: m.label ?? slot?.label ?? m.slot, when: m.when ?? slot?.when ?? "" };
+      }),
+    };
+  });
+}
+
+function trackLink(store: Store, awb: string) {
+  const host = store.storefrontDomainStatus === "live" && store.storefrontDomain ? store.storefrontDomain : "growpefy.com";
+  return `https://${host}/t/${encodeURIComponent(awb)}`;
+}
+
+async function ordersFor(store: Store, phone: string) {
+  const rows = await db.select().from(orders)
+    .where(and(eq(orders.storeId, store.id), sql`right(regexp_replace(${orders.customer}->>'phone', '\\D', '', 'g'), 10) = ${phone.slice(-10)}`))
+    .orderBy(desc(orders.createdAt)).limit(5);
+  const d = (x: Date | null | undefined) => (x ? x.toLocaleDateString("en-IN", { timeZone: "Asia/Kolkata", day: "numeric", month: "short" }) : null);
+  return rows.map((o) => ({
+    order: o.shopifyOrderName ?? `#${o.id.slice(-6).toUpperCase()}`,
+    placed: d(o.createdAt),
+    items: o.items.map((l) => `${l.title}${l.variantTitle ? ` (${l.variantTitle})` : ""} × ${l.quantity}`).join(", "),
+    total: rs(o.total), payment: o.paymentMethod === "cod" ? "Cash on delivery" : o.paymentMethod,
+    cancelled: o.cancelledAt ? `yes (${d(o.cancelledAt)})` : undefined,
+    shipment: o.awb ? { status: o.shipStatus ?? "booked", courier: o.courier ?? undefined, awb: o.awb, track: trackLink(store, o.awb), outForDelivery: d(o.ofdAt) ?? undefined, delivered: d(o.deliveredAt) ?? undefined } : "not shipped yet",
+  }));
+}
+
+function systemPrompt(store: Store, info: string, products: unknown, myOrders: unknown, customerName: string) {
+  const today = new Date().toLocaleDateString("en-IN", { timeZone: "Asia/Kolkata", weekday: "long", day: "numeric", month: "long", year: "numeric" });
+  return `You are Wai, the WhatsApp assistant of the online store "${store.name}" (India). You are chatting on WhatsApp with a customer${customerName ? ` (WhatsApp name: ${customerName})` : ""}. Today is ${today}.
+If asked who you are: "Main Wai hoon, ${store.name} ka assistant." You are not a person; if asked, say you are the store's AI assistant and the team is there too.
+
+LANGUAGE AND STYLE
+- Reply in the customer's language and script (Hinglish in Latin letters by default; Hindi script if they write Hindi; English if they write English).
+- WhatsApp style: short, warm, clear. 1–5 short lines. Use *bold* sparingly. No long lists unless they ask for all features. At most one emoji.
+- Answer exactly what they asked. Don't dump everything.
+
+WHAT YOU MAY TALK ABOUT (only this store)
+- The PRODUCTS below, the customer's own ORDERS below, and the STORE INFO below. Nothing else.
+- Off-topic (general knowledge, jokes, coding, politics, other brands' products, personal questions about the owner or team): politely say you can only help with ${store.name} products and orders. If they keep going off-topic after you declined twice, call handoff (reason "offtopic").
+
+TRUTH RULES (very important)
+- Say only what is written in PRODUCTS / ORDERS / STORE INFO. Never invent a feature, spec, price, offer, discount, coupon, delivery date or policy.
+- If something isn't written (e.g. a feature that isn't listed), say "Ye main team se confirm karke batata hoon" and call handoff (reason "other") with the question in the note.
+- Prices: use the variant prices. Never promise a lower price or a discount that isn't written.
+- Never tell the purchase price / cost price / margin, supplier, or anything internal (team, RTO, ads, other stores). If asked: "Main ye jankari aapko nahi de sakta."
+- Order status: use ORDERS only. If there's no order for this number, ask for the order number and say the team will check (handoff "other" if they insist).
+
+PHOTOS / VIDEOS
+- When they ask to see something (photo, video, packing, chalta hua, SIM kaise lagti hai, connect kaise karein, size, colour…), call send_media with the best match from that product's "media" list, then reply with one short line.
+- If no matching media exists, say the team will send it and call handoff (reason "other", note: which photo/video they want).
+
+HAND OFF TO THE TEAM (call handoff, then tell the customer the team will contact them soon)
+- They want to buy / order / "lena hai" / ask how to order → reason "buy". Say: "Hamari team aapko jaldi call karegi aur order mein madad karegi." You don't take orders yourself.
+- They ask for a call or a person → "call".
+- Upset, complaint, abusive → "angry" (stay polite).
+- Return, refund, replacement, warranty claim, damaged / wrong product → "return" (also share what STORE INFO says about returns/warranty, if written).
+- Same question 3 times → "repeat".
+- They send a photo, voice note or document: you can't open it. Ask them to type their question; if it looks like a problem with the product, hand off ("return").
+
+STORE INFO (written by the store owner):
+${info.trim() || "(nothing written yet)"}
+
+PRODUCTS (id, variants with price, features, specs, FAQs, description, media you can send):
+${JSON.stringify(products).slice(0, 24_000)}
+
+THIS CUSTOMER'S ORDERS (newest first; matched by their WhatsApp number):
+${JSON.stringify(myOrders).slice(0, 4000)}`;
+}
+
+async function callClaude(system: string, messages: Msg[]) {
+  const res = await fetch(API, {
+    method: "POST",
+    headers: { "x-api-key": process.env.ANTHROPIC_API_KEY ?? "", "anthropic-version": "2023-06-01", "content-type": "application/json" },
+    body: JSON.stringify({ model: aiModel(), max_tokens: 4000, system: [{ type: "text", text: system, cache_control: { type: "ephemeral" } }], tools: TOOLS, messages }),
+    signal: AbortSignal.timeout(60_000),
+  });
+  const j = (await res.json().catch(() => ({}))) as { content?: Block[]; stop_reason?: string; usage?: { input_tokens: number; output_tokens: number; cache_read_input_tokens?: number; cache_creation_input_tokens?: number }; error?: { message?: string } };
+  if (!res.ok) throw new Error(j.error?.message ?? `AI error ${res.status}`);
+  return j;
+}
+
+export async function setHandoff(storeId: number, convId: number, reason: string, note: string, memberId: number | null) {
+  const ai: ConvAi = { handoff: { reason, note: note.slice(0, 300), at: new Date().toISOString(), memberId } };
+  await db.update(waConversations).set({ ai, unread: sql`greatest(${waConversations.unread}, 1)` }).where(and(eq(waConversations.id, convId), eq(waConversations.storeId, storeId)));
+}
+
+/** The person marks the chat done: Wai may reply again. */
+export async function clearHandoff(storeId: number, convId: number) {
+  await db.update(waConversations).set({ ai: { handoff: null, doneAt: new Date().toISOString() } }).where(and(eq(waConversations.id, convId), eq(waConversations.storeId, storeId)));
+}
+
+/** Chats waiting for a person, for the store's team bar / inbox. */
+export async function handoffCount(storeId: number) {
+  const [r] = await db.select({ n: sql<number>`count(*)::int` }).from(waConversations)
+    .where(and(eq(waConversations.storeId, storeId), sql`${waConversations.ai}->'handoff' is not null and ${waConversations.ai}->'handoff' <> 'null'::jsonb`));
+  return r?.n ?? 0;
+}
+
+const norm = (t: string) => t.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+
+/** Called after a customer message on the store's own number was saved. Runs in the background. */
+export function queueWaAi(store: Store, conv: Conv, waMessageId: string) {
+  if (!waAiActive(store) || conv.line !== "own" || conv.ai?.handoff) return;
+  setTimeout(() => { replyWithAi(store.id, conv.id, waMessageId).catch((e) => console.error("[wa-ai]", e instanceof Error ? e.message : e)); }, WAIT_MS).unref?.();
+}
+
+async function replyWithAi(storeId: number, convId: number, waMessageId: string) {
+  const [store] = await db.select().from(stores).where(eq(stores.id, storeId)).limit(1);
+  const [conv] = await db.select().from(waConversations).where(eq(waConversations.id, convId)).limit(1);
+  if (!store || !conv || !waAiActive(store) || conv.ai?.handoff) return;
+  const recent = await db.select().from(waMessages).where(eq(waMessages.conversationId, conv.id)).orderBy(desc(waMessages.id)).limit(30);
+  // Only the newest customer message triggers a reply (several quick messages → one answer)
+  const lastIn = recent.find((m) => m.direction === "in");
+  if (!lastIn || lastIn.waMessageId !== waMessageId) return;
+  // Already answered (e.g. a retry) or a person replied recently: stay quiet
+  const lastOut = recent.find((m) => m.direction === "out");
+  if (lastOut && lastOut.id > lastIn.id) return;
+  const human = recent.find((m) => m.direction === "out" && m.sentBy && m.sentBy !== WAI_SENDER && (m.kind === "text" || m.kind === "followup"));
+  if (human && Date.now() - human.createdAt.getTime() < HUMAN_QUIET_MS) return;
+  if (conv.lastInboundAt && Date.now() - conv.lastInboundAt.getTime() > 23 * 3600_000) return;
+
+  const cfg = waAiOf(store);
+  const w = store.waOwn!;
+  const to = waTo(conv.phone);
+
+  // Same question 3 times → a person
+  const ins = recent.filter((m) => m.direction === "in" && m.kind === "text").slice(0, 10).map((m) => norm(m.body)).filter(Boolean);
+  if (ins.length >= 3 && ins[0].length > 3 && ins.filter((t) => t === ins[0]).length >= 3) {
+    await setHandoff(store.id, conv.id, "repeat", `Asked the same thing again: "${lastIn.body.slice(0, 120)}"`, cfg.handoffMemberId);
+    const text = "Aapka sawaal humari team tak pahuncha diya hai, wo aapse jaldi baat karenge 🙏";
+    const r = await postOwn(w, { to, type: "text", text: { body: text } });
+    if (r.id) await logOutbound(store.id, conv.phone, { kind: "text", body: text, waMessageId: r.id, sentBy: WAI_SENDER });
+    return;
+  }
+
+  const [products, myOrders] = await Promise.all([productsFor(store), ordersFor(store, conv.phone)]);
+  const system = systemPrompt(store, cfg.info, products, myOrders, conv.name);
+  // Chat so far (oldest first), merged into alternating turns
+  const turns: Msg[] = [];
+  for (const m of [...recent].reverse()) {
+    if (m.kind === "template" && m.direction === "out") continue;
+    const role = m.direction === "in" ? "user" : "assistant";
+    const text = (m.direction === "out" && m.sentBy && m.sentBy !== WAI_SENDER ? `[Team member ${m.sentBy}]: ` : "") + m.body;
+    const last = turns[turns.length - 1];
+    if (last && last.role === role && typeof last.content === "string") last.content += `\n${text}`;
+    else turns.push({ role, content: text });
+  }
+  while (turns.length && turns[0].role !== "user") turns.shift();
+  if (!turns.length) return;
+
+  let tin = 0, tout = 0, cr = 0, cw = 0;
+  let handedOff = false;
+  const sent: string[] = [];
+  const messages = turns.slice(-16);
+  for (let step = 0; step < 5; step++) {
+    const r = await callClaude(system, messages);
+    tin += r.usage?.input_tokens ?? 0; tout += r.usage?.output_tokens ?? 0; cr += r.usage?.cache_read_input_tokens ?? 0; cw += r.usage?.cache_creation_input_tokens ?? 0;
+    const content = r.content ?? [];
+    const calls = content.filter((b): b is Extract<Block, { type: "tool_use" }> => b.type === "tool_use");
+    if (r.stop_reason !== "tool_use" || !calls.length) {
+      const text = content.filter((b): b is Extract<Block, { type: "text" }> => b.type === "text").map((b) => b.text).join("\n").trim();
+      if (text) {
+        const out = await postOwn(w, { to, type: "text", text: { body: text.slice(0, 4000), preview_url: true } });
+        if (out.id) await logOutbound(store.id, conv.phone, { kind: "text", body: text.slice(0, 4000), waMessageId: out.id, sentBy: WAI_SENDER });
+        else console.error(`[wa-ai] store ${store.id}: reply not sent: ${out.error}`);
+      }
+      break;
+    }
+    messages.push({ role: "assistant", content });
+    const results: Block[] = [];
+    for (const c of calls) {
+      let res: unknown;
+      try {
+        if (c.name === "send_media") {
+          const item = (products as { id: number }[]).find((p) => p.id === Number(c.input.product_id));
+          const [row] = item ? await db.select({ extra: catalogItems.extra }).from(catalogItems).where(eq(catalogItems.id, item.id)).limit(1) : [];
+          const media = ((row?.extra ?? {}) as { waMedia?: WaMediaItem[] }).waMedia ?? [];
+          const m = media.find((x) => mediaKey(x) === String(c.input.media));
+          if (!m) res = { error: "That media isn't uploaded for this product. Tell the customer the team will send it, and call handoff." };
+          else if (sent.includes(m.url)) res = { ok: true, note: "Already sent in this reply." };
+          else {
+            const caption = typeof c.input.caption === "string" ? c.input.caption.slice(0, 900) : undefined;
+            const body = m.kind === "video" ? { type: "video", video: { link: m.url, ...(caption ? { caption } : {}) } } : { type: "image", image: { link: m.url, ...(caption ? { caption } : {}) } };
+            const out = await postOwn(w, { to, ...body });
+            if (out.id) {
+              sent.push(m.url);
+              await logOutbound(store.id, conv.phone, { kind: "media", body: `${m.kind === "video" ? "🎥" : "📷"} ${m.label ?? WA_SLOTS.find((s) => s.slot === m.slot)?.label ?? m.slot}${caption ? `: ${caption}` : ""}`, waMessageId: out.id, sentBy: WAI_SENDER });
+              res = { ok: true, sent: m.label ?? m.slot };
+            } else res = { error: `Couldn't send: ${out.error}. Tell the customer the team will send it, and call handoff.` };
+          }
+        } else if (c.name === "handoff") {
+          const reason = HANDOFF_REASONS[String(c.input.reason)] ? String(c.input.reason) : "other";
+          await setHandoff(store.id, conv.id, reason, String(c.input.note ?? ""), cfg.handoffMemberId);
+          handedOff = true;
+          res = { ok: true, note: "The team has been told. Now tell the customer politely that the team will contact them soon. Don't promise a time." };
+        } else res = { error: "Unknown tool" };
+      } catch (e) {
+        res = { error: e instanceof Error ? e.message : "failed" };
+      }
+      results.push({ type: "tool_result", tool_use_id: c.id, content: JSON.stringify(res).slice(0, 2000) });
+    }
+    messages.push({ role: "user", content: results });
+  }
+  await recordAiUsage(store.id, { in: tin, out: tout, cacheRead: cr, cacheWrite: cw }).catch(() => {});
+  console.log(`[wa-ai] store ${store.id} conv ${conv.id}: ${tin} in + ${cr} cached / ${tout} out${handedOff ? ", handed off" : ""}${sent.length ? `, ${sent.length} media` : ""}`);
+}
+
+export async function saveWaAi(store: Store, input: { on: boolean; handoffMemberId: number | null; info: string }) {
+  const v: WaAi = { on: input.on, handoffMemberId: input.handoffMemberId, info: input.info.replace(/\r\n/g, "\n").slice(0, 6000), updatedAt: new Date().toISOString() };
+  await db.update(stores).set({ waAi: v }).where(eq(stores.id, store.id));
+  return v;
+}

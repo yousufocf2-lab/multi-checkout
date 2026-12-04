@@ -6,6 +6,7 @@ import { verifyMetaSignature } from "~/lib/rto.server";
 import { storeIdFromCode } from "~/lib/store-code";
 import { markWebhookSeen, normPhone, ownSecret, recordOwnInbound } from "~/lib/wa-own.server";
 import { handleCheckReply } from "~/lib/wa-alerts.server";
+import { queueWaAi } from "~/lib/wa-ai.server";
 
 /**
  * Webhook for a store's own WhatsApp number (Meta Cloud API), one URL per store: /webhooks/wa-own/<store code>.
@@ -67,6 +68,8 @@ export async function action({ request, params }: ActionFunctionArgs) {
         if (conv && msg.type === "button" && msg.button?.payload?.startsWith("ofd:")) {
           try { await handleCheckReply(s, phone, msg.button.payload); } catch (err) { console.error("[wa-alerts] reply:", err instanceof Error ? err.message : err); }
         }
+        // Wai answers the customer (if the store turned it on); not for delivery-check buttons
+        else if (conv) queueWaAi(s, conv, msg.id);
       }
     }
   }

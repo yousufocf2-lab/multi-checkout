@@ -5,7 +5,9 @@ import { Form, Link, useActionData, useLoaderData, useNavigation } from "@remix-
 import { and, asc, count, eq } from "drizzle-orm";
 import { useRef, useState } from "react";
 import { Notice, SubmitButton } from "~/components/ui";
-import { db, storeDocuments, stores } from "~/db.server";
+import { db, storeDocuments, stores, teamMembers } from "~/db.server";
+import { saveWaAi, waAiOf } from "~/lib/wa-ai.server";
+import { aiReady } from "~/lib/ai.server";
 import { can, requireStore, requireViewer } from "~/lib/auth.server";
 import { storeCode } from "~/lib/store-code";
 import { connectOwn, disconnectOwn, ownConnected, ownHealth, saveOwnFollowup } from "~/lib/wa-own.server";
@@ -37,7 +39,14 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
   const connected = ownConnected(w);
   const health = connected ? await ownHealth(w).catch(() => null) : null;
   const base = (process.env.APP_URL ?? new URL(request.url).origin).replace(/\/+$/, "");
+  const team = store.ownerId
+    ? (await db.select({ id: teamMembers.id, name: teamMembers.name, storeIds: teamMembers.storeIds }).from(teamMembers)
+      .where(and(eq(teamMembers.ownerId, store.ownerId), eq(teamMembers.active, true))))
+      .filter((m) => !m.storeIds || m.storeIds.includes(store.id)).map((m) => ({ id: m.id, name: m.name }))
+    : [];
+  const wai = waAiOf(store);
   return json({
+    wai: { on: wai.on, handoffMemberId: wai.handoffMemberId, info: wai.info, ready: aiReady(), team },
     storeId: store.id, isAdmin: viewer.role === "admin", canSettings: can(viewer, "settings"),
     own: {
       connected, phoneNumberId: w.phoneNumberId ?? "", wabaId: w.wabaId ?? "", hasToken: Boolean(w.token), hasSecret: Boolean(w.appSecret),
@@ -93,6 +102,15 @@ export async function action({ request, params }: ActionFunctionArgs) {
       const alerts = { on, since: on && (!prev.on || !prev.since) ? new Date().toISOString() : prev.since, products, banners: { confirmed: url("bannerConfirmed"), shipped: url("bannerShipped"), ofd: url("bannerOfd") } };
       await db.update(stores).set({ waOwn: { ...(store.waOwn ?? {}), alerts } }).where(eq(stores.id, store.id));
       return res(on ? "Order alerts are on. New orders with these products get the messages." : "Order alerts saved (off)");
+    }
+    if (intent === "ownWai") {
+      const on = fd.get("on") === "1";
+      const member = Number(fd.get("handoff")) || null;
+      if (on && !ownConnected(store.waOwn)) return res(null, "Connect your WhatsApp number first");
+      if (on && !aiReady()) return res(null, "Wai isn't available right now. Contact Growpefy support.");
+      if (on && !member) return res(null, "Choose who gets the chats Wai can't handle");
+      await saveWaAi(store, { on, handoffMemberId: member, info: String(fd.get("info") ?? "") });
+      return res(on ? "Wai now answers customers on your WhatsApp number." : "Saved. Wai won't reply on WhatsApp (off).");
     }
     if (intent === "ownAlertsTest") {
       const r = await sendAlertTest(store, String(fd.get("phone") ?? ""));
@@ -159,6 +177,7 @@ export default function WhatsappPage() {
   return (
     <div className="max-w-3xl space-y-5">
       <OwnNumber d={d} msg={msg} />
+      {d.own.connected && <WaiReplies d={d} msg={msg} />}
       <Verification d={d} msg={msg} />
       <Recovery d={d} msg={msg} />
     </div>
@@ -499,5 +518,49 @@ function BannerField({ storeId, name, initial }: { storeId: number; name: string
       {url && !busy && <button type="button" onClick={() => setUrl("")} className="text-[12px] text-ink-faint hover:text-bad">Remove</button>}
       {err && <span className="text-[11px] text-bad">{err}</span>}
     </span>
+  );
+}
+
+const INFO_PLACEHOLDER = `Warranty: 1 year
+Delivery: 3-7 days through our delivery partner. Cash on delivery available.
+Returns / replacement / warranty claims: from the delivery partner's app after the product is delivered.
+How to connect the watch: …
+Anything else customers often ask.`;
+
+/** Wai answers customers on the store's own WhatsApp number. */
+function WaiReplies({ d, msg }: { d: D; msg: (f: string) => React.ReactNode }) {
+  const w = d.wai;
+  const [on, setOn] = useState(w.on);
+  return (
+    <section className="panel overflow-hidden">
+      <Form method="post" className="space-y-4 p-4">
+        <div className="flex flex-wrap items-start gap-3">
+          <img src="/wai-96.png" alt="" className="h-9 w-9 rounded-lg" />
+          <div className="min-w-0 flex-1">
+            <h2 className="text-[14px] font-semibold">Wai answers customers on WhatsApp</h2>
+            <p className="mt-0.5 text-[12.5px] text-ink-soft">24×7 replies to customers who message your number: product questions from your product pages, their order status, and the photos & videos you added on each product. Free on Meta's side (replies within 24 h of their message).</p>
+          </div>
+          <label className="flex cursor-pointer items-center gap-2 text-sm font-medium">
+            <input type="checkbox" name="on" value="1" checked={on} onChange={(e) => setOn(e.target.checked)} className="h-4 w-4 accent-[#1f8f5f]" disabled={!d.canSettings} />{on ? "On" : "Off"}
+          </label>
+        </div>
+        {!w.ready && <Notice tone="error">Wai isn't available right now. Contact Growpefy support.</Notice>}
+        <label className="block">
+          <span className="mb-1 block text-xs font-medium text-ink-soft">Chats Wai hands over go to</span>
+          <select name="handoff" defaultValue={w.handoffMemberId ?? ""} className="input max-w-xs" disabled={!d.canSettings}>
+            <option value="">Choose a team member</option>
+            {w.team.map((m) => <option key={m.id} value={m.id}>{m.name}</option>)}
+          </select>
+          <span className="mt-1 block text-[11.5px] text-ink-faint">Wai hands over when the customer wants to buy, asks for a call, is upset, has a return or warranty problem, keeps going off-topic or repeats a question. That person sees it in the inbox; Wai stays quiet in that chat until they tap "Done".</span>
+        </label>
+        <label className="block">
+          <span className="mb-1 block text-xs font-medium text-ink-soft">Store info for Wai (warranty, returns, delivery, how-tos)</span>
+          <textarea name="info" defaultValue={w.info} rows={8} maxLength={6000} placeholder={INFO_PLACEHOLDER} className="input text-[13px] leading-relaxed" disabled={!d.canSettings} />
+          <span className="mt-1 block text-[11.5px] text-ink-faint">Wai says only what's written here and on your product pages. It never invents features, offers or dates, and never shares purchase prices.</span>
+        </label>
+        {msg("ownWai")}
+        {d.canSettings && <div className="flex justify-end"><SubmitButton intent="ownWai">Save</SubmitButton></div>}
+      </Form>
+    </section>
   );
 }

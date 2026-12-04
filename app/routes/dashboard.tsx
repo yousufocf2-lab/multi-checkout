@@ -35,6 +35,7 @@ import { FollowUpAlert } from "~/components/FollowUpAlert";
 import { storeCode, storeIdFromCode, storePath } from "~/lib/store-code";
 import { WaiLauncher } from "~/components/Wai";
 import { activeAvatar, openCount, openQuestions } from "~/lib/wai-avatar.server";
+import { handoffCount } from "~/lib/wa-ai.server";
 import { startWalletBilling } from "~/lib/wallet-billing.server";
 
 export const links: LinksFunction = () => [
@@ -99,7 +100,12 @@ export async function loader({ request }: LoaderFunctionArgs) {
     ? await Promise.all([openCount(), openQuestions(1)]).then(([n, q]) => (n && q[0] ? { n, asker: q[0].asker, store: q[0].store ?? "" } : null)).catch(() => null)
     : null;
   const avatar = superAdmin ? null : await activeAvatar().then((a) => (a ? a.name || "Yusuf Ameen" : null)).catch(() => null);
+  // WhatsApp chats Wai handed to a person: the chosen team member (and the owner) see a bar
+  const handMember = sel?.waAi?.on ? sel.waAi.handoffMemberId : null;
+  const seesHandoffs = sel && sel.waAi?.on && (viewer.role === "owner" && (viewer.member ? viewer.member.id === handMember : sel.ownerId === viewer.userId));
+  const waHandoffs = seesHandoffs ? await handoffCount(sel.id).then((n) => (n ? { n, storeId: sel.id } : null)).catch(() => null) : null;
   return json({
+    waHandoffs,
     waiAsks,
     inboxUnread,
     kycPending: needsKyc(viewer),
@@ -133,7 +139,7 @@ type StoreItem = ReturnType<typeof useLoaderData<typeof loader>>["stores"][numbe
 const STORE_TOOL = /^\/dashboard(\/?$|\/orders|\/ads$|\/compare$)|^\/store\//;
 
 export default function DashboardLayout() {
-  const { kycPending, viewer, stores, selected, idleMs, dropshipAlerts, waPending, connectPending, support, nextDemo, login, adminWa, hasPasskey, inboxUnread, waiAsks } = useLoaderData<typeof loader>();
+  const { kycPending, viewer, stores, selected, idleMs, dropshipAlerts, waPending, connectPending, support, nextDemo, login, adminWa, hasPasskey, inboxUnread, waiAsks, waHandoffs } = useLoaderData<typeof loader>();
   const [open, setOpen] = useState(false);
   const [palette, setPalette] = useState(false);
   const [themeMode, setThemeMode] = useState<"light" | "dark">("light");
@@ -360,6 +366,13 @@ export default function DashboardLayout() {
         {nextDemo && <DemoBar demo={nextDemo} login={login} />}
         {viewer.role === "owner" && (!viewer.perms || viewer.perms.includes("confirm") || viewer.perms.includes("ofd_calls")) && <FollowUpAlert />}
         <FlipAlert />
+        {waHandoffs && !location.pathname.endsWith("/inbox") && (
+          <Link to={`${storePath(waHandoffs.storeId)}/inbox`} className="mx-4 mt-3 flex items-center gap-2.5 rounded-xl bg-[#8e1f0b] px-4 py-2.5 text-[13px] text-white shadow-sm transition hover:opacity-95 sm:mx-7 lg:mx-8">
+            <img src="/wai-96.png" alt="" className="h-6 w-6 rounded-md" />
+            <span className="min-w-0 flex-1 truncate">{waHandoffs.n === 1 ? "Wai handed a WhatsApp chat to you" : `Wai handed ${waHandoffs.n} WhatsApp chats to you`}</span>
+            <span className="shrink-0 font-semibold">Open inbox →</span>
+          </Link>
+        )}
         {waiAsks && !location.pathname.startsWith("/dashboard/wai") && (
           <Link to="/dashboard/wai#questions" className="mx-4 mt-3 flex items-center gap-2.5 rounded-xl bg-[#05524a] px-4 py-2.5 text-[13px] text-white shadow-sm transition hover:opacity-95 sm:mx-7 lg:mx-8">
             <img src="/wai-96.png" alt="" className="h-6 w-6 rounded-md" />

@@ -1,4 +1,5 @@
 import type { ActionFunctionArgs, LoaderFunctionArgs } from "@remix-run/node";
+import { HANDOFF_REASONS, clearHandoff } from "~/lib/wa-ai.server";
 import { json } from "@remix-run/node";
 import { Link, useFetcher, useLoaderData, useRevalidator, useSearchParams } from "@remix-run/react";
 import { and, asc, desc, eq, ilike, inArray, or, sql } from "drizzle-orm";
@@ -38,6 +39,7 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
 
   let active = null as null | {
     id: number; name: string; phone: string; line: string; lastInboundAt: string | null; open: boolean; closesAt: string | null; since: string;
+    handoff: { reason: string; note: string; at: string } | null;
     messages: { id: number; direction: string; kind: string; body: string; status: string | null; sentBy: string | null; charged: number; at: string }[];
     orders: { id: string; name: string; total: number; at: string; state: string; ship: string | null }[];
   };
@@ -54,6 +56,7 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
       if (c.unread) await db.update(waConversations).set({ unread: 0 }).where(eq(waConversations.id, c.id));
       active = {
         id: c.id, name: c.name, phone: c.phone, line: c.line, since: c.createdAt.toISOString(),
+        handoff: c.ai?.handoff ? { reason: HANDOFF_REASONS[c.ai.handoff.reason] ?? "Needs a person", note: c.ai.handoff.note, at: c.ai.handoff.at } : null,
         lastInboundAt: c.lastInboundAt?.toISOString() ?? null, open: windowOpen(c.lastInboundAt),
         closesAt: c.lastInboundAt ? new Date(c.lastInboundAt.getTime() + WINDOW_MS).toISOString() : null,
         messages: msgs.map((x) => ({ id: x.id, direction: x.direction, kind: x.kind, body: x.body, status: x.status, sentBy: x.sentBy, charged: x.chargedPaise, at: x.createdAt.toISOString() })),
@@ -69,6 +72,7 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
     conversations: convs.map((c) => ({
       id: c.id, name: c.name, phone: c.phone, line: c.line, unread: c.id === active?.id ? 0 : c.unread, at: c.lastMessageAt.toISOString(),
       open: windowOpen(c.lastInboundAt), replied: Boolean(c.lastInboundAt), preview: previews.get(c.id) ?? null,
+      handoff: c.ai?.handoff ? HANDOFF_REASONS[c.ai.handoff.reason] ?? "Needs a person" : null,
     })),
     active,
   });
@@ -79,6 +83,8 @@ export async function action({ request, params }: ActionFunctionArgs) {
   const store = await requireStore(viewer, params.id);
   const fd = await request.formData();
   const conv = Number(fd.get("conversation"));
+  // A person finished a chat Wai handed over: Wai may answer this customer again
+  if (fd.get("intent") === "handoffDone") { await clearHandoff(store.id, conv); return json({ ok: true }); }
   const by = viewer.role === "admin" ? (viewer.staff ? `${viewer.staff.name} (Growpefy)` : "Growpefy admin") : (viewer.member?.name ?? viewer.name);
   const r = fd.get("intent") === "followup" ? await sendFollowup(store, conv, by) : await sendReply(store, conv, String(fd.get("text") ?? ""), by);
   return json(r, { status: r.ok ? 200 : 400 });
@@ -120,7 +126,7 @@ function Avatar({ name, id, size = "h-10 w-10 text-[13px]" }: { name: string; id
 }
 
 type D = ReturnType<typeof useLoaderData<typeof loader>>;
-type Filter = "all" | "unread" | "open";
+type Filter = "all" | "unread" | "open" | "needs";
 
 export default function Inbox() {
   const d = useLoaderData<typeof loader>();
@@ -139,9 +145,10 @@ export default function Inbox() {
   const counts = useMemo(() => ({
     all: d.conversations.length,
     unread: d.conversations.filter((c) => c.unread > 0).length,
+    needs: d.conversations.filter((c) => c.handoff).length,
     open: d.conversations.filter((c) => c.open).length,
   }), [d.conversations]);
-  const list = d.conversations.filter((c) => (filter === "unread" ? c.unread > 0 : filter === "open" ? c.open : true));
+  const list = d.conversations.filter((c) => (filter === "unread" ? c.unread > 0 : filter === "open" ? c.open : filter === "needs" ? Boolean(c.handoff) : true));
   const cols = d.active && showInfo ? "lg:grid-cols-[340px_minmax(0,1fr)] xl:grid-cols-[340px_minmax(0,1fr)_300px]" : "lg:grid-cols-[340px_minmax(0,1fr)]";
 
   return (
@@ -171,7 +178,7 @@ export default function Inbox() {
                 onChange={(e) => { const p = new URLSearchParams(params); if (e.target.value) p.set("q", e.target.value); else p.delete("q"); setParams(p, { replace: true }); }} />
             </label>
             <div className="flex gap-1.5" role="tablist">
-              {([["all", "All"], ["unread", "Unread"], ["open", "Chat open"]] as [Filter, string][]).map(([k, label]) => (
+              {([["all", "All"], ["unread", "Unread"], ["open", "Chat open"], ...(d.conversations.some((c) => c.handoff) ? [["needs", "Needs you"]] : [])] as [Filter, string][]).map(([k, label]) => (
                 <button key={k} type="button" role="tab" aria-selected={filter === k} onClick={() => setFilter(k)}
                   className={`flex items-center gap-1.5 rounded-full px-3 py-1.5 text-[12.5px] font-medium transition ${filter === k ? "bg-pine text-white" : "bg-paper-sunk text-ink-soft hover:text-ink"}`}>
                   {label}<span className={`num text-[11px] ${filter === k ? "text-white/75" : "text-ink-faint"}`}>{counts[k]}</span>
@@ -199,7 +206,7 @@ export default function Inbox() {
                     </span>
                     <span className="min-w-0 flex-1">
                       <span className="flex items-baseline justify-between gap-2">
-                        <span className={`truncate text-[14px] ${c.unread ? "font-semibold text-ink" : "font-medium text-ink"}`}>{c.name || fmtPhone(c.phone)}</span>
+                        <span className={`truncate text-[14px] ${c.unread ? "font-semibold text-ink" : "font-medium text-ink"}`}>{c.name || fmtPhone(c.phone)}{c.handoff && <span className="ml-1.5 rounded bg-[#fde8e4] px-1.5 py-px align-middle text-[10px] font-semibold text-[#8e1f0b]" title={c.handoff}>Needs you</span>}</span>
                         <span className={`shrink-0 text-[11px] ${c.unread ? "font-semibold text-emerald-700" : "text-ink-faint"}`}>{listTime(c.at)}</span>
                       </span>
                       <span className="mt-0.5 flex items-center justify-between gap-2">
@@ -307,6 +314,18 @@ function Thread({ d, onBack, onInfo, showInfo }: { d: D; onBack: () => void; onI
         <button type="button" onClick={onInfo} title="Customer details" aria-label="Customer details" aria-pressed={showInfo}
           className={`grid h-9 w-9 place-items-center rounded-lg transition ${showInfo ? "xl:bg-pine-tint xl:text-pine" : ""} text-ink-soft hover:bg-paper hover:text-ink`}><Icon name="user" className="h-[18px] w-[18px]" /></button>
       </header>
+      {a.handoff && (
+        <div className="flex shrink-0 flex-wrap items-center gap-3 border-b border-[#f3c9bf] bg-[#fff3f0] px-4 py-2.5">
+          <img src="/wai-96.png" alt="" className="h-6 w-6 rounded-md" />
+          <div className="min-w-0 flex-1 text-[12.5px]">
+            <p className="font-semibold text-[#8e1f0b]">Wai handed this chat to you · {a.handoff.reason}</p>
+            {a.handoff.note && <p className="text-ink-soft">{a.handoff.note}</p>}
+            <p className="text-[11px] text-ink-faint">Wai stays quiet here until you tap Done.</p>
+          </div>
+          <button type="button" disabled={busy} onClick={() => send.submit({ intent: "handoffDone", conversation: String(a.id) }, { method: "post" })}
+            className="btn-secondary h-8 shrink-0 px-3 text-[12.5px]">Done · let Wai reply</button>
+        </div>
+      )}
 
       <div className="scroll-thin min-h-0 flex-1 overflow-y-auto bg-[#f4f1ec] px-4 py-5 sm:px-8"
         style={{ backgroundImage: "radial-gradient(rgba(0,0,0,.045) 1px, transparent 1px)", backgroundSize: "16px 16px" }}>

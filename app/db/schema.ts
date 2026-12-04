@@ -136,6 +136,7 @@ export const waConversations = pgTable(
     lastMessageAt: timestamp("last_message_at", { withTimezone: true }).notNull().defaultNow(),
     unread: integer("unread").notNull().default(0),
     line: text("line").notNull().default("growpefy"), // number the customer last wrote to: growpefy | own (the store's own WhatsApp)
+    ai: jsonb("ai").$type<ConvAi>(), // Wai on WhatsApp: handed to a person (Wai stops replying until they mark it done)
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [uniqueIndex("wa_conv_store_phone_idx").on(t.storeId, t.phone), index("wa_conv_phone_idx").on(t.phone, t.lastMessageAt)],
@@ -376,6 +377,7 @@ export const stores = pgTable("stores", {
   weightUnit: text("weight_unit").$type<"kg" | "g" | "lb" | "oz">().notNull().default("kg"),
   package: jsonb("package").$type<PackageSize>(), // default parcel size + pickup pincode for courier rates
   pnl: jsonb("pnl").$type<PnlSettings>(),
+  waAi: jsonb("wa_ai").$type<WaAi>(), // Wai replies to customers on the store's own WhatsApp number
   // Order IDs on Growpefy Store orders: prefix + number + suffix. Numbers start at orderStart (1001); orderSeq is the last one used.
   orderPrefix: text("order_prefix").notNull().default(""),
   orderSuffix: text("order_suffix").notNull().default(""),
@@ -825,6 +827,9 @@ export type WaAlertConfig = { on?: boolean; since?: string; products?: { id: str
 
 /** Wai for a store (super admin): on/off, and max questions per day / month (0 or empty = no limit). */
 export type AiSettings = { on?: boolean; daily?: number; monthly?: number };
+/** Wai replying to customers on the store's own WhatsApp number. */
+export type WaAi = { on: boolean; handoffMemberId: number | null; info: string; updatedAt?: string };
+export type ConvAi = { handoff?: { reason: string; note: string; at: string; memberId: number | null } | null; doneAt?: string };
 /** Wai talks to everyone in every store as the Growpefy founder's "digital avatar", using his own intro. */
 export type WaiAvatar = { on: boolean; name: string; intro: string; updatedAt?: string };
 
