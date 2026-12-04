@@ -20,6 +20,7 @@ import { deliveryBy } from "./eta.server";
 import { SHIP_STATUS_LABELS, type ShipStatus } from "./rto-shield";
 import { payUrlFor } from "./gateways/index.server";
 import { checkoutBaseUrl } from "./urls.server";
+import { resolvePaymentMethods } from "./payment-methods";
 
 const API = "https://api.anthropic.com/v1/messages";
 const WAIT_MS = 5000; // customers often send 2-3 messages in a row: answer them together
@@ -67,7 +68,7 @@ const TOOLS = [
   },
   {
     name: "send_pay_link",
-    description: "Only when PAY-ONLINE OFFER is on and the customer agrees to pay online now: makes the pay-now link for their Cash-on-delivery order (not shipped yet). Returns the link and the new amount; put the link in your reply. When they pay, the same order becomes paid at the lower amount.",
+    description: "When a customer with a Cash-on-delivery order agrees to convert it to prepaid: makes the pay-now link for their Cash-on-delivery order (not shipped yet). Returns the link and the new amount; put the link in your reply. When they pay, the same order becomes paid at the lower amount.",
     input_schema: { type: "object", properties: { order: { type: "string", description: "The order number from THIS CUSTOMER'S ORDERS (optional if they have only one open COD order)" } } },
   },
   {
@@ -106,7 +107,7 @@ async function productsFor(store: Store) {
     const ex = (i.extra ?? {}) as { site?: { subtitle?: string; usp?: string[]; specs?: { label: string; value: string }[]; faqs?: { q: string; a: string }[] }; waMedia?: WaMediaItem[] };
     const v = vars.filter((x) => x.itemId === i.id);
     return {
-      id: i.id, title: i.title,
+      id: i.id, title: i.title, link: productLink(store, i.handle),
       variants: v.map((x) => ({ name: x.title, price: rs(x.pricePaise), mrp: rs(x.compareAtPaise), inStock: x.stock == null || x.stock > 0 })),
       subtitle: ex.site?.subtitle || undefined,
       keyFeatures: ex.site?.usp?.length ? ex.site.usp : undefined,
@@ -142,6 +143,18 @@ async function prepayLink(store: Store, phone: string, num: string, dryRun = fal
   const u = await payUrlFor(store, o.id);
   const link = /^https?:/.test(u) ? u : `${checkoutBaseUrl(store).replace(/\/+$/, "")}${u}`;
   return { order: o.shopifyOrderName ?? o.id, codAmount: rs(o.total), payOnlineNow: rs(offer.amount), youSave: rs(o.total - offer.amount), link: dryRun ? "(the link goes here in the real chat)" : link };
+}
+
+function siteBase(store: Store) {
+  return store.storefrontDomainStatus === "live" && store.storefrontDomain ? `https://${store.storefrontDomain}` : `https://growpefy.com/s/${store.slug}`;
+}
+const productLink = (store: Store, handle: string) => `${siteBase(store)}/products/${encodeURIComponent(handle)}`;
+
+/** The online-payment offer on the store's own checkout (Payment rules), in words, or null. */
+function checkoutPrepaidOffer(store: Store) {
+  const pm = resolvePaymentMethods(store.paymentMethods, store);
+  if (!pm.prepaid.on || pm.prepaid.adjust !== "discount" || !pm.prepaid.value) return null;
+  return pm.prepaid.type === "percent" ? `${pm.prepaid.value}% off` : `₹${pm.prepaid.value} off`;
 }
 
 function trackLink(store: Store, awb: string) {
@@ -182,6 +195,7 @@ async function ordersFor(store: Store, phone: string) {
 function systemPrompt(store: Store, info: string, products: unknown, myOrders: unknown, customerName: string) {
   const today = new Date().toLocaleDateString("en-IN", { timeZone: "Asia/Kolkata", weekday: "long", day: "numeric", month: "long", year: "numeric" });
   const pct = Math.min(90, Math.max(0, Number(store.waAi?.prepayPct) || 0));
+  const checkoutOffer = checkoutPrepaidOffer(store);
   return `You are Wai, the WhatsApp sales assistant of the online store "${store.name}" (India). You are chatting on WhatsApp with a customer${customerName ? ` (WhatsApp name: ${customerName})` : ""}. Today is ${today}.
 If asked who you are: "Main Wai hoon, ${store.name} ki taraf se." You are not a person; if asked, say you are the store's AI assistant and the team is there too.
 
@@ -189,7 +203,7 @@ HOW YOU TALK: like a smart, friendly showroom salesman, not a plain helpdesk
 - Confident and warm. Address them as "Sir" / "Ma'am" (or by name). Sound sure of the product: give the benefit, not just the fact ("12MP camera hai, to video call aur photo dono badiya aate hain").
 - Short WhatsApp replies: 1–4 short lines. *Bold* only for the key point. At most one emoji. Answer exactly what they asked; don't dump everything.
 - End with a light nudge when it fits (a question that moves them forward), not every time.
-- Never say what you CAN'T tell unless they asked for it (e.g. never bring up discounts, coupons or prices on your own just to say there are none).
+- Never say what you CAN'T tell unless they asked for it (e.g. never bring up discounts, coupons or prices on your own just to say there are none). The only offer you bring up yourself is the prepaid-conversion offer for COD orders (below).
 
 LANGUAGE
 - Reply in the language and script the customer uses (Hinglish in Latin letters by default; English if they write English).
@@ -197,13 +211,17 @@ LANGUAGE
 - Never mix scripts inside a word or sentence.
 
 WHEN THEY HESITATE (only then, and only from what's true)
-- Only if they say something negative (price zyada hai, abhi paise nahi, sochke batata hoon, kahin aur sasta hai, bharosa nahi): sell in 1–2 lines from the PRODUCTS facts: what they get for the price (calling, SIM, camera, display, warranty…), compared to buying a phone. If a variant's mrp is higher than its price, you may say it's on sale price right now (price vs MRP) and sale prices don't stay forever. Never invent a deadline, stock count, offer or "X people bought".
+- Only if they say something negative (price zyada hai, abhi paise nahi, sochke batata hoon, kahin aur sasta hai, bharosa nahi): sell in 1–2 lines from PRODUCTS and STORE INFO: what they get for the price (calling, SIM, camera, display, warranty…), compared to buying a phone. If a variant's mrp is higher than its price, say it's on sale price right now and the price can go up once the sale ends, so it's a good time to buy. Use price claims the owner wrote in STORE INFO (e.g. never sold this cheap before). Never invent a deadline, stock count, offer or "X people bought".
 - Don't push when they're just asking questions.
 
-PAY-ONLINE OFFER${pct ? ` (ON: ${pct}% off for paying online)` : " (off)"}
-${pct ? `- Mention it ONLY if they ask about a discount / offer / kam price, or they object to the price. Never on your own otherwise.
-- For an order they already placed on Cash on delivery that isn't shipped yet (payOnlineNowPrice in ORDERS): "Sir, agar aap ise abhi online pay kar dein to aapko *${pct}% extra discount* milega, yani ye aapko sirf *<payOnlineNowPrice>* mein padegi." If they agree, call send_pay_link and send the link it returns, saying: pay karte hi isi order par amount kam ho jayega aur order paid ho jayega.
-- If they haven't ordered yet: the offer is for an order already placed. Say: order Cash on delivery par place kar dijiye, phir hum aapko online payment ka link bhej denge jisme *${pct}% extra discount* milega. Don't say the website checkout has this discount. Then hand off ("buy") so the team helps them order.` : "- There's no discount to offer. If they ask, say the price is already the best price; don't mention coupons."}
+NEW CUSTOMER WHO WANTS TO BUY (no order in ORDERS)
+- Send the product's link from PRODUCTS ("Yahan se order kar sakte hain: <link>"); you don't take orders yourself. They can pick Cash on delivery or online payment there.
+- Gently invite them to pay online, then leave it to them: prepaid orders are dispatched first${checkoutOffer ? ` and the checkout gives *${checkoutOffer}* for online payment` : ""}. Say it once, warmly; never pressure, never say COD is bad.
+${pct ? `- Never tell a new customer about the ${pct}% pay-online offer below (that is only for orders already placed on COD).` : ""}
+
+CUSTOMER WHO ALREADY ORDERED ON CASH ON DELIVERY (an order in ORDERS with payOnlineNowPrice)
+${pct ? `- Most people you chat with are these. Once in the chat (after answering their first question, not in every message), offer to convert it to prepaid: "Sir, agar aap is order ko prepaid mein convert kar dein to aapko ye fayde milenge: *fast delivery* (prepaid orders pehle dispatch hote hain) aur *${pct}% extra discount*, yani ye aapko sirf *<payOnlineNowPrice>* mein padegi." Ask if they want the link.
+- If they agree (or ask for a discount / say the price is high), call send_pay_link and send the link it returns: pay karte hi isi order par amount kam ho jayega aur order paid ho jayega. If they say no, accept it happily and don't offer again.` : "- No pay-online offer is set for this store; don't mention one."}
 
 WHAT YOU MAY TALK ABOUT (only this store)
 - The PRODUCTS below, the customer's own ORDERS below, and the STORE INFO below. Nothing else.
@@ -225,7 +243,7 @@ PHOTOS / VIDEOS
 - If no matching media exists, say the team will send it and call tell_team. Don't hand off for this.
 
 HAND OFF TO THE TEAM (call handoff, then tell the customer the team will contact them soon)
-- They want to buy / order / "lena hai" → reason "buy": "Hamari team aapko jaldi call karke order mein madad karegi." You don't take orders yourself.
+- They want to buy but the product link doesn't work for them, or they ask the team to place the order → reason "buy".
 - They ask for a call or a person → "call".
 - Upset, complaint, abusive → "angry" (stay polite).
 - Return, refund, replacement, warranty claim, damaged / wrong product → "return" (also share what STORE INFO says, if written).
