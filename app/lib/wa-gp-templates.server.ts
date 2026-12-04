@@ -14,21 +14,21 @@ function defs(base: string, handle: string) {
   const body = (text: string, ex: string[]) => ({ type: "BODY", text, example: { body_text: [ex] } });
   return [
     { name: GP_T.confirmed, components: [img,
-      body("Hi {{1}}, aapka order {{2}} confirm ho gaya hai ✅\n\nProduct: {{3}}\nAmount: {{4}}\n\nHum jaldi ise ship karenge aur har update yahin bhejte rahenge.\n\nShukriya,\nTeam {{5}}",
+      body("Hi {{1}}, aapka order {{2}} confirm ho gaya hai ✅\n\nProduct: {{3}}\nAmount: {{4}}\n\nHum jaldi ise ship karenge aur har update yahin bhejte rahenge.\n\n{{5}} team ki taraf se, shukriya!",
         ["Rahul", "#FP1042", "CiberModa AI-Core Smartwatch", "₹1,899 (Cash on Delivery)", "Fusion Prime"])] },
     { name: GP_T.shipped, components: [img,
-      body("Hi {{1}}, aapka {{2}} ship ho gaya hai 🚚\n\nOrder: {{3}}\nCourier: {{4}}\nAWB: {{5}}\nExpected delivery: {{6}}\n\nTeam {{7}}",
+      body("Hi {{1}}, achhi khabar! Aapka {{2}} ship ho gaya hai aur aapke paas aa raha hai 🚚\n\nOrder number: {{3}}\nCourier partner: {{4}}\nTracking number (AWB): {{5}}\nExpected delivery: {{6}}\n\nNeeche diye Track order button se aap apne parcel ki jankari kabhi bhi dekh sakte hain.\n\n{{7}} team ki taraf se, shukriya!",
         ["Rahul", "CiberModa AI-Core Smartwatch", "#FP1042", "Delhivery", "47132810037936", "8 Dec", "Fusion Prime"]),
       { type: "BUTTONS", buttons: [TRACK(base)] }] },
     { name: GP_T.city, components: [
-      body("Hi {{1}}, aapka parcel {{2}} pahunch gaya hai 📍\nOrder {{3}} jaldi hi delivery ke liye niklega.\n\nTeam {{4}}", ["Rahul", "Lucknow", "#FP1042", "Fusion Prime"]),
+      body("Hi {{1}}, aapka parcel {{2}} pahunch gaya hai 📍\nOrder {{3}} jaldi hi delivery ke liye niklega. Kripya apna phone on rakhein.\n\n{{4}} team ki taraf se, shukriya!", ["Rahul", "Lucknow", "#FP1042", "Fusion Prime"]),
       { type: "BUTTONS", buttons: [TRACK(base)] }] },
     { name: GP_T.ofd, components: [img,
-      body("Hi {{1}}, aapka {{2}} aaj delivery ke liye nikal chuka hai 🛵\n\nOrder: {{3}}\nPayment: {{4}}\n\nKripya phone on rakhein, delivery partner aapko call karega.\n\nTeam {{5}}",
+      body("Hi {{1}}, aapka {{2}} aaj delivery ke liye nikal chuka hai 🛵\n\nOrder: {{3}}\nPayment: {{4}}\n\nKripya phone on rakhein, delivery partner aapko call karega.\n\n{{5}} team ki taraf se, shukriya!",
         ["Rahul", "CiberModa AI-Core Smartwatch", "#FP1042", "₹1,899 cash ya UPI se delivery par", "Fusion Prime"]),
       { type: "BUTTONS", buttons: [TRACK(base)] }] },
     { name: GP_T.check, components: [
-      body("Hi {{1}}, kya aapko aaj aapka order {{2}} mil gaya? Neeche button dabakar batayein, taaki hum turant madad kar sakein.\n\nTeam {{3}}", ["Rahul", "#FP1042", "Fusion Prime"]),
+      body("Hi {{1}}, kya aapko aaj aapka order {{2}} mil gaya? Neeche button dabakar batayein, taaki hum turant madad kar sakein.\n\n{{3}} team ki taraf se, shukriya!", ["Rahul", "#FP1042", "Fusion Prime"]),
       { type: "BUTTONS", buttons: CHECK.map((text) => ({ type: "QUICK_REPLY", text })) }] },
   ];
 }
