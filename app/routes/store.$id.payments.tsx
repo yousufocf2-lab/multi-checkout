@@ -13,7 +13,7 @@ import { Notice, SubmitButton } from "~/components/ui";
 import { db, stores } from "~/db.server";
 import { kycGate, requireStore, requireViewer } from "~/lib/auth.server";
 import { GATEWAYS } from "~/lib/gateways/catalog";
-import { onlineReady, ownSiteHost, payViaBase } from "~/lib/gateways/index.server";
+import { ADAPTERS, onlineReady, ownSiteHost, payViaBase } from "~/lib/gateways/index.server";
 import { METHOD_LABEL, resolvePaymentMethods, type PayMethod } from "~/lib/payment-methods";
 import { storePath } from "~/lib/store-code";
 import { parseGateways } from "~/lib/store-form.server";
@@ -67,7 +67,15 @@ export async function action({ request, params }: ActionFunctionArgs) {
     }).where(eq(stores.id, store.id));
     clearTokenCache(store.id);
     forgetProxyCheck(store.id);
-    return json({ ok: "Payment gateways saved", error: null, kyc: false, errors: {} as Record<string, string> });
+    // Check each gateway's keys with the gateway itself, so a wrong key / salt shows up here and not at the customer's payment
+    const checks = await Promise.all(g.gateways.filter((x) => x.on !== false).map(async (x) => {
+      const name = GATEWAYS.find((c) => c.id === x.id)?.name ?? x.id;
+      try { const r = await ADAPTERS[x.id]?.test?.(x); return { name, ok: true, msg: typeof r === "string" ? r : "Keys accepted" }; }
+      catch (e) { return { name, ok: false, msg: e instanceof Error ? e.message : String(e) }; }
+    }));
+    const bad = checks.filter((c) => !c.ok);
+    if (bad.length) return json({ ok: null, error: `Saved, but ${bad.map((c) => `${c.name} didn't accept these keys (${c.msg.slice(0, 160)})`).join("; ")}. Check the key, salt / secret and Live / Test mode.`, kyc: false, errors: {} as Record<string, string> });
+    return json({ ok: `Payment gateways saved${checks.length ? `. ${checks.map((c) => `${c.name}: ${c.msg}`).join(" · ")}` : ""}`, error: null, kyc: false, errors: {} as Record<string, string> });
   }
 
   if (intent === "methods") {
