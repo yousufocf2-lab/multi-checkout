@@ -261,14 +261,16 @@ export async function sendAlertTest(store: Store, rawPhone: string) {
   const failed: string[] = [];
   // A test is a fresh start: if Wai had handed this chat to the team, let it reply again
   await db.update(waConversations).set({ ai: { handoff: null, doneAt: new Date().toISOString() } }).where(and(eq(waConversations.storeId, store.id), eq(waConversations.phone, phone))).catch(() => {});
-  let sent = 0;
+  let sent = 0, waiting = false;
   // 0. Confirm or cancel (with the store's photo), the first message a customer gets
   if (cfg.banners?.ask && store.confirmEnabled && store.confirmWhatsapp) {
     const pay = cod ? "Cash on Delivery" : "Paid online";
     const r = await sendGrowpefy(store, phone, { type: "template", template: { name: GP_T.ask, language: { code: GP_LANG }, components: [
       imageHeader(cfg.banners.ask), bodyParams([name, num, inr(o.total), pay, store.name]),
       ...["confirm", "cancel"].map((x, i) => ({ type: "button", sub_type: "quick_reply", index: String(i), parameters: [{ type: "payload", payload: `test:${x}` }] }))] } }, "wa_tracking", "Test: confirm or cancel");
-    if (!r.id) failed.push(`${GP_T.ask}: ${r.error}`);
+    // Meta still reviewing the new template: not an error, just not yet
+    if (!r.id && /132001|does not exist|132015|not approved|paused/i.test(r.error ?? "")) waiting = true;
+    else if (!r.id) failed.push(`${GP_T.ask}: ${r.error}`);
     else { sent++; await logOutbound(store.id, phone, { kind: "template", body: "🔔 Test: confirm or cancel\n[✅ Confirm order]  [❌ Cancel order]", waMessageId: r.id, sentBy: "Test", line: "growpefy", chargedPaise: r.chargedPaise }).catch(() => {}); }
   }
   for (const m of msgs) {
@@ -278,6 +280,6 @@ export async function sendAlertTest(store: Store, rawPhone: string) {
     else sent++, await logOutbound(store.id, phone, { kind: "template", body: `🔔 Test: ${m.key}`, waMessageId: r.id, sentBy: "Test", line: r.line, chargedPaise: r.charged }).catch(() => {});
   }
   console.log(`[wa-alerts] store ${store.id}: test to ${phone.slice(0, 2)}…${phone.slice(-3)} from order ${o.id}${failed.length ? `; failed ${failed.join(" | ")}` : ""}`);
-  return failed.length ? { error: `Some didn't send: ${failed.join(" · ")}`.slice(0, 400) } : { ok: `${sent} test messages sent (filled from order ${num})` };
+  return failed.length ? { error: `Some didn't send: ${failed.join(" · ")}`.slice(0, 400) } : { ok: `${sent} test messages sent (filled from order ${num})${waiting ? ". The Confirm / Cancel photo message is waiting for Meta's approval (usually minutes to a few hours); until then new orders get the text one" : ""}` };
 }
 const isNotNullAwb = () => sql`${orders.awb} is not null`;
