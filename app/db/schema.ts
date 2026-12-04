@@ -824,7 +824,7 @@ export type WaAlertState = {
   error?: string;
 };
 /** Store's own-number order alerts: on/off, from when, which products, banner per message. */
-export type WaAlertConfig = { on?: boolean; since?: string; products?: { id: string; title: string; image: string | null }[]; banners?: { confirmed?: string; shipped?: string; ofd?: string } };
+export type WaAlertConfig = { on?: boolean; via?: "own" | "growpefy"; since?: string; products?: { id: string; title: string; image: string | null }[]; banners?: { confirmed?: string; shipped?: string; ofd?: string } };
 
 /** Wai for a store (super admin): on/off, and max questions per day / month (0 or empty = no limit). */
 export type AiSettings = { on?: boolean; daily?: number; monthly?: number };
@@ -1152,6 +1152,7 @@ export type MessagingSettings = {
   waVerifyToken?: string; // webhook verify token (Meta → Configuration → Webhook)
   waAppSecret?: string; // Meta app secret, to check webhook signatures
   waFollowupTemplate?: string; // template the inbox sends after the 24-hour window: {{1}} customer name, {{2}} store
+  waBusinessId?: string; // WhatsApp Business Account ID of Growpefy's number (to create the gp_ order-alert templates)
   waRecoveryTemplate?: string; // abandoned cart: {{1}} customer name, {{2}} store, {{3}} items; URL button suffix = checkout id
   profitOtpPhone?: string; // Super Admin WhatsApp for confirming store-entered direct payments
   profitOtpEmail?: string; // Super Admin email for confirming store-entered direct payments

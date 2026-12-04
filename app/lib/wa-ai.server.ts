@@ -10,7 +10,9 @@ import { and, desc, eq, sql } from "drizzle-orm";
 import { catalogItems, catalogVariants, db, orders, stores, waConversations, waMessages, type ConvAi, type Store, type WaAi } from "~/db.server";
 import { aiModel, aiReady } from "./ai.server";
 import { recordAiUsage } from "./ai-usage.server";
-import { logOutbound } from "./inbox.server";
+import { logOutbound, sendGrowpefy } from "./inbox.server";
+import { viaGrowpefy } from "./wa-alerts.server";
+import { waApproved } from "./rto.server";
 import { ownConnected, postOwn, waTo } from "./wa-own.server";
 import { WA_SLOTS, type WaMediaItem } from "./wa-media";
 
@@ -20,7 +22,9 @@ const HUMAN_QUIET_MS = 2 * 3600_000;
 export const WAI_SENDER = "Wai";
 
 export const waAiOf = (s: Pick<Store, "waAi">): WaAi => s.waAi ?? { on: false, handoffMemberId: null, info: "" };
-export const waAiActive = (s: Store) => Boolean(s.waAi?.on && ownConnected(s.waOwn) && aiReady() && process.env.ANTHROPIC_API_KEY);
+export const waAiActive = (s: Store) => Boolean(s.waAi?.on && (ownConnected(s.waOwn) || waApproved(s)) && aiReady() && process.env.ANTHROPIC_API_KEY);
+/** Wai answers on the number the customer wrote to, if the store may use it. */
+const lineOk = (s: Store, line: string) => (line === "own" ? ownConnected(s.waOwn) : viaGrowpefy(s) && waApproved(s));
 
 export const HANDOFF_REASONS: Record<string, string> = {
   note: "Wai left a note (still replying)",
@@ -199,14 +203,15 @@ const norm = (t: string) => t.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").tri
 
 /** Called after a customer message on the store's own number was saved. Runs in the background. */
 export function queueWaAi(store: Store, conv: Conv, waMessageId: string) {
-  if (!waAiActive(store) || conv.line !== "own" || (conv.ai?.handoff && !conv.ai.handoff.soft)) return;
+  // (the line is checked again after the wait, from the saved conversation)
+  if (!waAiActive(store) || (conv.ai?.handoff && !conv.ai.handoff.soft)) return;
   setTimeout(() => { replyWithAi(store.id, conv.id, waMessageId).catch((e) => console.error("[wa-ai]", e instanceof Error ? e.message : e)); }, WAIT_MS).unref?.();
 }
 
 async function replyWithAi(storeId: number, convId: number, waMessageId: string) {
   const [store] = await db.select().from(stores).where(eq(stores.id, storeId)).limit(1);
   const [conv] = await db.select().from(waConversations).where(eq(waConversations.id, convId)).limit(1);
-  if (!store || !conv || !waAiActive(store) || (conv.ai?.handoff && !conv.ai.handoff.soft)) return;
+  if (!store || !conv || !waAiActive(store) || !lineOk(store, conv.line) || (conv.ai?.handoff && !conv.ai.handoff.soft)) return;
   const recent = await db.select().from(waMessages).where(eq(waMessages.conversationId, conv.id)).orderBy(desc(waMessages.id)).limit(30);
   // Only the newest customer message triggers a reply (several quick messages → one answer)
   const lastIn = recent.find((m) => m.direction === "in");
@@ -219,16 +224,26 @@ async function replyWithAi(storeId: number, convId: number, waMessageId: string)
   if (conv.lastInboundAt && Date.now() - conv.lastInboundAt.getTime() > 23 * 3600_000) return;
 
   const cfg = waAiOf(store);
-  const w = store.waOwn!;
   const to = waTo(conv.phone);
+  // Sends on the number the customer wrote to; Growpefy's number is charged to the store's wallet
+  const out = async (body: Record<string, unknown>, log: { kind: string; body: string }) => {
+    const gp = conv.line !== "own";
+    const r = gp ? await sendGrowpefy(store, conv.phone, body, "wa_reply", "Wai reply") : await postOwn(store.waOwn!, { to, ...body });
+    if (r.id) await logOutbound(store.id, conv.phone, { ...log, waMessageId: r.id, sentBy: WAI_SENDER, ...(gp ? { line: "growpefy" as const, chargedPaise: (r as { chargedPaise?: number }).chargedPaise ?? 0 } : {}) });
+    return r;
+  };
+  // After the customer's latest order is delivered, Wai doesn't talk at all: the team handles them
+  const [latest] = await db.select({ ship: orders.shipStatus, delivered: orders.deliveredAt }).from(orders)
+    .where(and(eq(orders.storeId, store.id), sql`right(regexp_replace(${orders.customer}->>'phone', '\\D', '', 'g'), 10) = ${conv.phone.slice(-10)}`))
+    .orderBy(desc(orders.createdAt)).limit(1);
+  if (latest && (latest.ship === "delivered" || latest.delivered)) return;
 
   // Same question 3 times → a person
   const ins = recent.filter((m) => m.direction === "in" && m.kind === "text").slice(0, 10).map((m) => norm(m.body)).filter(Boolean);
   if (ins.length >= 3 && ins[0].length > 3 && ins.filter((t) => t === ins[0]).length >= 3) {
     await setHandoff(store.id, conv.id, "repeat", `Asked the same thing again: "${lastIn.body.slice(0, 120)}"`, cfg.handoffMemberId);
     const text = "Aapka sawaal humari team tak pahuncha diya hai, wo aapse jaldi baat karenge 🙏";
-    const r = await postOwn(w, { to, type: "text", text: { body: text } });
-    if (r.id) await logOutbound(store.id, conv.phone, { kind: "text", body: text, waMessageId: r.id, sentBy: WAI_SENDER });
+    await out({ type: "text", text: { body: text } }, { kind: "text", body: text });
     return;
   }
 
@@ -259,9 +274,8 @@ async function replyWithAi(storeId: number, convId: number, waMessageId: string)
     if (r.stop_reason !== "tool_use" || !calls.length) {
       const text = content.filter((b): b is Extract<Block, { type: "text" }> => b.type === "text").map((b) => b.text).join("\n").trim();
       if (text) {
-        const out = await postOwn(w, { to, type: "text", text: { body: text.slice(0, 4000), preview_url: true } });
-        if (out.id) await logOutbound(store.id, conv.phone, { kind: "text", body: text.slice(0, 4000), waMessageId: out.id, sentBy: WAI_SENDER });
-        else console.error(`[wa-ai] store ${store.id}: reply not sent: ${out.error}`);
+        const sentR = await out({ type: "text", text: { body: text.slice(0, 4000), preview_url: true } }, { kind: "text", body: text.slice(0, 4000) });
+        if (!sentR.id) console.error(`[wa-ai] store ${store.id}: reply not sent: ${sentR.error}`);
       }
       break;
     }
@@ -280,12 +294,11 @@ async function replyWithAi(storeId: number, convId: number, waMessageId: string)
           else {
             const caption = typeof c.input.caption === "string" ? c.input.caption.slice(0, 900) : undefined;
             const body = m.kind === "video" ? { type: "video", video: { link: m.url, ...(caption ? { caption } : {}) } } : { type: "image", image: { link: m.url, ...(caption ? { caption } : {}) } };
-            const out = await postOwn(w, { to, ...body });
-            if (out.id) {
+            const sentM = await out(body, { kind: "media", body: `${m.kind === "video" ? "🎥" : "📷"} ${m.label ?? WA_SLOTS.find((s) => s.slot === m.slot)?.label ?? m.slot}${caption ? `: ${caption}` : ""}` });
+            if (sentM.id) {
               sent.push(m.url);
-              await logOutbound(store.id, conv.phone, { kind: "media", body: `${m.kind === "video" ? "🎥" : "📷"} ${m.label ?? WA_SLOTS.find((s) => s.slot === m.slot)?.label ?? m.slot}${caption ? `: ${caption}` : ""}`, waMessageId: out.id, sentBy: WAI_SENDER });
               res = { ok: true, sent: m.label ?? m.slot };
-            } else res = { error: `Couldn't send: ${out.error}. Tell the customer the team will send it, and call handoff.` };
+            } else res = { error: `Couldn't send: ${sentM.error}. Tell the customer the team will send it, and call tell_team.` };
           }
         } else if (c.name === "tell_team") {
           // A note for the team; Wai keeps answering (a stronger hand-off already waiting stays)

@@ -54,7 +54,7 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
       healthError: health && !health.ok ? health.error : null, connectedAt: w.connectedAt ?? null, lastWebhookAt: w.lastWebhookAt ?? null,
       webhookUrl: `${base}/webhooks/wa-own/${storeCode(store.id)}`, verifyToken: w.verifyToken ?? "",
       followupTemplate: w.followupTemplate ?? "", followupLang: w.followupLang ?? "en",
-      alerts: { on: Boolean(w.alerts?.on), since: w.alerts?.since ?? null, products: w.alerts?.products ?? [], banners: w.alerts?.banners ?? {} },
+      alerts: { on: Boolean(w.alerts?.on), via: w.alerts?.via === "growpefy" ? "growpefy" : "own", since: w.alerts?.since ?? null, products: w.alerts?.products ?? [], banners: w.alerts?.banners ?? {} },
     },
     verify: { status: verifyStatus(v), videoUrl: v.videoUrl ?? "", storeNote: v.storeNote ?? "", adminNote: v.adminNote ?? "", submittedAt: v.submittedAt ?? null },
     docs: docs.map((d) => ({ ...d, createdAt: d.createdAt.toISOString() })),
@@ -99,18 +99,17 @@ export async function action({ request, params }: ActionFunctionArgs) {
       if (on && !products.length) return res(null, "Choose at least one product");
       const url = (k: string) => { const v = String(fd.get(k) ?? "").trim(); return /^https:\/\/\S+$/.test(v) ? v.slice(0, 500) : undefined; };
       // Turning on starts from now: older orders never get a burst of messages
-      const alerts = { on, since: on && (!prev.on || !prev.since) ? new Date().toISOString() : prev.since, products, banners: { confirmed: url("bannerConfirmed"), shipped: url("bannerShipped"), ofd: url("bannerOfd") } };
+      const alerts = { on, via: fd.get("via") === "growpefy" ? "growpefy" as const : "own" as const, since: on && (!prev.on || !prev.since) ? new Date().toISOString() : prev.since, products, banners: { confirmed: url("bannerConfirmed"), shipped: url("bannerShipped"), ofd: url("bannerOfd") } };
       await db.update(stores).set({ waOwn: { ...(store.waOwn ?? {}), alerts } }).where(eq(stores.id, store.id));
       return res(on ? "Order alerts are on. New orders with these products get the messages." : "Order alerts saved (off)");
     }
     if (intent === "ownWai") {
       const on = fd.get("on") === "1";
       const member = Number(fd.get("handoff")) || null;
-      if (on && !ownConnected(store.waOwn)) return res(null, "Connect your WhatsApp number first");
       if (on && !aiReady()) return res(null, "Wai isn't available right now. Contact Growpefy support.");
       if (on && !member) return res(null, "Choose who gets the chats Wai can't handle");
       await saveWaAi(store, { on, handoffMemberId: member, info: String(fd.get("info") ?? ""), products: parsePicked(fd.get("waiProducts")) });
-      return res(on ? "Wai now answers customers on your WhatsApp number." : "Saved. Wai won't reply on WhatsApp (off).");
+      return res(on ? "Wai now answers customers on WhatsApp." : "Saved. Wai won't reply on WhatsApp (off).");
     }
     if (intent === "ownAlertsTest") {
       const r = await sendAlertTest(store, String(fd.get("phone") ?? ""));
@@ -177,7 +176,7 @@ export default function WhatsappPage() {
   return (
     <div className="max-w-3xl space-y-5">
       <OwnNumber d={d} msg={msg} />
-      {d.own.connected && <WaiReplies d={d} msg={msg} />}
+      <WaiReplies d={d} msg={msg} />
       <Verification d={d} msg={msg} />
       <Recovery d={d} msg={msg} />
     </div>
@@ -470,6 +469,12 @@ function OrderAlerts({ d }: { d: D }) {
           <label className="flex cursor-pointer items-center gap-2 text-sm font-medium">
             <input type="checkbox" name="on" value="1" checked={on} onChange={(e) => setOn(e.target.checked)} className="h-4 w-4 accent-[#1f8f5f]" />{on ? "On" : "Off"}
           </label>
+        </div>
+        <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-1 rounded-lg bg-paper px-3 py-2 text-[12.5px]">
+          <span className="font-medium text-ink-soft">Send from</span>
+          <label className="flex cursor-pointer items-center gap-1.5"><input type="radio" name="via" value="own" defaultChecked={a.via !== "growpefy"} className="accent-[#1f8f5f]" />My WhatsApp number</label>
+          <label className="flex cursor-pointer items-center gap-1.5"><input type="radio" name="via" value="growpefy" defaultChecked={a.via === "growpefy"} className="accent-[#1f8f5f]" />Growpefy's number (until mine is approved)</label>
+          <span className="w-full text-[11.5px] text-ink-faint">Growpefy's number: messages show "Growpefy" with your store's name inside; each message is charged to your wallet (order update / inbox reply rate). Wai also replies from the number the customer wrote to.</span>
         </div>
         <div className="mt-3">
           <span className="mb-1 block text-xs font-medium text-ink-soft">Send for orders containing</span>

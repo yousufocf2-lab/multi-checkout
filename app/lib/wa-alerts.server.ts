@@ -2,6 +2,8 @@
 //   confirmed → shipped (picked up) → reached the customer's city → out for delivery → 4 pm "did you get it?" check.
 // Only for orders that contain one of the chosen products, only between 8 am and 8 pm IST, each message once.
 // NDR and delivered get nothing (the courier sends those). The check's buttons come back through the webhook.
+import { GP_LANG, GP_T } from "./wa-gp-templates.server";
+import { sendGrowpefy } from "./inbox.server";
 import { and, eq, gte, isNull, ne, sql } from "drizzle-orm";
 import { db, orders, stores, type Order, type Store, type WaAlertConfig, type WaAlertState, type WaOwn } from "~/db.server";
 import { logOutbound } from "./inbox.server";
@@ -25,6 +27,24 @@ const shortDate = (iso: string) => new Date(new Date(iso).getTime() + IST).toLoc
 const bareId = (id: string | null | undefined) => String(id ?? "").replace(/^gp:/, "").replace(/^gid:\/\/shopify\/Product\//, "");
 
 export function alertConfig(w: WaOwn | null | undefined): WaAlertConfig { return w?.alerts ?? {}; }
+/** Alerts (and Wai) go from Growpefy's shared number: chosen by the store, or the store has no number of its own. */
+export const viaGrowpefy = (s: Pick<Store, "waOwn">) => s.waOwn?.alerts?.via === "growpefy" || !ownConnected(s.waOwn);
+/** Growpefy's templates carry the store's name as the last body variable. */
+function withStore(components: unknown[], storeName: string) {
+  return components.map((c) => {
+    const x = c as { type?: string; parameters?: unknown[] };
+    return x.type === "body" ? { ...x, parameters: [...(x.parameters ?? []), text(storeName)] } : c;
+  });
+}
+/** One alert template to one customer, on the store's own number or Growpefy's. */
+async function sendTemplate(store: Store, phone: string, step: { key: keyof typeof T; components: unknown[] }) {
+  if (viaGrowpefy(store)) {
+    const r = await sendGrowpefy(store, phone, { type: "template", template: { name: GP_T[step.key], language: { code: GP_LANG }, components: withStore(step.components, store.name) } }, "wa_tracking", "Order update");
+    return { id: r.id, error: r.error, line: "growpefy" as const, charged: r.id ? (r as { chargedPaise?: number }).chargedPaise ?? 0 : 0 };
+  }
+  const r = await postOwn(store.waOwn ?? {}, { to: waTo(phone), type: "template", template: { name: T[step.key], language: { code: LANG }, components: step.components } });
+  return { id: r.id, error: r.error, line: "own" as const, charged: 0 };
+}
 
 /** The order's line with one of the chosen products, or null (then nothing is sent for it). */
 function alertLine(o: Pick<Order, "items">, cfg: WaAlertConfig) {
@@ -115,7 +135,8 @@ async function send(store: Store, w: WaOwn, o: Order, step: Step, phone: string)
     .where(and(eq(orders.id, o.id), sql`coalesce(${orders.waAlerts}->>${firstKey}, '') = coalesce(${(o.waAlerts ?? {})[firstKey] as string | undefined ?? null}::text, '')`))
     .returning({ id: orders.id });
   if (!claimed.length) return false;
-  const r = await postOwn(w, { to: waTo(phone), type: "template", template: { name: step.name, language: { code: LANG }, components: step.components } });
+  void w;
+  const r = await sendTemplate(store, phone, step);
   if (!r.id) {
     console.log(`[wa-alerts] store ${store.id} order ${o.id}: ${step.name} failed: ${r.error}`);
     // Undo the claim so a later run sends it once Meta allows (e.g. display name still in review); keep the error
@@ -125,8 +146,8 @@ async function send(store: Store, w: WaOwn, o: Order, step: Step, phone: string)
     failing.set(store.id, Date.now());
     return false;
   }
-  await logOutbound(store.id, phone, { kind: "template", body: `🔔 ${step.preview}`, waMessageId: r.id, orderId: o.id, name: `${o.customer?.firstName ?? ""} ${o.customer?.lastName ?? ""}`.trim(), sentBy: "Order alerts", line: "own" }).catch(() => {});
-  console.log(`[wa-alerts] store ${store.id} order ${o.id}: sent ${step.name}`);
+  await logOutbound(store.id, phone, { kind: "template", body: `🔔 ${step.preview}`, waMessageId: r.id, orderId: o.id, name: `${o.customer?.firstName ?? ""} ${o.customer?.lastName ?? ""}`.trim(), sentBy: "Order alerts", line: r.line, chargedPaise: r.charged }).catch(() => {});
+  console.log(`[wa-alerts] store ${store.id} order ${o.id}: sent ${r.line === "growpefy" ? GP_T[step.key] : step.name}${r.line === "growpefy" ? " (Growpefy number)" : ""}`);
   return true;
 }
 
@@ -144,7 +165,7 @@ export async function runOrderAlerts(now = new Date()) {
     for (const store of list) {
       const w = store.waOwn ?? {};
       const cfg = alertConfig(w);
-      if (!ownConnected(w) || !cfg.on || !cfg.since || !(cfg.products ?? []).length) continue;
+      if (!(ownConnected(w) || viaGrowpefy(store)) || !cfg.on || !cfg.since || !(cfg.products ?? []).length) continue;
       if (Date.now() - (failing.get(store.id) ?? 0) < 30 * 60_000) continue;
       const since = new Date(Math.max(new Date(cfg.since).getTime(), now.getTime() - 20 * 86400_000));
       const rows = await db.select().from(orders)
@@ -199,10 +220,13 @@ export async function handleCheckReply(store: Store, phone: string, payload: str
   }).where(eq(orders.id, o.id));
   const w = store.waOwn ?? {};
   const thanks = idx === 0
-    ? "Shukriya batane ke liye! 💙 Aapka Fusion Prime product enjoy karein. Koi bhi madad chahiye to isi number par message karein."
+    ? `Shukriya batane ke liye! 💙 Aapka ${store.name} product enjoy karein. Koi bhi madad chahiye to isi number par message karein.`
     : "Shukriya batane ke liye! 🙏 Hum abhi courier se baat kar rahe hain aur jaldi aapko update denge.";
-  const r = await postOwn(w, { to: waTo(phone), type: "text", text: { body: thanks } }).catch(() => ({ id: null, error: "send failed" }));
-  if (r.id) await logOutbound(store.id, phone, { kind: "auto", body: thanks, waMessageId: r.id, orderId: o.id, sentBy: "Order alerts", line: "own" }).catch(() => {});
+  const gp = viaGrowpefy(store);
+  const r = gp
+    ? await sendGrowpefy(store, phone, { type: "text", text: { body: thanks } }, "wa_reply", "Delivery-check reply").catch(() => ({ id: null, error: "send failed" }))
+    : await postOwn(w, { to: waTo(phone), type: "text", text: { body: thanks } }).catch(() => ({ id: null, error: "send failed" }));
+  if (r.id) await logOutbound(store.id, phone, { kind: "auto", body: thanks, waMessageId: r.id, orderId: o.id, sentBy: "Order alerts", line: gp ? "growpefy" : "own" }).catch(() => {});
   console.log(`[wa-alerts] store ${store.id} order ${o.id}: check reply "${label}"${flag ? " (flagged)" : ""}`);
   return true;
 }
@@ -213,7 +237,7 @@ export async function sendAlertTest(store: Store, rawPhone: string) {
   const cfg = alertConfig(w);
   const phone = normPhone(rawPhone);
   if (!/^[6-9]\d{9}$/.test(phone)) return { error: "Enter a 10-digit mobile number" };
-  if (!ownConnected(w)) return { error: "Connect your WhatsApp number first" };
+  if (!ownConnected(w) && !viaGrowpefy(store)) return { error: "Connect your WhatsApp number first" };
   if (!(cfg.products ?? []).length) return { error: "Choose the product first and save" };
   const recent = await db.select().from(orders).where(and(eq(orders.storeId, store.id), isNotNullAwb())).orderBy(sql`${orders.createdAt} desc`).limit(300);
   const o = recent.find((x) => alertLine(x, cfg));
@@ -224,17 +248,17 @@ export async function sendAlertTest(store: Store, rawPhone: string) {
   const cod = codAmount(o);
   const courier = (o.courier ? courierById(o.courier)?.name : null) ?? "Courier";
   const a = o.waAlerts ?? {};
-  const msgs: { name: string; components: unknown[] }[] = [
-    { name: T.confirmed, components: [imageHeader(img("confirmed")), bodyParams([name, num, product, cod ? `${inr(o.total)} (Cash on Delivery)` : `${inr(o.total)} (Paid online)`])] },
-    { name: T.shipped, components: [imageHeader(img("shipped")), bodyParams([name, product, num, courier, awb, a.edd ? shortDate(a.edd) : "2-5 din me"]), trackButton(awb)] },
-    { name: T.city, components: [bodyParams([name, (a.hubCity || o.customer?.city || "aapke shehar").slice(0, 40), num]), trackButton(awb)] },
-    { name: T.ofd, components: [imageHeader(img("ofd")), bodyParams([name, product, num, cod ? `${inr(cod)} cash ya UPI se delivery par` : "Paid online ✅"]), trackButton(awb)] },
-    { name: T.check, components: [bodyParams([name, num]), ...CHECK_BUTTONS.map((_, i) => ({ type: "button", sub_type: "quick_reply", index: String(i), parameters: [{ type: "payload", payload: `test:${i}` }] }))] },
+  const msgs: { name: string; key: keyof typeof T; components: unknown[] }[] = [
+    { key: "confirmed", name: T.confirmed, components: [imageHeader(img("confirmed")), bodyParams([name, num, product, cod ? `${inr(o.total)} (Cash on Delivery)` : `${inr(o.total)} (Paid online)`])] },
+    { key: "shipped", name: T.shipped, components: [imageHeader(img("shipped")), bodyParams([name, product, num, courier, awb, a.edd ? shortDate(a.edd) : "2-5 din me"]), trackButton(awb)] },
+    { key: "city", name: T.city, components: [bodyParams([name, (a.hubCity || o.customer?.city || "aapke shehar").slice(0, 40), num]), trackButton(awb)] },
+    { key: "ofd", name: T.ofd, components: [imageHeader(img("ofd")), bodyParams([name, product, num, cod ? `${inr(cod)} cash ya UPI se delivery par` : "Paid online ✅"]), trackButton(awb)] },
+    { key: "check", name: T.check, components: [bodyParams([name, num]), ...CHECK_BUTTONS.map((_, i) => ({ type: "button", sub_type: "quick_reply", index: String(i), parameters: [{ type: "payload", payload: `test:${i}` }] }))] },
   ];
   const failed: string[] = [];
   for (const m of msgs) {
-    const r = await postOwn(w, { to: waTo(phone), type: "template", template: { name: m.name, language: { code: LANG }, components: m.components } });
-    if (!r.id) failed.push(`${m.name}: ${r.error}`);
+    const r = await sendTemplate(store, phone, m);
+    if (!r.id) failed.push(`${r.line === "growpefy" ? GP_T[m.key] : m.name}: ${r.error}`);
   }
   console.log(`[wa-alerts] store ${store.id}: test to ${phone.slice(0, 2)}…${phone.slice(-3)} from order ${o.id}${failed.length ? `; failed ${failed.join(" | ")}` : ""}`);
   return failed.length ? { error: `Some didn't send: ${failed.join(" · ")}`.slice(0, 400) } : { ok: `5 test messages sent (filled from order ${num})` };

@@ -1,4 +1,8 @@
 import type { ActionFunctionArgs, LoaderFunctionArgs } from "@remix-run/node";
+import { eq } from "drizzle-orm";
+import { db, stores } from "~/db.server";
+import { handleCheckReply } from "~/lib/wa-alerts.server";
+import { queueWaAi } from "~/lib/wa-ai.server";
 import { recordInbound, updateStatus } from "~/lib/inbox.server";
 import { handleWhatsappReply, messaging, verifyMetaSignature } from "~/lib/rto.server";
 import { handleProfitReply } from "~/lib/profit.server";
@@ -39,7 +43,17 @@ export async function action({ request }: ActionFunctionArgs) {
       }
       for (const msg of c.value?.messages ?? []) {
         const name = c.value?.contacts?.find((x) => x.wa_id === msg.from)?.profile?.name;
-        try { await recordInbound(msg, name); } catch (err) { console.error("[inbox] inbound:", err instanceof Error ? err.message : err); }
+        try {
+          const conv = await recordInbound(msg, name);
+          if (conv) {
+            const [store] = await db.select().from(stores).where(eq(stores.id, conv.storeId)).limit(1);
+            const payload = (msg as { button?: { payload?: string } }).button?.payload ?? "";
+            // Delivery-day check buttons of order alerts sent from Growpefy's number
+            if (store && payload.startsWith("ofd:")) await handleCheckReply(store, conv.phone, payload);
+            // Wai answers the store's customer (if the store uses Growpefy's number and turned Wai on)
+            else if (store && !payload) queueWaAi(store, conv, String(msg.id ?? ""));
+          }
+        } catch (err) { console.error("[inbox] inbound:", err instanceof Error ? err.message : err); }
         try { if (await handleProfitReply(msg)) continue; } catch (err) { console.error("[profit] reply:", err instanceof Error ? err.message : err); }
         try { await handleWhatsappReply(msg); } catch (err) { console.error("[whatsapp] reply:", err instanceof Error ? err.message : err); }
       }

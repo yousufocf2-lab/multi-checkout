@@ -1,0 +1,92 @@
+// Order-alert templates on Growpefy's own WhatsApp number (shared by the stores that use it): the same five messages
+// as a store's own-number alerts, plus the store's name as the last variable ("Team {{n}}").
+// Created through the Graph API on Growpefy's WhatsApp Business Account (super admin → Wallets → Messaging).
+import { messaging } from "./rto.server";
+
+const GRAPH = "https://graph.facebook.com/v23.0";
+export const GP_T = { confirmed: "gp_order_confirmed", shipped: "gp_order_shipped", city: "gp_order_in_city", ofd: "gp_out_for_delivery", check: "gp_ofd_check" } as const;
+export const GP_LANG = "en";
+const CHECK = ["Parcel mil gaya", "Delivery boy ka call aaya", "Koi call nahi aaya", "Delivery boy ne mana kiya", "Kahin aur bula raha hai"];
+const TRACK = (base: string) => ({ type: "URL", text: "Track order", url: `${base}/t/{{1}}`, example: [`${base}/t/47132810037936`] });
+
+function defs(base: string, handle: string) {
+  const img = { type: "HEADER", format: "IMAGE", example: { header_handle: [handle] } };
+  const body = (text: string, ex: string[]) => ({ type: "BODY", text, example: { body_text: [ex] } });
+  return [
+    { name: GP_T.confirmed, components: [img,
+      body("Hi {{1}}, aapka order {{2}} confirm ho gaya hai ✅\n\nProduct: {{3}}\nAmount: {{4}}\n\nHum jaldi ise ship karenge aur har update yahin bhejte rahenge.\n\nShukriya,\nTeam {{5}}",
+        ["Rahul", "#FP1042", "CiberModa AI-Core Smartwatch", "₹1,899 (Cash on Delivery)", "Fusion Prime"])] },
+    { name: GP_T.shipped, components: [img,
+      body("Hi {{1}}, aapka {{2}} ship ho gaya hai 🚚\n\nOrder: {{3}}\nCourier: {{4}}\nAWB: {{5}}\nExpected delivery: {{6}}\n\nTeam {{7}}",
+        ["Rahul", "CiberModa AI-Core Smartwatch", "#FP1042", "Delhivery", "47132810037936", "8 Dec", "Fusion Prime"]),
+      { type: "BUTTONS", buttons: [TRACK(base)] }] },
+    { name: GP_T.city, components: [
+      body("Hi {{1}}, aapka parcel {{2}} pahunch gaya hai 📍\nOrder {{3}} jaldi hi delivery ke liye niklega.\n\nTeam {{4}}", ["Rahul", "Lucknow", "#FP1042", "Fusion Prime"]),
+      { type: "BUTTONS", buttons: [TRACK(base)] }] },
+    { name: GP_T.ofd, components: [img,
+      body("Hi {{1}}, aapka {{2}} aaj delivery ke liye nikal chuka hai 🛵\n\nOrder: {{3}}\nPayment: {{4}}\n\nKripya phone on rakhein, delivery partner aapko call karega.\n\nTeam {{5}}",
+        ["Rahul", "CiberModa AI-Core Smartwatch", "#FP1042", "₹1,899 cash ya UPI se delivery par", "Fusion Prime"]),
+      { type: "BUTTONS", buttons: [TRACK(base)] }] },
+    { name: GP_T.check, components: [
+      body("Hi {{1}}, kya aapko aaj aapka order {{2}} mil gaya? Neeche button dabakar batayein, taaki hum turant madad kar sakein.\n\nTeam {{3}}", ["Rahul", "#FP1042", "Fusion Prime"]),
+      { type: "BUTTONS", buttons: CHECK.map((text) => ({ type: "QUICK_REPLY", text })) }] },
+  ];
+}
+
+async function g(path: string, token: string, init?: RequestInit) {
+  const res = await fetch(`${GRAPH}/${path}`, { ...init, headers: { Authorization: `Bearer ${token}`, ...(init?.headers ?? {}) }, signal: AbortSignal.timeout(30_000) });
+  const j = (await res.json().catch(() => ({}))) as Record<string, unknown> & { error?: { message?: string; error_user_msg?: string } };
+  if (!res.ok) throw new Error(j.error?.error_user_msg || j.error?.message || `Meta error ${res.status}`);
+  return j;
+}
+
+/** Status of the gp_ templates on the WhatsApp Business Account. */
+export async function gpTemplateStatus(wabaId: string) {
+  const m = await messaging();
+  if (!m.waToken || !wabaId) return {};
+  const j = await g(`${wabaId}/message_templates?fields=name,status,rejected_reason&limit=200`, m.waToken) as { data?: { name: string; status: string; rejected_reason?: string }[] };
+  const out: Record<string, string> = {};
+  for (const t of j.data ?? []) if (t.name.startsWith("gp_")) out[t.name] = t.status + (t.rejected_reason && t.rejected_reason !== "NONE" ? ` (${t.rejected_reason})` : "");
+  return out;
+}
+
+/** Sample image for the image headers: Meta needs an uploaded file handle (resumable upload through the app). */
+async function sampleHandle(token: string, imageUrl: string) {
+  const img = await fetch(imageUrl, { signal: AbortSignal.timeout(20_000) });
+  if (!img.ok) throw new Error(`Couldn't load the sample image (${img.status})`);
+  const type = (img.headers.get("content-type") ?? "image/jpeg").split(";")[0];
+  if (!/^image\/(jpeg|png)$/.test(type)) throw new Error("The sample image must be JPG or PNG");
+  const bytes = Buffer.from(await img.arrayBuffer());
+  const app = await g("app", token) as { id?: string };
+  if (!app.id) throw new Error("Couldn't find the Meta app of this token");
+  const ses = await g(`${app.id}/uploads?file_name=sample.${type === "image/png" ? "png" : "jpg"}&file_length=${bytes.length}&file_type=${type}`, token, { method: "POST" }) as { id?: string };
+  if (!ses.id) throw new Error("Meta didn't start the upload");
+  const res = await fetch(`${GRAPH}/${ses.id}`, { method: "POST", headers: { Authorization: `OAuth ${token}`, file_offset: "0" }, body: bytes, signal: AbortSignal.timeout(30_000) });
+  const j = (await res.json().catch(() => ({}))) as { h?: string; error?: { message?: string } };
+  if (!res.ok || !j.h) throw new Error(j.error?.message ?? `Upload failed (${res.status})`);
+  return j.h;
+}
+
+/** Creates the gp_ templates that don't exist yet. Returns what happened to each. */
+export async function createGpTemplates(wabaId: string, base: string, sampleImageUrl: string) {
+  const m = await messaging();
+  if (!m.waToken) throw new Error("Save the WhatsApp access token first");
+  if (!/^\d{6,}$/.test(wabaId)) throw new Error("Enter the WhatsApp Business Account ID");
+  const have = await gpTemplateStatus(wabaId);
+  const todo = Object.values(GP_T).filter((n) => !have[n] || have[n].startsWith("REJECTED"));
+  if (!todo.length) return have;
+  const handle = await sampleHandle(m.waToken, sampleImageUrl);
+  const out: Record<string, string> = { ...have };
+  for (const t of defs(base.replace(/\/+$/, ""), handle).filter((d) => todo.includes(d.name as never))) {
+    try {
+      const r = await g(`${wabaId}/message_templates`, m.waToken, {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name: t.name, language: GP_LANG, category: "UTILITY", components: t.components }),
+      }) as { status?: string };
+      out[t.name] = r.status ?? "PENDING";
+    } catch (e) {
+      out[t.name] = `Error: ${e instanceof Error ? e.message : "failed"}`;
+    }
+  }
+  return out;
+}

@@ -113,7 +113,7 @@ const NOT_VERIFIED = "WhatsApp messages are off until Growpefy verifies your sto
 
 type SendResult = { ok: true } | { ok: false; error: string };
 
-async function postToMeta(body: Record<string, unknown>) {
+export async function postToMeta(body: Record<string, unknown>) {
   const m = await messaging();
   const res = await fetch(`https://graph.facebook.com/v21.0/${m.waPhoneNumberId}/messages`, {
     method: "POST",
@@ -181,4 +181,18 @@ export async function sendFollowup(store: Store, convId: number, by: string): Pr
 export async function unreadCount(storeId: number) {
   const [r] = await db.select({ n: sql<number>`coalesce(sum(${waConversations.unread}), 0)::int` }).from(waConversations).where(eq(waConversations.storeId, storeId));
   return Number(r?.n ?? 0);
+}
+
+/**
+ * Sends a message to a store's customer on Growpefy's shared number (the store's wallet pays: replies at the inbox
+ * reply rate, templates at the tracking-update rate). Used by order alerts and Wai when the store uses Growpefy's number.
+ */
+export async function sendGrowpefy(store: Store, phone: string, body: Record<string, unknown>, charge: "wa_reply" | "wa_tracking", note: string) {
+  if (!waApproved(store)) return { id: null, error: NOT_VERIFIED };
+  const m = await messaging();
+  if (!m.waPhoneNumberId || !m.waToken) return { id: null, error: "Growpefy's WhatsApp isn't set up" };
+  const r = await postToMeta({ to: `91${phone.slice(-10)}`, ...body });
+  if (!r.id) return { id: null, error: r.error };
+  const tx = await chargeUsage(store.id, charge, `wa:${r.id}`, `${note} to +91 ${phone.slice(-10, -8)}xxxxxx${phone.slice(-2)}`).catch(() => null);
+  return { id: r.id, error: null, chargedPaise: tx?.chargedPaise ?? 0 };
 }

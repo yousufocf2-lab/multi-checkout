@@ -1,4 +1,5 @@
 import type { ActionFunctionArgs, LoaderFunctionArgs } from "@remix-run/node";
+import { createGpTemplates, gpTemplateStatus } from "~/lib/wa-gp-templates.server";
 import crypto from "node:crypto";
 import { json } from "@remix-run/node";
 import { Form, Link, useActionData, useLoaderData } from "@remix-run/react";
@@ -54,12 +55,13 @@ export async function loader({ request }: LoaderFunctionArgs) {
         otpTest: m.msg91AuthKey === "test" || (otpMode(m) === "widget" && m.msg91WidgetId === "test"),
         waPhoneNumberId: p.messaging?.waPhoneNumberId ?? "", hasWaToken: Boolean(p.messaging?.waToken),
         waTemplate: p.messaging?.waTemplate ?? "", waLang: p.messaging?.waLang ?? "en",
-        waButtons: Boolean(p.messaging?.waButtons), waVerifyToken: p.messaging?.waVerifyToken ?? "", waFollowupTemplate: p.messaging?.waFollowupTemplate ?? "", waRecoveryTemplate: p.messaging?.waRecoveryTemplate ?? "", hasWaAppSecret: Boolean(p.messaging?.waAppSecret),
+        waButtons: Boolean(p.messaging?.waButtons), waVerifyToken: p.messaging?.waVerifyToken ?? "", waFollowupTemplate: p.messaging?.waFollowupTemplate ?? "", waRecoveryTemplate: p.messaging?.waRecoveryTemplate ?? "", waBusinessId: p.messaging?.waBusinessId ?? "", hasWaAppSecret: Boolean(p.messaging?.waAppSecret),
         profitOtpPhone: p.messaging?.profitOtpPhone ?? "", profitOtpEmail: p.messaging?.profitOtpEmail ?? "", profitOtpTemplate: p.messaging?.profitOtpTemplate ?? "",
         webhookUrl: `${(process.env.APP_URL ?? "").replace(/\/+$/, "")}/webhooks/whatsapp`,
       },
       payuFromEnv: !p.payuKey && Boolean(process.env.PLATFORM_PAYU_KEY), payuReady: Boolean(creds.payuKey && creds.payuSalt),
     },
+    gpTemplates: p.messaging?.waBusinessId ? await gpTemplateStatus(p.messaging.waBusinessId).catch((e) => ({ error: e instanceof Error ? e.message : "Couldn't read" } as Record<string, string>)) : null,
     appUrl: (process.env.APP_URL ?? "").replace(/\/+$/, ""),
     recoveryLinkBase: recoveryBase(),
   });
@@ -114,6 +116,7 @@ export async function action({ request }: ActionFunctionArgs) {
         waAppSecret: s("waAppSecret") || m.waAppSecret,
         waFollowupTemplate: s("waFollowupTemplate"),
         waRecoveryTemplate: s("waRecoveryTemplate"),
+        waBusinessId: s("waBusinessId").replace(/\D/g, ""),
         profitOtpPhone: s("profitOtpPhone").replace(/\D/g, ""),
         profitOtpEmail: s("profitOtpEmail").toLowerCase(),
         profitOtpTemplate: s("profitOtpTemplate"),
@@ -121,6 +124,14 @@ export async function action({ request }: ActionFunctionArgs) {
       updatedAt: new Date(),
     }).where(eq(platformSettings.id, 1));
     return json({ ok: "Messaging settings saved", error: null });
+  }
+  if (intent === "gpTemplates") {
+    const waba = p.messaging?.waBusinessId ?? "";
+    const base = (process.env.APP_URL ?? new URL(request.url).origin).replace(/\/+$/, "");
+    try {
+      const st = await createGpTemplates(waba, base, s("sample") || `${base}/wa/signup-welcome.jpg`);
+      return json({ ok: `Order-alert templates: ${Object.entries(st).map(([k, v]) => `${k} ${v}`).join(" · ")}`, error: null });
+    } catch (e) { return json({ ok: null, error: e instanceof Error ? e.message : "Couldn't create the templates" }); }
   }
   if (intent === "testPayu") {
     try { return json({ ok: await testPayu(platformPayu(await getPlatform())), error: null }); }
@@ -330,6 +341,7 @@ function Settings({ d }: { d: ReturnType<typeof useLoaderData<typeof loader>> })
               <Field label="Order confirmation template name" name="waTemplate" value={s.msg.waTemplate} hint="Approved utility template with 5 body variables: name, store, order no., amount, payment" />
               <Field label="Template language code" name="waLang" value={s.msg.waLang} hint="e.g. en, en_US, hi" />
               <Field label="Inbox follow-up template name" name="waFollowupTemplate" value={s.msg.waFollowupTemplate} hint="Sent from the inbox after 24 h. Body variables: {{1}} customer name, {{2}} store name" />
+              <Field label="WhatsApp Business Account ID" name="waBusinessId" value={s.msg.waBusinessId} hint="Of Growpefy's number (WhatsApp Manager → account ID). Needed to create the order-alert templates." />
               <Field label="Abandoned cart template name" name="waRecoveryTemplate" value={s.msg.waRecoveryTemplate} hint={`Marketing template. Body: {{1}} customer name, {{2}} store name, {{3}} items. URL button: ${d.recoveryLinkBase}/r/{{1}}`} />
               <Field label="Super Admin WhatsApp number for profit confirmations" name="profitOtpPhone" value={s.msg.profitOtpPhone} hint="10-digit Indian mobile number; receives OTP when a store records a direct payment." />
               <Field label="Super Admin email for profit confirmations" name="profitOtpEmail" value={s.msg.profitOtpEmail} hint="Receives OTP when a store records a direct payment. Leave blank to use ADMIN_EMAIL if configured." />
@@ -350,6 +362,22 @@ function Settings({ d }: { d: ReturnType<typeof useLoaderData<typeof loader>> })
             </div>
           </div>
           <SubmitButton intent="messaging" busyText="Saving">Save messaging settings</SubmitButton>
+        </Form>
+      )}
+      {tab === "messaging" && (
+        <Form method="post" className="mt-4 space-y-3 rounded-xl border border-rule p-4">
+          <h3 className="font-semibold">Order-alert templates on Growpefy's number</h3>
+          <p className="text-xs text-ink-faint">For stores that send order alerts from Growpefy's number (confirmed with photo, shipped, in your city, out for delivery, delivery-day check). The store's name goes in the last variable. Meta reviews new templates; it usually takes minutes to a day.</p>
+          {d.gpTemplates && (
+            <ul className="space-y-1 text-[12.5px]">
+              {["gp_order_confirmed", "gp_order_shipped", "gp_order_in_city", "gp_out_for_delivery", "gp_ofd_check"].map((n) => (
+                <li key={n} className="flex justify-between gap-3"><span className="font-mono">{n}</span><span className={d.gpTemplates![n]?.startsWith("APPROVED") ? "text-emerald-700" : d.gpTemplates![n] ? "text-amber-700" : "text-ink-faint"}>{d.gpTemplates![n] ?? "not created"}</span></li>
+              ))}
+              {d.gpTemplates.error && <li className="text-bad">{d.gpTemplates.error}</li>}
+            </ul>
+          )}
+          <label className="block"><span className="label">Sample banner for Meta's review (optional image link, JPG/PNG)</span><input name="sample" className="input" placeholder="Blank = a Growpefy sample image" /></label>
+          <SubmitButton intent="gpTemplates" busyText="Creating">{s.msg.waBusinessId ? "Create missing templates" : "Save the WhatsApp Business Account ID above first"}</SubmitButton>
         </Form>
       )}
     </section>
