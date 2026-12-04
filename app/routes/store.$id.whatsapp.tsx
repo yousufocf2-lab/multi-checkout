@@ -46,7 +46,7 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
     : [];
   const wai = waAiOf(store);
   return json({
-    wai: { on: wai.on, handoffMemberId: wai.handoffMemberId, info: wai.info, ready: aiReady(), team },
+    wai: { on: wai.on, handoffMemberId: wai.handoffMemberId, info: wai.info, products: wai.products ?? [], ready: aiReady(), team },
     storeId: store.id, isAdmin: viewer.role === "admin", canSettings: can(viewer, "settings"),
     own: {
       connected, phoneNumberId: w.phoneNumberId ?? "", wabaId: w.wabaId ?? "", hasToken: Boolean(w.token), hasSecret: Boolean(w.appSecret),
@@ -109,7 +109,7 @@ export async function action({ request, params }: ActionFunctionArgs) {
       if (on && !ownConnected(store.waOwn)) return res(null, "Connect your WhatsApp number first");
       if (on && !aiReady()) return res(null, "Wai isn't available right now. Contact Growpefy support.");
       if (on && !member) return res(null, "Choose who gets the chats Wai can't handle");
-      await saveWaAi(store, { on, handoffMemberId: member, info: String(fd.get("info") ?? "") });
+      await saveWaAi(store, { on, handoffMemberId: member, info: String(fd.get("info") ?? ""), products: parsePicked(fd.get("waiProducts")) });
       return res(on ? "Wai now answers customers on your WhatsApp number." : "Saved. Wai won't reply on WhatsApp (off).");
     }
     if (intent === "ownAlertsTest") {
@@ -553,6 +553,11 @@ function WaiReplies({ d, msg }: { d: D; msg: (f: string) => React.ReactNode }) {
           </select>
           <span className="mt-1 block text-[11.5px] text-ink-faint">Wai hands over when the customer wants to buy, asks for a call, is upset, has a return or warranty problem, keeps going off-topic or repeats a question. That person sees it in the inbox; Wai stays quiet in that chat until they tap "Done".</span>
         </label>
+        <div>
+          <span className="mb-1 block text-xs font-medium text-ink-soft">Products Wai talks about</span>
+          <ProductPicker storeId={d.storeId} name="waiProducts" initial={w.products} placeholder="Search your products (empty = your order-alert products)" />
+          <span className="mt-1 block text-[11.5px] text-ink-faint">The first one is treated as your main product when a customer doesn't say which. Up to 20.</span>
+        </div>
         <label className="block">
           <span className="mb-1 block text-xs font-medium text-ink-soft">Store info for Wai (warranty, returns, delivery, how-tos)</span>
           <textarea name="info" defaultValue={w.info} rows={8} maxLength={6000} placeholder={INFO_PLACEHOLDER} className="input text-[13px] leading-relaxed" disabled={!d.canSettings} />

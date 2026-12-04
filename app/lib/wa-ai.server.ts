@@ -23,6 +23,7 @@ export const waAiOf = (s: Pick<Store, "waAi">): WaAi => s.waAi ?? { on: false, h
 export const waAiActive = (s: Store) => Boolean(s.waAi?.on && ownConnected(s.waOwn) && aiReady() && process.env.ANTHROPIC_API_KEY);
 
 export const HANDOFF_REASONS: Record<string, string> = {
+  note: "Wai left a note (still replying)",
   buy: "Wants to buy: call them",
   call: "Asked for a call",
   angry: "Upset customer",
@@ -51,8 +52,13 @@ const TOOLS = [
     },
   },
   {
+    name: "tell_team",
+    description: "Leaves a note for the team WITHOUT stopping you: use when a photo/video they want isn't uploaded, or they ask something not written anywhere (e.g. a spec). Then tell the customer the team will get back on that point, and keep helping with the rest.",
+    input_schema: { type: "object", properties: { note: { type: "string", description: "What the customer asked, in one line." } }, required: ["note"] },
+  },
+  {
     name: "handoff",
-    description: "Hands this chat to a person in the team. Use when the customer wants to buy/order, asks for a call, is upset or complaining, has a return/refund/warranty/damaged-product problem, keeps asking off-topic things after you declined twice, or repeats the same question 3 times. After calling it, tell the customer politely that the team will contact them soon.",
+    description: "Hands this chat to a person in the team (you then stop replying in this chat). Use only when the customer wants to buy/order, asks for a call, is upset or complaining, has a return/refund/warranty/damaged-product problem, keeps asking off-topic things after you declined twice, or repeats the same question 3 times. After calling it, tell the customer politely that the team will contact them soon.",
     input_schema: {
       type: "object",
       properties: {
@@ -68,9 +74,14 @@ const strip = (html: string) => html.replace(/<(br|\/p|\/li|\/h\d)>/gi, "\n").re
 const rs = (p: number | null | undefined) => (p == null ? null : `₹${Math.round(p / 100).toLocaleString("en-IN")}`);
 const mediaKey = (m: WaMediaItem) => (m.slot === "custom" ? `custom:${m.label ?? ""}` : m.slot);
 
+/** The products Wai talks about: the ones chosen in its settings, else the order-alert products, else the 15 newest. */
 async function productsFor(store: Store) {
-  const items = await db.select().from(catalogItems).where(and(eq(catalogItems.storeId, store.id), eq(catalogItems.status, "active"))).orderBy(desc(catalogItems.createdAt)).limit(15);
+  const picked = (store.waAi?.products?.length ? store.waAi.products : store.waOwn?.alerts?.products ?? []).map((p) => Number(p.id)).filter(Boolean).slice(0, 20);
+  const items = await db.select().from(catalogItems)
+    .where(and(eq(catalogItems.storeId, store.id), eq(catalogItems.status, "active"), picked.length ? sql`${catalogItems.id} in (${sql.join(picked.map((id) => sql`${id}`), sql`, `)})` : undefined))
+    .orderBy(desc(catalogItems.createdAt)).limit(picked.length ? 20 : 15);
   if (!items.length) return [];
+  if (picked.length) items.sort((x, y) => picked.indexOf(x.id) - picked.indexOf(y.id));
   const vars = await db.select().from(catalogVariants).where(sql`${catalogVariants.itemId} in (${sql.join(items.map((i) => sql`${i.id}`), sql`, `)})`);
   return items.map((i) => {
     const ex = (i.extra ?? {}) as { site?: { subtitle?: string; usp?: string[]; specs?: { label: string; value: string }[]; faqs?: { q: string; a: string }[] }; waMedia?: WaMediaItem[] };
@@ -127,14 +138,15 @@ WHAT YOU MAY TALK ABOUT (only this store)
 
 TRUTH RULES (very important)
 - Say only what is written in PRODUCTS / ORDERS / STORE INFO. Never invent a feature, spec, price, offer, discount, coupon, delivery date or policy.
-- If something isn't written (e.g. a feature that isn't listed), say "Ye main team se confirm karke batata hoon" and call handoff (reason "other") with the question in the note.
+- If something isn't written (e.g. a feature that isn't listed), say "Ye main team se confirm karke batata hoon" and call tell_team with the question.
+- If the store has only one product, or the customer doesn't name one, assume they mean the first product in PRODUCTS (the main product) — don't make them pick from a list. Use short names (e.g. "CiberModa AI-Core"), not the full title with "|".
 - Prices: use the variant prices. Never promise a lower price or a discount that isn't written.
 - Never tell the purchase price / cost price / margin, supplier, or anything internal (team, RTO, ads, other stores). If asked: "Main ye jankari aapko nahi de sakta."
 - Order status: use ORDERS only. If there's no order for this number, ask for the order number and say the team will check (handoff "other" if they insist).
 
 PHOTOS / VIDEOS
 - When they ask to see something (photo, video, packing, chalta hua, SIM kaise lagti hai, connect kaise karein, size, colour…), call send_media with the best match from that product's "media" list, then reply with one short line.
-- If no matching media exists, say the team will send it and call handoff (reason "other", note: which photo/video they want).
+- If no matching media exists, say the team will send it and call tell_team (which photo/video they want). Don't hand off for this.
 
 HAND OFF TO THE TEAM (call handoff, then tell the customer the team will contact them soon)
 - They want to buy / order / "lena hai" / ask how to order → reason "buy". Say: "Hamari team aapko jaldi call karegi aur order mein madad karegi." You don't take orders yourself.
@@ -166,8 +178,8 @@ async function callClaude(system: string, messages: Msg[]) {
   return j;
 }
 
-export async function setHandoff(storeId: number, convId: number, reason: string, note: string, memberId: number | null) {
-  const ai: ConvAi = { handoff: { reason, note: note.slice(0, 300), at: new Date().toISOString(), memberId } };
+export async function setHandoff(storeId: number, convId: number, reason: string, note: string, memberId: number | null, soft = false) {
+  const ai: ConvAi = { handoff: { reason, note: note.slice(0, 300), at: new Date().toISOString(), memberId, ...(soft ? { soft: true } : {}) } };
   await db.update(waConversations).set({ ai, unread: sql`greatest(${waConversations.unread}, 1)` }).where(and(eq(waConversations.id, convId), eq(waConversations.storeId, storeId)));
 }
 
@@ -187,14 +199,14 @@ const norm = (t: string) => t.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").tri
 
 /** Called after a customer message on the store's own number was saved. Runs in the background. */
 export function queueWaAi(store: Store, conv: Conv, waMessageId: string) {
-  if (!waAiActive(store) || conv.line !== "own" || conv.ai?.handoff) return;
+  if (!waAiActive(store) || conv.line !== "own" || (conv.ai?.handoff && !conv.ai.handoff.soft)) return;
   setTimeout(() => { replyWithAi(store.id, conv.id, waMessageId).catch((e) => console.error("[wa-ai]", e instanceof Error ? e.message : e)); }, WAIT_MS).unref?.();
 }
 
 async function replyWithAi(storeId: number, convId: number, waMessageId: string) {
   const [store] = await db.select().from(stores).where(eq(stores.id, storeId)).limit(1);
   const [conv] = await db.select().from(waConversations).where(eq(waConversations.id, convId)).limit(1);
-  if (!store || !conv || !waAiActive(store) || conv.ai?.handoff) return;
+  if (!store || !conv || !waAiActive(store) || (conv.ai?.handoff && !conv.ai.handoff.soft)) return;
   const recent = await db.select().from(waMessages).where(eq(waMessages.conversationId, conv.id)).orderBy(desc(waMessages.id)).limit(30);
   // Only the newest customer message triggers a reply (several quick messages → one answer)
   const lastIn = recent.find((m) => m.direction === "in");
@@ -275,6 +287,11 @@ async function replyWithAi(storeId: number, convId: number, waMessageId: string)
               res = { ok: true, sent: m.label ?? m.slot };
             } else res = { error: `Couldn't send: ${out.error}. Tell the customer the team will send it, and call handoff.` };
           }
+        } else if (c.name === "tell_team") {
+          // A note for the team; Wai keeps answering (a stronger hand-off already waiting stays)
+          const [cur] = await db.select({ ai: waConversations.ai }).from(waConversations).where(eq(waConversations.id, conv.id)).limit(1);
+          if (!cur?.ai?.handoff) await setHandoff(store.id, conv.id, "note", String(c.input.note ?? ""), cfg.handoffMemberId, true);
+          res = { ok: true, note: "Noted for the team. Tell the customer the team will get back on that point, and keep helping." };
         } else if (c.name === "handoff") {
           const reason = HANDOFF_REASONS[String(c.input.reason)] ? String(c.input.reason) : "other";
           await setHandoff(store.id, conv.id, reason, String(c.input.note ?? ""), cfg.handoffMemberId);
@@ -292,8 +309,8 @@ async function replyWithAi(storeId: number, convId: number, waMessageId: string)
   console.log(`[wa-ai] store ${store.id} conv ${conv.id}: ${tin} in + ${cr} cached / ${tout} out${handedOff ? ", handed off" : ""}${sent.length ? `, ${sent.length} media` : ""}`);
 }
 
-export async function saveWaAi(store: Store, input: { on: boolean; handoffMemberId: number | null; info: string }) {
-  const v: WaAi = { on: input.on, handoffMemberId: input.handoffMemberId, info: input.info.replace(/\r\n/g, "\n").slice(0, 6000), updatedAt: new Date().toISOString() };
+export async function saveWaAi(store: Store, input: { on: boolean; handoffMemberId: number | null; info: string; products: { id: string; title: string; image: string | null }[] }) {
+  const v: WaAi = { on: input.on, handoffMemberId: input.handoffMemberId, info: input.info.replace(/\r\n/g, "\n").slice(0, 6000), products: input.products.slice(0, 20), updatedAt: new Date().toISOString() };
   await db.update(stores).set({ waAi: v }).where(eq(stores.id, store.id));
   return v;
 }
@@ -325,6 +342,10 @@ export async function previewWaAi(store: Store, history: { role: "user" | "assis
         const m = p?.media.find((x) => x.key === String(c.input.media));
         actions.push(m ? `Would send ${m.type}: ${m.name} (${p!.title.split("|")[0].trim()})` : "Wanted to send a photo/video that isn't uploaded");
         return { type: "tool_result", tool_use_id: c.id, content: JSON.stringify(m ? { ok: true } : { error: "That media isn't uploaded for this product. Tell the customer the team will send it, and call handoff." }) };
+      }
+      if (c.name === "tell_team") {
+        actions.push(`Would leave a note for the team (keeps replying): ${String(c.input.note ?? "")}`);
+        return { type: "tool_result", tool_use_id: c.id, content: JSON.stringify({ ok: true, note: "Noted for the team. Tell the customer the team will get back on that point, and keep helping." }) };
       }
       if (c.name === "handoff") {
         actions.push(`Would hand to the team: ${HANDOFF_REASONS[String(c.input.reason)] ?? "Needs a person"}${c.input.note ? ` — ${String(c.input.note)}` : ""}`);

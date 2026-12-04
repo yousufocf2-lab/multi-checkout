@@ -39,7 +39,7 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
 
   let active = null as null | {
     id: number; name: string; phone: string; line: string; lastInboundAt: string | null; open: boolean; closesAt: string | null; since: string;
-    handoff: { reason: string; note: string; at: string } | null;
+    handoff: { reason: string; note: string; at: string; soft: boolean } | null;
     messages: { id: number; direction: string; kind: string; body: string; status: string | null; sentBy: string | null; charged: number; at: string }[];
     orders: { id: string; name: string; total: number; at: string; state: string; ship: string | null }[];
   };
@@ -56,7 +56,7 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
       if (c.unread) await db.update(waConversations).set({ unread: 0 }).where(eq(waConversations.id, c.id));
       active = {
         id: c.id, name: c.name, phone: c.phone, line: c.line, since: c.createdAt.toISOString(),
-        handoff: c.ai?.handoff ? { reason: HANDOFF_REASONS[c.ai.handoff.reason] ?? "Needs a person", note: c.ai.handoff.note, at: c.ai.handoff.at } : null,
+        handoff: c.ai?.handoff ? { reason: HANDOFF_REASONS[c.ai.handoff.reason] ?? "Needs a person", note: c.ai.handoff.note, at: c.ai.handoff.at, soft: Boolean(c.ai.handoff.soft) } : null,
         lastInboundAt: c.lastInboundAt?.toISOString() ?? null, open: windowOpen(c.lastInboundAt),
         closesAt: c.lastInboundAt ? new Date(c.lastInboundAt.getTime() + WINDOW_MS).toISOString() : null,
         messages: msgs.map((x) => ({ id: x.id, direction: x.direction, kind: x.kind, body: x.body, status: x.status, sentBy: x.sentBy, charged: x.chargedPaise, at: x.createdAt.toISOString() })),
@@ -318,12 +318,12 @@ function Thread({ d, onBack, onInfo, showInfo }: { d: D; onBack: () => void; onI
         <div className="flex shrink-0 flex-wrap items-center gap-3 border-b border-[#f3c9bf] bg-[#fff3f0] px-4 py-2.5">
           <img src="/wai-96.png" alt="" className="h-6 w-6 rounded-md" />
           <div className="min-w-0 flex-1 text-[12.5px]">
-            <p className="font-semibold text-[#8e1f0b]">Wai handed this chat to you · {a.handoff.reason}</p>
+            <p className="font-semibold text-[#8e1f0b]">{a.handoff.soft ? "Wai left a note for you" : `Wai handed this chat to you · ${a.handoff.reason}`}</p>
             {a.handoff.note && <p className="text-ink-soft">{a.handoff.note}</p>}
-            <p className="text-[11px] text-ink-faint">Wai stays quiet here until you tap Done.</p>
+            <p className="text-[11px] text-ink-faint">{a.handoff.soft ? "Wai is still replying to the customer." : "Wai stays quiet here until you tap Done."}</p>
           </div>
           <button type="button" disabled={busy} onClick={() => send.submit({ intent: "handoffDone", conversation: String(a.id) }, { method: "post" })}
-            className="btn-secondary h-8 shrink-0 px-3 text-[12.5px]">Done · let Wai reply</button>
+            className="btn-secondary h-8 shrink-0 px-3 text-[12.5px]">{a.handoff.soft ? "Done" : "Done · let Wai reply"}</button>
         </div>
       )}
 

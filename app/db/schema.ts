@@ -828,8 +828,8 @@ export type WaAlertConfig = { on?: boolean; since?: string; products?: { id: str
 /** Wai for a store (super admin): on/off, and max questions per day / month (0 or empty = no limit). */
 export type AiSettings = { on?: boolean; daily?: number; monthly?: number };
 /** Wai replying to customers on the store's own WhatsApp number. */
-export type WaAi = { on: boolean; handoffMemberId: number | null; info: string; updatedAt?: string };
-export type ConvAi = { handoff?: { reason: string; note: string; at: string; memberId: number | null } | null; doneAt?: string };
+export type WaAi = { on: boolean; handoffMemberId: number | null; info: string; products?: { id: string; title: string; image: string | null }[]; updatedAt?: string };
+export type ConvAi = { handoff?: { reason: string; note: string; at: string; memberId: number | null; soft?: boolean } | null; doneAt?: string };
 /** Wai talks to everyone in every store as the Growpefy founder's "digital avatar", using his own intro. */
 export type WaiAvatar = { on: boolean; name: string; intro: string; updatedAt?: string };
 
