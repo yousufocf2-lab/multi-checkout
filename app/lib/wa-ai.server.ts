@@ -297,3 +297,42 @@ export async function saveWaAi(store: Store, input: { on: boolean; handoffMember
   await db.update(stores).set({ waAi: v }).where(eq(stores.id, store.id));
   return v;
 }
+
+/** Settings → "Try Wai": the answer Wai would give to a message, without sending anything on WhatsApp. */
+export async function previewWaAi(store: Store, history: { role: "user" | "assistant"; text: string }[], phone = "") {
+  if (!aiReady() || !process.env.ANTHROPIC_API_KEY) return { error: "Wai isn't available right now." };
+  const cfg = waAiOf(store);
+  const [products, myOrders] = await Promise.all([productsFor(store), phone ? ordersFor(store, phone) : Promise.resolve([])]);
+  const system = systemPrompt(store, cfg.info, products, myOrders, "");
+  const messages: Msg[] = history.slice(-12).filter((t) => t.text.trim()).map((t) => ({ role: t.role, content: t.text.slice(0, 1500) }));
+  while (messages.length && messages[0].role !== "user") messages.shift();
+  if (!messages.length) return { error: "Type a message" };
+  const actions: string[] = [];
+  let tin = 0, tout = 0, cr = 0, cw = 0;
+  for (let step = 0; step < 5; step++) {
+    const r = await callClaude(system, messages);
+    tin += r.usage?.input_tokens ?? 0; tout += r.usage?.output_tokens ?? 0; cr += r.usage?.cache_read_input_tokens ?? 0; cw += r.usage?.cache_creation_input_tokens ?? 0;
+    const content = r.content ?? [];
+    const calls = content.filter((b): b is Extract<Block, { type: "tool_use" }> => b.type === "tool_use");
+    if (r.stop_reason !== "tool_use" || !calls.length) {
+      await recordAiUsage(store.id, { in: tin, out: tout, cacheRead: cr, cacheWrite: cw }).catch(() => {});
+      return { text: content.filter((b): b is Extract<Block, { type: "text" }> => b.type === "text").map((b) => b.text).join("\n").trim(), actions };
+    }
+    messages.push({ role: "assistant", content });
+    const results: Block[] = calls.map((c) => {
+      if (c.name === "send_media") {
+        const p = (products as { id: number; title: string; media: { key: string; name: string; type: string }[] }[]).find((x) => x.id === Number(c.input.product_id));
+        const m = p?.media.find((x) => x.key === String(c.input.media));
+        actions.push(m ? `Would send ${m.type}: ${m.name} (${p!.title.split("|")[0].trim()})` : "Wanted to send a photo/video that isn't uploaded");
+        return { type: "tool_result", tool_use_id: c.id, content: JSON.stringify(m ? { ok: true } : { error: "That media isn't uploaded for this product. Tell the customer the team will send it, and call handoff." }) };
+      }
+      if (c.name === "handoff") {
+        actions.push(`Would hand to the team: ${HANDOFF_REASONS[String(c.input.reason)] ?? "Needs a person"}${c.input.note ? ` — ${String(c.input.note)}` : ""}`);
+        return { type: "tool_result", tool_use_id: c.id, content: JSON.stringify({ ok: true, note: "The team has been told. Now tell the customer politely that the team will contact them soon." }) };
+      }
+      return { type: "tool_result", tool_use_id: c.id, content: "{\"error\":\"Unknown tool\"}" };
+    });
+    messages.push({ role: "user", content: results });
+  }
+  return { text: "", actions };
+}

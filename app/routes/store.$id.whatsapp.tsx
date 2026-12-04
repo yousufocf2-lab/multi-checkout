@@ -561,6 +561,58 @@ function WaiReplies({ d, msg }: { d: D; msg: (f: string) => React.ReactNode }) {
         {msg("ownWai")}
         {d.canSettings && <div className="flex justify-end"><SubmitButton intent="ownWai">Save</SubmitButton></div>}
       </Form>
+      {d.canSettings && w.ready && <TryWai storeId={d.storeId} />}
     </section>
+  );
+}
+
+/** Chat with Wai as a customer would, before turning it on. Nothing is sent on WhatsApp. */
+function TryWai({ storeId }: { storeId: number }) {
+  const [turns, setTurns] = useState<{ role: "user" | "assistant"; text: string; actions?: string[] }[]>([]);
+  const [text, setText] = useState("");
+  const [phone, setPhone] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+  const ask = async () => {
+    const t = text.trim();
+    if (!t || busy) return;
+    const next = [...turns, { role: "user" as const, text: t }];
+    setTurns(next); setText(""); setBusy(true); setErr(null);
+    try {
+      const r = await fetch(`/api/wa-ai-try/${storeCode(storeId)}`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ history: next.map(({ role, text }) => ({ role, text })), phone }) });
+      const j = (await r.json()) as { text?: string; actions?: string[]; error?: string };
+      if (j.error) setErr(j.error);
+      else setTurns([...next, { role: "assistant", text: j.text || "(no text reply)", actions: j.actions }]);
+    } catch { setErr("Couldn't reach Wai. Try again."); } finally { setBusy(false); }
+  };
+  return (
+    <div className="border-t border-rule bg-paper/60 p-4">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <p className="text-[13px] font-semibold">Try Wai <span className="font-normal text-ink-faint">· chat like a customer; nothing is sent on WhatsApp</span></p>
+        <div className="flex items-center gap-2">
+          <input value={phone} onChange={(e) => setPhone(e.target.value)} inputMode="numeric" maxLength={14} placeholder="Customer's mobile (optional, for orders)" className="input h-8 w-[260px] text-[12px]" />
+          {turns.length > 0 && <button type="button" className="text-[12px] text-ink-soft underline" onClick={() => { setTurns([]); setErr(null); }}>Clear</button>}
+        </div>
+      </div>
+      {turns.length > 0 && (
+        <div className="mt-3 max-h-[380px] space-y-2 overflow-y-auto rounded-xl bg-[#f4f1ec] p-3">
+          {turns.map((t, i) => (
+            <div key={i} className={`flex ${t.role === "user" ? "justify-end" : "justify-start"}`}>
+              <div className={`max-w-[80%] whitespace-pre-wrap rounded-xl px-3 py-2 text-[13px] shadow-sm ${t.role === "user" ? "bg-[#d9fdd3]" : "bg-white"}`}>
+                {t.text}
+                {t.actions?.map((a, j) => <p key={j} className="mt-1.5 rounded bg-paper px-2 py-1 text-[11.5px] text-ink-soft">↳ {a}</p>)}
+              </div>
+            </div>
+          ))}
+          {busy && <p className="text-[12px] text-ink-faint">Wai is typing…</p>}
+        </div>
+      )}
+      {err && <p className="mt-2 text-[12px] text-[#8e1f0b]">{err}</p>}
+      <div className="mt-2 flex gap-2">
+        <input value={text} onChange={(e) => setText(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); void ask(); } }}
+          placeholder="e.g. Bhai is ghadi me kya features hain?" className="input flex-1" />
+        <button type="button" onClick={() => void ask()} disabled={busy || !text.trim()} className="btn-primary shrink-0">Send</button>
+      </div>
+    </div>
   );
 }
