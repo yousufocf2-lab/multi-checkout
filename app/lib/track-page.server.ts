@@ -17,7 +17,7 @@ export type Parcel = {
 const STAGE: Record<string, number> = { pickup_pending: 1, in_transit: 2, ndr: 3, out_for_delivery: 3, delivered: 4, rto_transit: 2, rto: 2, returned: 2, cancelled: 0 };
 
 const cache = new Map<string, { at: number; v: Awaited<ReturnType<typeof delhiveryScans>> }>();
-async function scansFor(storeId: number, accountId: number | null, awb: string) {
+export async function scansFor(storeId: number, accountId: number | null, awb: string) {
   const hit = cache.get(awb);
   if (hit && Date.now() - hit.at < 5 * 60_000) return hit.v;
   const accs = await db.select().from(courierAccounts).where(and(eq(courierAccounts.storeId, storeId), eq(courierAccounts.courier, "delhivery")));

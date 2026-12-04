@@ -15,6 +15,8 @@ import { viaGrowpefy } from "./wa-alerts.server";
 import { waApproved } from "./rto.server";
 import { ownConnected, postOwn, waTo } from "./wa-own.server";
 import { WA_SLOTS, type WaMediaItem } from "./wa-media";
+import { scansFor } from "./track-page.server";
+import { SHIP_STATUS_LABELS, type ShipStatus } from "./rto-shield";
 
 const API = "https://api.anthropic.com/v1/messages";
 const WAIT_MS = 5000; // customers often send 2-3 messages in a row: answer them together
@@ -115,14 +117,28 @@ async function ordersFor(store: Store, phone: string) {
   const rows = await db.select().from(orders)
     .where(and(eq(orders.storeId, store.id), sql`right(regexp_replace(${orders.customer}->>'phone', '\\D', '', 'g'), 10) = ${phone.slice(-10)}`))
     .orderBy(desc(orders.createdAt)).limit(5);
-  const d = (x: Date | null | undefined) => (x ? x.toLocaleDateString("en-IN", { timeZone: "Asia/Kolkata", day: "numeric", month: "short" }) : null);
-  return rows.map((o) => ({
-    order: o.shopifyOrderName ?? `#${o.id.slice(-6).toUpperCase()}`,
-    placed: d(o.createdAt),
-    items: o.items.map((l) => `${l.title}${l.variantTitle ? ` (${l.variantTitle})` : ""} × ${l.quantity}`).join(", "),
-    total: rs(o.total), payment: o.paymentMethod === "cod" ? "Cash on delivery" : o.paymentMethod,
-    cancelled: o.cancelledAt ? `yes (${d(o.cancelledAt)})` : undefined,
-    shipment: o.awb ? { status: o.shipStatus ?? "booked", courier: o.courier ?? undefined, awb: o.awb, track: trackLink(store, o.awb), outForDelivery: d(o.ofdAt) ?? undefined, delivered: d(o.deliveredAt) ?? undefined } : "not shipped yet",
+  const d = (x: Date | string | null | undefined) => (x ? new Date(x).toLocaleDateString("en-IN", { timeZone: "Asia/Kolkata", weekday: "short", day: "numeric", month: "short" }) : null);
+  const t = (x: string | null | undefined) => (x ? new Date(x).toLocaleString("en-IN", { timeZone: "Asia/Kolkata", day: "numeric", month: "short", hour: "numeric", minute: "2-digit" }) : null);
+  return Promise.all(rows.map(async (o, i) => {
+    const st = (o.shipStatus ?? null) as ShipStatus | null;
+    const moving = o.awb && st && !["delivered", "cancelled", "returned"].includes(st);
+    // Live courier scans for the newest parcels still on the way: where it is now and the expected date
+    const live = moving && i < 2 && /^delhivery/i.test(o.courier ?? "") ? await scansFor(store.id, o.courierAccountId, o.awb!).catch(() => null) : null;
+    const last = live?.steps?.filter((x) => x.type !== "RT" || st === "rto_transit" || st === "rto").at(-1);
+    const edd = live?.edd ?? (o.waAlerts as { edd?: string } | null)?.edd ?? null;
+    return {
+      order: o.shopifyOrderName ?? `#${o.id.slice(-6).toUpperCase()}`,
+      placed: d(o.createdAt),
+      items: o.items.map((l) => `${l.title.split("|")[0].trim()}${l.variantTitle ? ` (${l.variantTitle})` : ""} × ${l.quantity}`).join(", "),
+      total: rs(o.total), payment: o.paymentMethod === "cod" ? "Cash on delivery" : o.paymentMethod,
+      cancelled: o.cancelledAt ? `yes (${d(o.cancelledAt)})` : undefined,
+      shipment: o.awb ? {
+        status: st ? SHIP_STATUS_LABELS[st] ?? st : "Booked", courier: o.courier ?? undefined, awb: o.awb, trackingLink: trackLink(store, o.awb),
+        nowAt: last?.place || undefined, lastUpdate: last ? `${last.status}${last.note ? ` — ${last.note}` : ""} (${t(last.at) ?? ""})` : undefined,
+        expectedDelivery: st !== "delivered" ? d(edd) ?? undefined : undefined,
+        outForDelivery: d(o.ofdAt) ?? undefined, delivered: d(o.deliveredAt) ?? undefined,
+      } : "not shipped yet",
+    };
   }));
 }
 
@@ -146,7 +162,7 @@ TRUTH RULES (very important)
 - If the store has only one product, or the customer doesn't name one, assume they mean the first product in PRODUCTS (the main product) — don't make them pick from a list. Use short names (e.g. "CiberModa AI-Core"), not the full title with "|".
 - Prices: use the variant prices. Never promise a lower price or a discount that isn't written.
 - Never tell the purchase price / cost price / margin, supplier, or anything internal (team, RTO, ads, other stores). If asked: "Main ye jankari aapko nahi de sakta."
-- Order status: use ORDERS only. If there's no order for this number, ask for the order number and say the team will check (handoff "other" if they insist).
+- Order status ("mera order kahan hai"): use ORDERS only. Answer in words like a helpful person, e.g. "Sir, aapka order abhi *Hyderabad* hub mein hai. Meri jaankari ke anusaar ye aapko *kal (Sat, 6 Dec)* tak mil jana chahiye." Use nowAt (where it is now), status/lastUpdate, and expectedDelivery (say "meri jaankari ke anusaar"; never promise). If out for delivery today, say it will arrive today and to keep the phone on. Then always put the trackingLink on its own last line: "Track karein: <link>". If it isn't shipped yet, say it will ship soon (no link). If there's no order for this number, ask for the order number and say the team will check (tell_team).
 
 PHOTOS / VIDEOS
 - When they ask to see something (photo, video, packing, chalta hua, SIM kaise lagti hai, connect kaise karein, size, colour…), call send_media with the best match from that product's "media" list, then reply with one short line.
