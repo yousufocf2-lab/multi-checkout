@@ -48,6 +48,7 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
   return json({
     wai: { on: wai.on, handoffMemberId: wai.handoffMemberId, info: wai.info, products: wai.products ?? [], ready: aiReady(), team },
     storeId: store.id, isAdmin: viewer.role === "admin", canSettings: can(viewer, "settings"),
+    confirmAsk: Boolean(store.confirmEnabled && store.confirmWhatsapp && store.waVerify?.status === "approved"),
     own: {
       connected, phoneNumberId: w.phoneNumberId ?? "", wabaId: w.wabaId ?? "", hasToken: Boolean(w.token), hasSecret: Boolean(w.appSecret),
       displayPhone: w.displayPhone ?? "", verifiedName: w.verifiedName ?? "", quality: health?.ok ? health.quality : (w.quality ?? ""),
@@ -99,7 +100,7 @@ export async function action({ request, params }: ActionFunctionArgs) {
       if (on && !products.length) return res(null, "Choose at least one product");
       const url = (k: string) => { const v = String(fd.get(k) ?? "").trim(); return /^https:\/\/\S+$/.test(v) ? v.slice(0, 500) : undefined; };
       // Turning on starts from now: older orders never get a burst of messages
-      const alerts = { on, via: fd.get("via") === "growpefy" ? "growpefy" as const : "own" as const, since: on && (!prev.on || !prev.since) ? new Date().toISOString() : prev.since, products, banners: { confirmed: url("bannerConfirmed"), shipped: url("bannerShipped"), ofd: url("bannerOfd") } };
+      const alerts = { on, via: fd.get("via") === "growpefy" ? "growpefy" as const : "own" as const, since: on && (!prev.on || !prev.since) ? new Date().toISOString() : prev.since, products, banners: { ask: url("bannerAsk"), confirmed: url("bannerConfirmed"), shipped: url("bannerShipped"), ofd: url("bannerOfd") } };
       await db.update(stores).set({ waOwn: { ...(store.waOwn ?? {}), alerts } }).where(eq(stores.id, store.id));
       return res(on ? "Order alerts are on. New orders with these products get the messages." : "Order alerts saved (off)");
     }
@@ -120,6 +121,7 @@ export async function action({ request, params }: ActionFunctionArgs) {
 
   if (intent === "verify") {
     if (store.waVerify?.status === "approved") return res("Your store is already verified");
+    if (store.waVerify?.status === "paused") return res(null, "Growpefy's WhatsApp is paused for your store");
     const videoUrl = cleanVideoUrl(String(fd.get("videoUrl") ?? ""));
     if (!videoUrl) return res(null, "Paste the full link to your stock video (https://…). Google Drive, YouTube (unlisted) or Dropbox all work.");
     const storeNote = String(fd.get("storeNote") ?? "").trim().slice(0, 1500);
@@ -166,7 +168,7 @@ type D = ReturnType<typeof useLoaderData<typeof loader>>;
 
 const CHIP: Record<string, string> = {
   none: "bg-paper-sunk text-ink-soft", submitted: "bg-amber-50 text-amber-800", requested: "bg-orange-50 text-orange-800",
-  approved: "bg-emerald-50 text-good", rejected: "bg-red-50 text-bad",
+  approved: "bg-emerald-50 text-good", rejected: "bg-red-50 text-bad", paused: "bg-paper-sunk text-ink-soft",
 };
 
 export default function WhatsappPage() {
@@ -210,6 +212,8 @@ function Verification({ d, msg }: { d: D; msg: (f: string) => React.ReactNode })
 
       {approved ? (
         <p className="px-5 py-4 text-sm text-good">Your store is verified. WhatsApp messages are on.</p>
+      ) : v.status === "paused" ? (
+        <p className="px-5 py-4 text-sm text-ink-soft">Messages from Growpefy's WhatsApp number are paused for your store. Connect your own WhatsApp number to send messages from it.</p>
       ) : (
         <Form method="post" encType="multipart/form-data" className="space-y-4 p-5">
           <input type="hidden" name="intent" value="verify" />
@@ -452,6 +456,7 @@ function OrderAlerts({ d }: { d: D }) {
   const a = d.own.alerts;
   const [on, setOn] = useState(a.on);
   const steps = [
+    ...(d.confirmAsk ? [{ k: "Confirm or cancel", when: "Right after the order is placed, with Confirm and Cancel buttons (from Growpefy's number)", banner: "bannerAsk", url: a.banners.ask ?? null }] : []),
     { k: "Confirmed", when: "When the order is confirmed (call, or paid online)", banner: "bannerConfirmed", url: a.banners.confirmed },
     { k: "Shipped", when: "When the courier picks it up, with tracking", banner: "bannerShipped", url: a.banners.shipped },
     { k: "In your city", when: "Once, when it reaches the delivery centre", banner: null, url: null },
@@ -493,7 +498,7 @@ function OrderAlerts({ d }: { d: D }) {
         <div className="mt-3 flex justify-end"><SubmitButton intent="ownAlerts">Save</SubmitButton></div>
       </Form>
       <Form method="post" className="mt-3 flex flex-wrap items-end gap-2 border-t border-rule pt-3">
-        <label className="min-w-[180px] flex-1"><span className="mb-1 block text-xs font-medium text-ink-soft">Send all 5 to my number as a test</span>
+        <label className="min-w-[180px] flex-1"><span className="mb-1 block text-xs font-medium text-ink-soft">Send all of them to my number as a test</span>
           <input name="phone" inputMode="numeric" maxLength={14} placeholder="10-digit mobile" className="input" /></label>
         <SubmitButton intent="ownAlertsTest">Send test</SubmitButton>
       </Form>

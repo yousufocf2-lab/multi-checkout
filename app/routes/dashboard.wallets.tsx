@@ -370,7 +370,7 @@ function Settings({ d }: { d: ReturnType<typeof useLoaderData<typeof loader>> })
           <p className="text-xs text-ink-faint">For stores that send order alerts from Growpefy's number (confirmed with photo, shipped, in your city, out for delivery, delivery-day check). The store's name goes in the last variable. Meta reviews new templates; it usually takes minutes to a day.</p>
           {d.gpTemplates && (
             <ul className="space-y-1 text-[12.5px]">
-              {["gp_order_confirmed", "gp_order_shipped", "gp_order_in_city", "gp_out_for_delivery", "gp_ofd_check"].map((n) => (
+              {["gp_order_confirm_ask", "gp_order_confirmed", "gp_order_shipped", "gp_order_in_city", "gp_out_for_delivery", "gp_ofd_check"].map((n) => (
                 <li key={n} className="flex justify-between gap-3"><span className="font-mono">{n}</span><span className={d.gpTemplates![n]?.startsWith("APPROVED") ? "text-emerald-700" : d.gpTemplates![n] ? "text-amber-700" : "text-ink-faint"}>{d.gpTemplates![n] ?? "not created"}</span></li>
               ))}
               {d.gpTemplates.error && <li className="text-bad">{d.gpTemplates.error}</li>}

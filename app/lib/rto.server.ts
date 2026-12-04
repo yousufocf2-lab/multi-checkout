@@ -378,7 +378,25 @@ export async function sendOrderConfirmation(store: Store, order: Order) {
       .where(and(eq(walletTransactions.walletId, w.id), eq(walletTransactions.type, "wa_confirm"), eq(walletTransactions.refId, `order:${order.id}`))).limit(1);
     if (done) return;
 
-    const res = await fetch(`https://graph.facebook.com/v21.0/${m.waPhoneNumberId}/messages`, {
+    // The store's own photo version (Growpefy template with an image header and Confirm / Cancel buttons), when it set a banner
+    const ask = store.waOwn?.alerts?.banners?.ask;
+    const payText = order.paymentMethod === "cod" ? "Cash on Delivery" : order.paymentMethod === "partial" ? `${formatINR(order.amountPaid ?? order.advance ?? 0)} paid, ${formatINR(order.total - (order.advance ?? 0))} on delivery` : "Paid online";
+    const buttons = (["confirm", "cancel"] as const).map((a, i) => ({ type: "button", sub_type: "quick_reply", index: String(i), parameters: [{ type: "payload", payload: `gp:${a}:${order.id}` }] }));
+    const post = (template: unknown) => fetch(`https://graph.facebook.com/v21.0/${m.waPhoneNumberId}/messages`, {
+      method: "POST", headers: { Authorization: `Bearer ${m.waToken}`, "Content-Type": "application/json" },
+      body: JSON.stringify({ messaging_product: "whatsapp", to: `91${phone}`, type: "template", template }), signal: AbortSignal.timeout(10_000),
+    });
+    let photo = false;
+    let res: Response | null = null;
+    if (ask) {
+      res = await post({ name: "gp_order_confirm_ask", language: { code: "en" }, components: [
+        { type: "header", parameters: [{ type: "image", image: { link: ask } }] },
+        { type: "body", parameters: [order.customer.firstName || "there", order.shopifyOrderName || order.id.slice(0, 10).toUpperCase(), formatINR(order.total), payText, store.name].map((text) => ({ type: "text", text: String(text).slice(0, 200) })) },
+        ...buttons] });
+      if (res.ok) photo = true;
+      else console.error(`[whatsapp] order ${order.id}: photo confirm failed (${res.status}), sending the text one`);
+    }
+    if (!photo) res = await fetch(`https://graph.facebook.com/v21.0/${m.waPhoneNumberId}/messages`, {
       method: "POST",
       headers: { Authorization: `Bearer ${m.waToken}`, "Content-Type": "application/json" },
       body: JSON.stringify({
@@ -400,18 +418,20 @@ export async function sendOrderConfirmation(store: Store, order: Order) {
       }),
       signal: AbortSignal.timeout(10_000),
     });
+    if (!res) return;
+    const withButtons = photo || Boolean(m.waButtons);
     const body = (await res.json().catch(() => ({}))) as { messages?: { id: string }[]; error?: { message?: string } };
     if (!res.ok || !body.messages?.length) {
       console.error(`[whatsapp] order ${order.id}:`, res.status, body.error?.message);
       return;
     }
-    await db.update(orders).set({ waMessageId: body.messages[0].id, confirmStatus: m.waButtons ? "sent" : null }).where(eq(orders.id, order.id));
+    await db.update(orders).set({ waMessageId: body.messages[0].id, confirmStatus: withButtons ? "sent" : null }).where(eq(orders.id, order.id));
     const tx = await chargeUsage(store.id, "wa_confirm", `order:${order.id}`, `Order confirmation · ${order.shopifyOrderName ?? order.id.slice(0, 10)}`);
     const pay = order.paymentMethod === "cod" ? "Cash on Delivery" : order.paymentMethod === "partial" ? "Partial COD" : "Paid online";
     await logOutbound(store.id, phone, {
       kind: "template", orderId: order.id, waMessageId: body.messages[0].id, chargedPaise: tx?.chargedPaise ?? 0,
       name: `${order.customer.firstName} ${order.customer.lastName}`.trim(),
-      body: `Order confirmation · ${order.shopifyOrderName ?? order.id} · ${formatINR(order.total)} · ${pay}${m.waButtons ? "\n[✅ Confirm order]  [❌ Cancel order]" : ""}`,
+      body: `Order confirmation · ${order.shopifyOrderName ?? order.id} · ${formatINR(order.total)} · ${pay}${withButtons ? "\n[✅ Confirm order]  [❌ Cancel order]" : ""}`,
     }).catch((e) => console.error("[inbox] log:", e));
   } catch (e) {
     console.error(`[whatsapp] order ${order.id}:`, e instanceof Error ? e.message : e);

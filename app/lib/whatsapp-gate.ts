@@ -7,6 +7,7 @@ export const VERIFY_LABEL: Record<WaVerifyStatus | "none", string> = {
   requested: "More details needed",
   approved: "Verified",
   rejected: "Not approved",
+  paused: "Paused",
 };
 
 export const verifyStatus = (v: WaVerify | null | undefined): WaVerifyStatus | "none" => v?.status ?? "none";

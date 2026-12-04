@@ -16,6 +16,7 @@ import { waApproved } from "./rto.server";
 import { ownConnected, postOwn, waTo } from "./wa-own.server";
 import { WA_SLOTS, type WaMediaItem } from "./wa-media";
 import { scansFor } from "./track-page.server";
+import { deliveryBy } from "./eta.server";
 import { SHIP_STATUS_LABELS, type ShipStatus } from "./rto-shield";
 
 const API = "https://api.anthropic.com/v1/messages";
@@ -56,6 +57,11 @@ const TOOLS = [
       },
       required: ["product_id", "media"],
     },
+  },
+  {
+    name: "lookup_order",
+    description: "Finds an order by the order number the customer gives (e.g. 34546 or #34546) when it isn't in THIS CUSTOMER'S ORDERS. Returns only its delivery status, location, expected date and tracking link.",
+    input_schema: { type: "object", properties: { order_number: { type: "string" } }, required: ["order_number"] },
   },
   {
     name: "tell_team",
@@ -137,7 +143,7 @@ async function ordersFor(store: Store, phone: string) {
         nowAt: last?.place || undefined, lastUpdate: last ? `${last.status}${last.note ? ` — ${last.note}` : ""} (${t(last.at) ?? ""})` : undefined,
         expectedDelivery: st !== "delivered" ? d(edd) ?? undefined : undefined,
         outForDelivery: d(o.ofdAt) ?? undefined, delivered: d(o.deliveredAt) ?? undefined,
-      } : "not shipped yet",
+      } : { status: "not shipped yet", estimatedDeliveryIfShippedNow: !o.cancelledAt && /^\d{6}$/.test(o.customer.pincode ?? "") ? await deliveryBy(store.id, o.customer.pincode).then((x) => (x ? `${x.by} (about ${x.days} days)` : undefined)).catch(() => undefined) : undefined },
     };
   }));
 }
@@ -162,7 +168,9 @@ TRUTH RULES (very important)
 - If the store has only one product, or the customer doesn't name one, assume they mean the first product in PRODUCTS (the main product) — don't make them pick from a list. Use short names (e.g. "CiberModa AI-Core"), not the full title with "|".
 - Prices: use the variant prices. Never promise a lower price or a discount that isn't written.
 - Never tell the purchase price / cost price / margin, supplier, or anything internal (team, RTO, ads, other stores). If asked: "Main ye jankari aapko nahi de sakta."
-- Order status ("mera order kahan hai"): use ORDERS only. Answer in words like a helpful person, e.g. "Sir, aapka order abhi *Hyderabad* hub mein hai. Meri jaankari ke anusaar ye aapko *kal (Sat, 6 Dec)* tak mil jana chahiye." Use nowAt (where it is now), status/lastUpdate, and expectedDelivery (say "meri jaankari ke anusaar"; never promise). If out for delivery today, say it will arrive today and to keep the phone on. Then always put the trackingLink on its own last line: "Track karein: <link>". If it isn't shipped yet, say it will ship soon (no link). If there's no order for this number, ask for the order number and say the team will check (tell_team).
+- Before it ships, if they ask how many days: use estimatedDeliveryIfShippedNow ("meri jaankari ke anusaar, ship hone ke baad lagbhag N din / <date> tak").
+- If their number has no order but they give an order number, call lookup_order. Share only what it returns.
+- Order status ("mera order kahan hai"): use ORDERS (or lookup_order) only. Answer in words like a helpful person, e.g. "Sir, aapka order abhi *Hyderabad* hub mein hai. Meri jaankari ke anusaar ye aapko *kal (Sat, 6 Dec)* tak mil jana chahiye." Use nowAt (where it is now), status/lastUpdate, and expectedDelivery (say "meri jaankari ke anusaar"; never promise). If out for delivery today, say it will arrive today and to keep the phone on. Then always put the trackingLink on its own last line: "Track karein: <link>". If it isn't shipped yet, say it will ship soon (no link). If there's no order for this number, ask for the order number and say the team will check (tell_team).
 
 PHOTOS / VIDEOS
 - When they ask to see something (photo, video, packing, chalta hua, SIM kaise lagti hai, connect kaise karein, size, colour…), call send_media with the best match from that product's "media" list, then reply with one short line.
@@ -216,6 +224,20 @@ export async function handoffCount(storeId: number) {
 }
 
 const norm = (t: string) => t.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+
+/** Status-only view of an order the customer names by number (no items, amount, name or address). */
+async function lookupOrder(store: Store, num: string) {
+  const n = String(num).replace(/[^\dA-Za-z]/g, "").slice(0, 20);
+  if (n.length < 3) return { error: "Give the order number" };
+  const [o] = await db.select().from(orders).where(and(eq(orders.storeId, store.id), sql`(regexp_replace(coalesce(${orders.shopifyOrderName}, ''), '[^0-9A-Za-z]', '', 'g') = ${n} or upper(right(${orders.id}, 6)) = upper(${n.slice(-6)}))`)).limit(1);
+  if (!o) return { error: "No order with that number in this store" };
+  const st = (o.shipStatus ?? null) as ShipStatus | null;
+  if (o.cancelledAt) return { order: o.shopifyOrderName, status: "cancelled" };
+  if (!o.awb) return { order: o.shopifyOrderName, status: "not shipped yet" };
+  const live = st && !["delivered", "returned"].includes(st) && /^delhivery/i.test(o.courier ?? "") ? await scansFor(store.id, o.courierAccountId, o.awb).catch(() => null) : null;
+  const last = live?.steps?.at(-1);
+  return { order: o.shopifyOrderName, status: st ? SHIP_STATUS_LABELS[st] ?? st : "Booked", nowAt: last?.place, expectedDelivery: live?.edd ? new Date(live.edd).toDateString() : undefined, trackingLink: trackLink(store, o.awb) };
+}
 
 /** Called after a customer message on the store's own number was saved. Runs in the background. */
 export function queueWaAi(store: Store, conv: Conv, waMessageId: string) {
@@ -316,6 +338,8 @@ async function replyWithAi(storeId: number, convId: number, waMessageId: string)
               res = { ok: true, sent: m.label ?? m.slot };
             } else res = { error: `Couldn't send: ${sentM.error}. Tell the customer the team will send it, and call tell_team.` };
           }
+        } else if (c.name === "lookup_order") {
+          res = await lookupOrder(store, String(c.input.order_number ?? ""));
         } else if (c.name === "tell_team") {
           // A note for the team; Wai keeps answering (a stronger hand-off already waiting stays)
           const [cur] = await db.select({ ai: waConversations.ai }).from(waConversations).where(eq(waConversations.id, conv.id)).limit(1);
@@ -365,7 +389,10 @@ export async function previewWaAi(store: Store, history: { role: "user" | "assis
       return { text: content.filter((b): b is Extract<Block, { type: "text" }> => b.type === "text").map((b) => b.text).join("\n").trim(), actions };
     }
     messages.push({ role: "assistant", content });
+    const looked = new Map<string, unknown>();
+    for (const c of calls) if (c.name === "lookup_order") looked.set(c.id, await lookupOrder(store, String(c.input.order_number ?? "")));
     const results: Block[] = calls.map((c) => {
+      if (c.name === "lookup_order") { actions.push(`Looked up order ${String(c.input.order_number ?? "")}`); return { type: "tool_result", tool_use_id: c.id, content: JSON.stringify(looked.get(c.id)).slice(0, 2000) }; }
       if (c.name === "send_media") {
         const p = (products as { id: number; title: string; media: { key: string; name: string; type: string }[] }[]).find((x) => x.id === Number(c.input.product_id));
         const m = p?.media.find((x) => x.key === String(c.input.media));

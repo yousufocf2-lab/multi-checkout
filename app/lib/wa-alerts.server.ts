@@ -5,6 +5,7 @@
 import { GP_LANG, GP_T } from "./wa-gp-templates.server";
 import { sendGrowpefy } from "./inbox.server";
 import { and, eq, gte, isNull, ne, sql } from "drizzle-orm";
+import { waConversations } from "~/db.server";
 import { db, orders, stores, type Order, type Store, type WaAlertConfig, type WaAlertState, type WaOwn } from "~/db.server";
 import { logOutbound } from "./inbox.server";
 import { codAmount } from "./store-fulfil.server";
@@ -258,13 +259,25 @@ export async function sendAlertTest(store: Store, rawPhone: string) {
     { key: "check", name: T.check, components: [bodyParams([name, num]), ...CHECK_BUTTONS.map((_, i) => ({ type: "button", sub_type: "quick_reply", index: String(i), parameters: [{ type: "payload", payload: `test:${i}` }] }))] },
   ];
   const failed: string[] = [];
+  // A test is a fresh start: if Wai had handed this chat to the team, let it reply again
+  await db.update(waConversations).set({ ai: { handoff: null, doneAt: new Date().toISOString() } }).where(and(eq(waConversations.storeId, store.id), eq(waConversations.phone, phone))).catch(() => {});
+  let sent = 0;
+  // 0. Confirm or cancel (with the store's photo), the first message a customer gets
+  if (cfg.banners?.ask && store.confirmEnabled && store.confirmWhatsapp) {
+    const pay = cod ? "Cash on Delivery" : "Paid online";
+    const r = await sendGrowpefy(store, phone, { type: "template", template: { name: GP_T.ask, language: { code: GP_LANG }, components: [
+      imageHeader(cfg.banners.ask), bodyParams([name, num, inr(o.total), pay, store.name]),
+      ...["confirm", "cancel"].map((x, i) => ({ type: "button", sub_type: "quick_reply", index: String(i), parameters: [{ type: "payload", payload: `test:${x}` }] }))] } }, "wa_tracking", "Test: confirm or cancel");
+    if (!r.id) failed.push(`${GP_T.ask}: ${r.error}`);
+    else { sent++; await logOutbound(store.id, phone, { kind: "template", body: "🔔 Test: confirm or cancel\n[✅ Confirm order]  [❌ Cancel order]", waMessageId: r.id, sentBy: "Test", line: "growpefy", chargedPaise: r.chargedPaise }).catch(() => {}); }
+  }
   for (const m of msgs) {
     const r = await sendTemplate(store, phone, m);
     if (!r.id) failed.push(`${r.line === "growpefy" ? GP_T[m.key] : m.name}: ${r.error}`);
     // In the inbox too, so a reply to the test reaches this store (and Wai), like a real customer's
-    else await logOutbound(store.id, phone, { kind: "template", body: `🔔 Test: ${m.key}`, waMessageId: r.id, sentBy: "Test", line: r.line, chargedPaise: r.charged }).catch(() => {});
+    else sent++, await logOutbound(store.id, phone, { kind: "template", body: `🔔 Test: ${m.key}`, waMessageId: r.id, sentBy: "Test", line: r.line, chargedPaise: r.charged }).catch(() => {});
   }
   console.log(`[wa-alerts] store ${store.id}: test to ${phone.slice(0, 2)}…${phone.slice(-3)} from order ${o.id}${failed.length ? `; failed ${failed.join(" | ")}` : ""}`);
-  return failed.length ? { error: `Some didn't send: ${failed.join(" · ")}`.slice(0, 400) } : { ok: `5 test messages sent (filled from order ${num})` };
+  return failed.length ? { error: `Some didn't send: ${failed.join(" · ")}`.slice(0, 400) } : { ok: `${sent} test messages sent (filled from order ${num})` };
 }
 const isNotNullAwb = () => sql`${orders.awb} is not null`;

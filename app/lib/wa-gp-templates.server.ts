@@ -4,7 +4,7 @@
 import { messaging } from "./rto.server";
 
 const GRAPH = "https://graph.facebook.com/v23.0";
-export const GP_T = { confirmed: "gp_order_confirmed", shipped: "gp_order_shipped", city: "gp_order_in_city", ofd: "gp_out_for_delivery", check: "gp_ofd_check" } as const;
+export const GP_T = { ask: "gp_order_confirm_ask", confirmed: "gp_order_confirmed", shipped: "gp_order_shipped", city: "gp_order_in_city", ofd: "gp_out_for_delivery", check: "gp_ofd_check" } as const;
 export const GP_LANG = "en";
 const CHECK = ["Parcel mil gaya", "Delivery boy ka call aaya", "Koi call nahi aaya", "Delivery boy ne mana kiya", "Kahin aur bula raha hai"];
 const TRACK = (base: string) => ({ type: "URL", text: "Track order", url: `${base}/t/{{1}}`, example: [`${base}/t/47132810037936`] });
@@ -13,6 +13,10 @@ function defs(base: string, handle: string) {
   const img = { type: "HEADER", format: "IMAGE", example: { header_handle: [handle] } };
   const body = (text: string, ex: string[]) => ({ type: "BODY", text, example: { body_text: [ex] } });
   return [
+    { name: GP_T.ask, components: [img,
+      body("Hi {{1}}, aapka order {{2}} hamein mil gaya hai 🛍️\n\nAmount: {{3}}\nPayment: {{4}}\n\nKripya neeche button dabakar order confirm karein, taaki hum ise jaldi ship kar sakein. Order nahi chahiye to Cancel dabayein.\n\n{{5}} team ki taraf se, shukriya!",
+        ["Rahul", "#FP1042", "₹1,899", "Cash on Delivery", "Fusion Prime"]),
+      { type: "BUTTONS", buttons: [{ type: "QUICK_REPLY", text: "Confirm order" }, { type: "QUICK_REPLY", text: "Cancel order" }] }] },
     { name: GP_T.confirmed, components: [img,
       body("Hi {{1}}, aapka order {{2}} confirm ho gaya hai ✅\n\nProduct: {{3}}\nAmount: {{4}}\n\nHum jaldi ise ship karenge aur har update yahin bhejte rahenge.\n\n{{5}} team ki taraf se, shukriya!",
         ["Rahul", "#FP1042", "CiberModa AI-Core Smartwatch", "₹1,899 (Cash on Delivery)", "Fusion Prime"])] },

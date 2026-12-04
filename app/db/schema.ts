@@ -441,7 +441,7 @@ export type WaOwn = {
   alerts?: WaAlertConfig;
 };
 
-export type WaVerifyStatus = "requested" | "submitted" | "approved" | "rejected";
+export type WaVerifyStatus = "requested" | "submitted" | "approved" | "rejected" | "paused";
 /** Store verification for WhatsApp messages. No status = not started. */
 export type WaVerify = {
   status?: WaVerifyStatus; videoUrl?: string; storeNote?: string; adminNote?: string;
@@ -824,7 +824,7 @@ export type WaAlertState = {
   error?: string;
 };
 /** Store's own-number order alerts: on/off, from when, which products, banner per message. */
-export type WaAlertConfig = { on?: boolean; via?: "own" | "growpefy"; since?: string; products?: { id: string; title: string; image: string | null }[]; banners?: { confirmed?: string; shipped?: string; ofd?: string } };
+export type WaAlertConfig = { on?: boolean; via?: "own" | "growpefy"; since?: string; products?: { id: string; title: string; image: string | null }[]; banners?: { ask?: string; confirmed?: string; shipped?: string; ofd?: string } };
 
 /** Wai for a store (super admin): on/off, and max questions per day / month (0 or empty = no limit). */
 export type AiSettings = { on?: boolean; daily?: number; monthly?: number };

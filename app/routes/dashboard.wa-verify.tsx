@@ -39,22 +39,22 @@ export async function action({ request }: ActionFunctionArgs) {
   const note = String(fd.get("adminNote") ?? "").trim().slice(0, 1000);
   const [store] = await db.select().from(stores).where(eq(stores.id, id)).limit(1);
   if (!store) return json({ ok: null, error: "Store not found" }, { status: 404 });
-  const next: Record<string, WaVerifyStatus> = { approve: "approved", request: "requested", reject: "rejected", revoke: "requested" };
+  const next: Record<string, WaVerifyStatus> = { approve: "approved", request: "requested", reject: "rejected", revoke: "requested", pause: "paused" };
   const status = next[decision];
   if (!status) return json({ ok: null, error: "Unknown action" }, { status: 400 });
   if ((decision === "request" || decision === "reject") && note.length < 5) {
     return json({ ok: null, error: "Write a short note so the store knows what to send or why" }, { status: 400 });
   }
   await db.update(stores).set({
-    waVerify: { ...store.waVerify, status, adminNote: decision === "approve" ? "" : note || "Please send your stock video and documents again.", decidedAt: new Date().toISOString(), decidedBy: admin.email || "admin" },
+    waVerify: { ...store.waVerify, status, adminNote: decision === "approve" || decision === "pause" ? "" : note || "Please send your stock video and documents again.", decidedAt: new Date().toISOString(), decidedBy: admin.email || "admin" },
   }).where(eq(stores.id, id));
-  const said = { approve: "approved. WhatsApp messages are on", request: "asked for more details", reject: "not approved", revoke: "WhatsApp turned off. The store has been asked to verify again" }[decision as "approve"];
+  const said = { approve: "approved. WhatsApp messages are on", request: "asked for more details", reject: "not approved", revoke: "WhatsApp turned off. The store has been asked to verify again", pause: "Growpefy WhatsApp paused. Nothing goes out from Growpefy's number for this store until you resume" }[decision as "approve"];
   return json({ ok: `${store.name}: ${said}.`, error: null });
 }
 
 const CHIP: Record<string, string> = {
   none: "bg-paper-sunk text-ink-soft", submitted: "bg-amber-50 text-amber-800", requested: "bg-orange-50 text-orange-800",
-  approved: "bg-emerald-50 text-good", rejected: "bg-red-50 text-bad",
+  approved: "bg-emerald-50 text-good", rejected: "bg-red-50 text-bad", paused: "bg-paper-sunk text-ink-soft",
 };
 
 export default function WaVerify() {
@@ -71,7 +71,7 @@ export default function WaVerify() {
         {res?.ok && <Notice tone="success">{res.ok}</Notice>}
         {res?.error && <Notice tone="error">{res.error}</Notice>}
         <div className="inline-flex flex-wrap rounded-lg border border-rule-strong bg-surface p-0.5" role="tablist">
-          {[["todo", `To review${pending ? ` (${pending})` : ""}`], ["approved", "Approved"], ["none", "Not started"], ["rejected", "Not approved"], ["all", "All"]].map(([k, l]) => (
+          {[["todo", `To review${pending ? ` (${pending})` : ""}`], ["approved", "Approved"], ["none", "Not started"], ["rejected", "Not approved"], ["paused", "Paused"], ["all", "All"]].map(([k, l]) => (
             <button key={k} type="button" role="tab" aria-selected={filter === k} onClick={() => setSp({ show: k })}
               className={`rounded-md px-3 py-1.5 text-sm ${filter === k ? "bg-ink font-medium text-white" : "text-ink-soft hover:text-ink"}`}>{l}</button>
           ))}
@@ -117,7 +117,9 @@ export default function WaVerify() {
                   <span className="hint">Shown to the store when you ask for more or don't approve.</span>
                 </label>
                 <div className="flex flex-wrap gap-2">
-                  {s.status !== "approved" ? (
+                  {s.status === "paused" ? (
+                    <button name="decision" value="approve" className="btn-primary text-sm">Resume WhatsApp</button>
+                  ) : s.status !== "approved" ? (
                     <>
                       <button name="decision" value="approve" className="btn-primary text-sm">Approve</button>
                       <button name="decision" value="request" className="btn-secondary text-sm">Ask for more</button>
@@ -126,6 +128,10 @@ export default function WaVerify() {
                   ) : (
                     <button name="decision" value="revoke" className="btn-secondary text-sm text-bad"
                       onClick={(e) => { if (!confirm(`Turn off WhatsApp for ${s.name}? Order confirmations, inbox and abandoned cart messages stop until you approve again.`)) e.preventDefault(); }}>Turn off WhatsApp</button>
+                  )}
+                  {s.status === "approved" && (
+                    <button name="decision" value="pause" className="btn-quiet text-sm"
+                      onClick={(e) => { if (!confirm(`Pause Growpefy WhatsApp for ${s.name}? Nothing goes out from Growpefy's number for this store until you resume. Their own number (if connected) keeps working.`)) e.preventDefault(); }}>Pause</button>
                   )}
                 </div>
               </Form>
