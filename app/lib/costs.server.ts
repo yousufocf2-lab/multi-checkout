@@ -25,6 +25,22 @@ export async function productCosts(storeId: number) {
   const byId = new Map(vars.map((v) => [v.id, v]));
   const bySrc = new Map<string, number>(), byName = new Map<string, number>(), itemFirst = new Map<number, number>(), itemBySrc = new Map<string, number>();
   const byItemName = new Map<string, number>(); // product name → its first variant
+  // Product names change (renamed, or an order routed in from another store with its own title): also match on the
+  // name before the first "|", on a model code like "(HW-512)", and on mostly the same words.
+  const base = (t: string) => norm(t).split("|")[0].replace(/[^\p{L}\p{N}\s-]/gu, " ").replace(/\s+/g, " ").trim();
+  const model = (t: string) => /\(([a-z0-9]+(?:-[a-z0-9]+)*)\)/i.exec(String(t))?.[1]?.toLowerCase() ?? null;
+  const words = (t: string) => new Set(base(t).split(" ").filter((w) => w.length > 1));
+  const byBase = new Map<string, number>(), byModel = new Map<string, { item: number; vid: number } | null>(); // null = the code is on 2+ products
+  const itemWords: { w: Set<string>; vid: number }[] = [];
+  const seenItem = new Set<number>();
+  for (const v of vars) {
+    if (seenItem.has(v.itemId)) continue;
+    seenItem.add(v.itemId);
+    const b = base(v.itemTitle), m = model(v.itemTitle);
+    if (b && !byBase.has(b)) byBase.set(b, v.id);
+    if (m) { const cur = byModel.get(m); byModel.set(m, cur === undefined ? { item: v.itemId, vid: v.id } : cur && cur.item === v.itemId ? cur : null); }
+    itemWords.push({ w: words(v.itemTitle), vid: v.id });
+  }
   for (const v of vars) {
     if (digits(v.src)) bySrc.set(digits(v.src), v.id);
     if (digits(v.itemSrc)) itemBySrc.set(digits(v.itemSrc), v.itemId);
@@ -52,6 +68,21 @@ export async function productCosts(storeId: number) {
     const t = norm(l.title);
     const sameItem = byItemName.get(t) ?? [...byItemName.entries()].find(([k]) => t.length >= 30 && k.length >= 30 && (k.startsWith(t.slice(0, 50)) || t.startsWith(k.slice(0, 50))))?.[1];
     if (sameItem) return sameItem;
+    const b = base(l.title);
+    if (b && byBase.has(b)) return byBase.get(b)!;
+    const m = model(l.title);
+    const bm = m ? byModel.get(m) : null;
+    if (bm) return bm.vid;
+    const lw = words(l.title);
+    if (lw.size >= 3) {
+      let best: { vid: number; score: number } | null = null;
+      for (const it of itemWords) {
+        const common = [...lw].filter((w) => it.w.has(w)).length;
+        const score = common / Math.max(1, Math.min(lw.size, it.w.size));
+        if (score >= 0.8 && (!best || score > best.score)) best = { vid: it.vid, score };
+      }
+      if (best) return best.vid;
+    }
     const item = l.productId?.startsWith("gp:") ? Number(l.productId.slice(3)) : itemBySrc.get(digits(l.productId));
     return item ? itemFirst.get(item) ?? null : null;
   };
