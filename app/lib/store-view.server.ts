@@ -1,6 +1,6 @@
 import type { Store } from "~/db/schema";
 import { gatewayById } from "./gateways/catalog";
-import { storeGateways } from "./gateways/index.server";
+import { ownGateways } from "./gateways/index.server";
 
 /** Store fields safe to send to the browser (secrets replaced by "saved" flags; admin-only fields left out). */
 export function storeForClient(s: Store) {
@@ -8,7 +8,7 @@ export function storeForClient(s: Store) {
   const { adminToken, clientSecret, wooSecret, payuSalt, metaAccessToken, metaCapiToken, googleRefreshToken, dropshipEnabled: _d, dropship: _ds,
     profitShareBps: _ps, profitEnabledAt: _pa, gateways: _g, ...safe } = s;
   // Gateways: public fields as they are, secrets only as "saved"
-  const gatewayViews = storeGateways(s).map((g) => {
+  const gatewayViews = ownGateways(s).map((g) => {
     const info = gatewayById(g.id);
     const values: Record<string, string> = {};
     const saved: Record<string, boolean> = {};

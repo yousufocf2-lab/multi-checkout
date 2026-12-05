@@ -22,7 +22,7 @@ const inr = (v: number | null | undefined, d = 0) =>
 const short = (d: string) => new Date(`${d}T00:00:00Z`).toLocaleDateString("en-IN", { day: "numeric", month: "short", timeZone: "UTC" });
 
 /** Compact date range menu: one small button, presets + custom range in a dropdown. */
-export function RangePicker({ current, align = "left" }: { current: RangeLike; align?: "left" | "right" }) {
+export function RangePicker({ current, align = "left", months = false }: { current: RangeLike; align?: "left" | "right"; /** also pick a whole month (year + month) */ months?: boolean }) {
   const [params] = useSearchParams();
   const location = useLocation();
   const [open, setOpen] = useState(false);
@@ -57,13 +57,15 @@ export function RangePicker({ current, align = "left" }: { current: RangeLike; a
     };
   }, [open, align]);
 
-  const keep = [...params.entries()].filter(([k]) => !["range", "from", "to", "page"].includes(k));
+  const keep = [...params.entries()].filter(([k]) => !["range", "from", "to", "page", "m"].includes(k));
+  const MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+  const nowY = new Date().getFullYear();
   const href = (id: string) => {
     const p = new URLSearchParams(keep);
     p.set("range", id);
     return `?${p}`;
   };
-  const label = PRESETS.find((p) => p.id === current.preset)?.label ?? "Custom";
+  const label = current.preset === "month" ? `${MONTHS[Number(current.since.slice(5, 7)) - 1]} ${current.since.slice(0, 4)}` : PRESETS.find((p) => p.id === current.preset)?.label ?? "Custom";
   const dates = current.since === current.until ? short(current.since) : `${short(current.since)} – ${short(current.until)}`;
 
   return (
@@ -91,6 +93,14 @@ export function RangePicker({ current, align = "left" }: { current: RangeLike; a
               </Link>
             );
           })}
+          {months && (
+            <Form method="get" preventScrollReset className="my-1 flex items-center gap-1.5 border-y border-rule px-1 py-2">
+              {keep.map(([k, v], i) => <input key={k + i} type="hidden" name={k} value={v} />)}
+              <input type="hidden" name="range" value="month" />
+              <MonthSelect defaultValue={current.preset === "month" ? current.since.slice(0, 7) : current.until.slice(0, 7)} months={MONTHS} fromYear={nowY - 3} toYear={nowY} />
+              <button className="btn-primary shrink-0 px-3 py-1.5 text-[13px]">Go</button>
+            </Form>
+          )}
           <button type="button" onClick={() => setCustom((c) => !c)}
             className={`flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-left text-sm ${custom || current.preset === "custom" ? "bg-paper font-medium text-ink" : "text-ink-soft hover:bg-paper hover:text-ink"}`}>
             Custom range <Icon name="chevron" className={`h-3.5 w-3.5 transition ${custom ? "rotate-180" : ""}`} />
@@ -377,5 +387,23 @@ export function AdsVersus({ a }: { a: Versus }) {
           : "Compared on purchases each platform reports. Once both bring checkout orders from ad clicks, we compare on those instead."}
       </p>
     </section>
+  );
+}
+
+/** Year + month pickers that post one value, m=YYYY-MM. */
+function MonthSelect({ defaultValue, months, fromYear, toYear }: { defaultValue: string; months: string[]; fromYear: number; toYear: number }) {
+  const [y, setY] = useState(defaultValue.slice(0, 4));
+  const [m, setM] = useState(defaultValue.slice(5, 7));
+  const years = Array.from({ length: toYear - fromYear + 1 }, (_, i) => String(toYear - i));
+  return (
+    <>
+      <input type="hidden" name="m" value={`${y}-${m}`} />
+      <select aria-label="Month" value={m} onChange={(e) => setM(e.target.value)} className="input min-w-0 flex-1 px-2 py-1.5 text-[13px]">
+        {months.map((name, i) => <option key={name} value={String(i + 1).padStart(2, "0")}>{name}</option>)}
+      </select>
+      <select aria-label="Year" value={y} onChange={(e) => setY(e.target.value)} className="input w-[76px] px-2 py-1.5 text-[13px]">
+        {years.map((x) => <option key={x} value={x}>{x}</option>)}
+      </select>
+    </>
   );
 }

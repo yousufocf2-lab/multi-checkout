@@ -1,7 +1,7 @@
 import type { Store } from "~/db/schema";
 import type { StoreGateway } from "~/db/schema";
 import { MAX_GATEWAYS, gatewayById } from "./gateways/catalog";
-import { storeGateways } from "./gateways/index.server";
+import { ownGateways } from "./gateways/index.server";
 import { newWooSecret } from "./woo.server";
 
 export type StoreInput = Pick<
@@ -94,7 +94,7 @@ export function parseGateways(fd: FormData, existing?: Store) {
   const errors: Record<string, string> = {};
   const gateways: StoreGateway[] = [];
   const count = Math.min(MAX_GATEWAYS, Math.max(0, Number(s("gwCount")) || 0));
-  const before = existing ? storeGateways(existing) : [];
+  const before = existing ? ownGateways(existing) : [];
   const seen = new Set<string>();
   for (let i = 0; i < count; i++) {
     const id = s(`gw${i}_id`);

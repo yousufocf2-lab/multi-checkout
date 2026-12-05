@@ -34,8 +34,40 @@ type SiteFields = Pick<Store, "storefrontEnabled" | "storefrontDomain" | "storef
 export const ownSiteHost = (store: SiteFields) =>
   store.storefrontEnabled && store.storefrontDomainStatus === "live" && store.storefrontDomain ? store.storefrontDomain.toLowerCase() : null;
 
-/** The store's gateways in priority order (stores from before gateways existed use their PayU keys). */
-export function storeGateways(store: Pick<Store, "gateways" | "payuKey" | "payuSalt" | "payuMode">): StoreGateway[] {
+/**
+ * A store that takes payments through another of the owner's stores (Payments → "Take payments through") uses that
+ * store's gateway accounts: borrower id → the lender's gateways. Kept in memory, refreshed every minute and on save.
+ */
+const borrowed = new Map<number, StoreGateway[]>();
+export async function refreshBorrowedGateways() {
+  try {
+    const rows = await db.select({ id: stores.id, owner: stores.ownerId, via: stores.payViaStoreId }).from(stores).where(sql`${stores.payViaStoreId} is not null`);
+    const next = new Map<number, StoreGateway[]>();
+    for (const r of rows) {
+      if (!r.via || r.via === r.id) continue;
+      const [lender] = await db.select().from(stores).where(eq(stores.id, r.via)).limit(1);
+      if (!lender || lender.ownerId !== r.owner) continue;
+      const g = ownGateways(lender).filter((x) => x.on && isConfigured(x));
+      if (g.length) next.set(r.id, g);
+    }
+    borrowed.clear();
+    for (const [k, v] of next) borrowed.set(k, v);
+  } catch (e) { console.error("[gateways] borrowed:", e instanceof Error ? e.message : e); }
+}
+setTimeout(() => { void refreshBorrowedGateways(); }, 3000).unref?.();
+setInterval(() => { void refreshBorrowedGateways(); }, 60_000).unref?.();
+
+/** The gateways the store itself has saved (what its Payments page edits). */
+export function ownGateways(store: Pick<Store, "gateways" | "payuKey" | "payuSalt" | "payuMode">): StoreGateway[] {
+  const list = (store.gateways ?? []).filter((g) => ADAPTERS[g.id]).slice(0, MAX_GATEWAYS);
+  if (list.length) return list;
+  if (store.payuKey && store.payuSalt) return [{ id: "payu", mode: store.payuMode === "live" ? "live" : "test", on: true, creds: { key: store.payuKey, salt: store.payuSalt } }];
+  return [];
+}
+
+/** The store's gateways in priority order: the lending store's when it takes payments through another store. */
+export function storeGateways(store: Pick<Store, "gateways" | "payuKey" | "payuSalt" | "payuMode"> & { id?: number; payViaStoreId?: number | null }): StoreGateway[] {
+  if (store.id && store.payViaStoreId) { const b = borrowed.get(store.id); if (b?.length) return b; }
   const list = (store.gateways ?? []).filter((g) => ADAPTERS[g.id]).slice(0, MAX_GATEWAYS);
   if (list.length) return list;
   if (store.payuKey && store.payuSalt) return [{ id: "payu", mode: store.payuMode === "live" ? "live" : "test", on: true, creds: { key: store.payuKey, salt: store.payuSalt } }];

@@ -11,7 +11,7 @@ export const PRESETS = [
   { id: "max", label: "All time" },
 ] as const;
 
-export type PresetId = (typeof PRESETS)[number]["id"] | "custom";
+export type PresetId = (typeof PRESETS)[number]["id"] | "custom" | "month";
 export type Range = { preset: PresetId; since: string; until: string };
 export type Granularity = "hour" | "day" | "month";
 
@@ -46,6 +46,14 @@ export function resolveRange(params: URLSearchParams, earliest?: string): Range 
     case "this_month": return { preset, since: firstOfMonth, until: t };
     case "last_month": { const end = addDays(firstOfMonth, -1); return { preset, since: `${end.slice(0, 7)}-01`, until: end }; }
     case "max": return { preset, since: earliest && earliest < t ? earliest : t, until: t };
+    case "month": {
+      // A whole calendar month (?range=month&m=2026-07); the current month ends today
+      const m = params.get("m") ?? "";
+      if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(m) || `${m}-01` > t) return { preset: "today", since: t, until: t };
+      const [y, mo] = m.split("-").map(Number);
+      const last = new Date(Date.UTC(y, mo, 0)).toISOString().slice(0, 10);
+      return { preset: "month", since: `${m}-01`, until: last < t ? last : t };
+    }
     case "custom":
       if (since && until && ISO.test(since) && ISO.test(until) && since <= until && until <= t) return { preset, since, until };
       return { preset: "today", since: t, until: t };
@@ -100,6 +108,7 @@ function dayLabel(d: string) {
 export function rangeLabel(r: Range) {
   const p = PRESETS.find((x) => x.id === r.preset);
   if (p) return p.label;
+  if (r.preset === "month") return new Date(`${r.since}T00:00:00Z`).toLocaleDateString("en-IN", { month: "long", year: "numeric", timeZone: "UTC" });
   if (r.since === r.until) return dayLabel(r.since) + " " + r.since.slice(0, 4);
   return `${dayLabel(r.since)} ${r.since.slice(0, 4)} – ${dayLabel(r.until)} ${r.until.slice(0, 4)}`;
 }

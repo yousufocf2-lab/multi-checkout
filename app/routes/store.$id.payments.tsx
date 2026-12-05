@@ -13,7 +13,7 @@ import { Notice, SubmitButton } from "~/components/ui";
 import { db, stores } from "~/db.server";
 import { kycGate, requireStore, requireViewer } from "~/lib/auth.server";
 import { GATEWAYS } from "~/lib/gateways/catalog";
-import { ADAPTERS, onlineReady, ownSiteHost, payViaBase } from "~/lib/gateways/index.server";
+import { ADAPTERS, onlineReady, ownSiteHost, payViaBase, refreshBorrowedGateways } from "~/lib/gateways/index.server";
 import { METHOD_LABEL, resolvePaymentMethods, type PayMethod } from "~/lib/payment-methods";
 import { storePath } from "~/lib/store-code";
 import { parseGateways } from "~/lib/store-form.server";
@@ -67,6 +67,7 @@ export async function action({ request, params }: ActionFunctionArgs) {
     }).where(eq(stores.id, store.id));
     clearTokenCache(store.id);
     forgetProxyCheck(store.id);
+    await refreshBorrowedGateways();
     // Check each gateway's keys with the gateway itself, so a wrong key / salt shows up here and not at the customer's payment
     const checks = await Promise.all(g.gateways.filter((x) => x.on !== false).map(async (x) => {
       const name = GATEWAYS.find((c) => c.id === x.id)?.name ?? x.id;
@@ -175,8 +176,8 @@ function PayVia({ d }: { d: { payViaStoreId: number | null; viaChoices: { id: nu
   const pick = d.viaChoices.find((c) => String(c.id) === via);
   return (
     <div className={`rounded-lg px-3 py-2.5 ${pick ? "bg-[#fff8eb] shadow-[inset_0_0_0_1px_#f3dfb5]" : "shadow-[inset_0_0_0_1px_#ebebeb]"}`}>
-      <label className="block text-[13px]"><b className="font-medium">Take payments through another store's website</b>
-        <span className="block text-[12px] text-ink-faint">For using another of your stores' gateway account (for example while testing). The payment page and the gateway's return URL (PayU surl / furl) use that store's domain. Orders stay in this store.</span>
+      <label className="block text-[13px]"><b className="font-medium">Take online payments through another of your stores</b>
+        <span className="block text-[12px] text-ink-faint">Uses that store's payment gateway and website: no keys needed here. The payment page and the gateway's return URL (PayU surl / furl) use that store's domain. Orders stay in this store.</span>
         <select name="payViaStoreId" value={via} onChange={(e) => setVia(e.target.value)} className="input mt-2 max-w-sm py-1.5 text-[13px]">
           <option value="">Off: this store's own website</option>
           {d.viaChoices.map((c) => <option key={c.id} value={c.id}>{c.name} · {c.site}</option>)}
@@ -185,7 +186,7 @@ function PayVia({ d }: { d: { payViaStoreId: number | null; viaChoices: { id: nu
       {pick && (
         <p className="mt-2 text-[12px] leading-relaxed text-ink-soft">
           Payments will start at <b className="font-medium text-ink">{pick.site}/pay/…</b> and PayU returns to <b className="font-medium text-ink">{pick.site}/pg/payu/return</b>.
-          {pick.site.includes("/apps/") && <>{pick.name}'s Shopify app needs App Proxy (<a href={`https://${pick.site}/ping`} target="_blank" rel="noreferrer" className="font-medium text-pine underline">test it</a>). </>}The gateway keys above must be the account registered for {pick.site.split("/")[0]}.
+          {pick.site.includes("/apps/") && <>{pick.name}'s Shopify app needs App Proxy (<a href={`https://${pick.site}/ping`} target="_blank" rel="noreferrer" className="font-medium text-pine underline">test it</a>). </>}It uses {pick.name}'s gateway account (registered for {pick.site.split("/")[0]}); no keys are needed here.
         </p>
       )}
     </div>
