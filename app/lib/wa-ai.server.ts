@@ -96,12 +96,16 @@ const mediaKey = (m: WaMediaItem) => (m.slot === "custom" ? `custom:${m.label ??
 
 /** The products Wai talks about: the ones chosen in its settings, else the order-alert products, else the 15 newest. */
 async function productsFor(store: Store) {
-  const picked = (store.waAi?.products?.length ? store.waAi.products : store.waOwn?.alerts?.products ?? []).map((p) => Number(p.id)).filter(Boolean).slice(0, 20);
+  // Picked products are Growpefy ids or (Shopify stores) Shopify product ids: match either
+  const picked = (store.waAi?.products?.length ? store.waAi.products : store.waOwn?.alerts?.products ?? []).map((p) => String(p.id).replace(/\D/g, "")).filter(Boolean).slice(0, 20);
+  const list = sql.join(picked.map((id) => sql`${id}`), sql`, `);
   const items = await db.select().from(catalogItems)
-    .where(and(eq(catalogItems.storeId, store.id), eq(catalogItems.status, "active"), picked.length ? sql`${catalogItems.id} in (${sql.join(picked.map((id) => sql`${id}`), sql`, `)})` : undefined))
+    .where(and(eq(catalogItems.storeId, store.id), eq(catalogItems.status, "active"),
+      picked.length ? sql`(${catalogItems.id}::text in (${list}) or regexp_replace(coalesce(${catalogItems.sourceId}, ''), '\D', '', 'g') in (${list}))` : undefined))
     .orderBy(desc(catalogItems.createdAt)).limit(picked.length ? 20 : 15);
   if (!items.length) return [];
-  if (picked.length) items.sort((x, y) => picked.indexOf(x.id) - picked.indexOf(y.id));
+  const rank = (i: typeof items[number]) => { const k = picked.indexOf(String(i.id)); return k >= 0 ? k : picked.indexOf(String(i.sourceId ?? "").replace(/\D/g, "")); };
+  if (picked.length) items.sort((x, y) => rank(x) - rank(y));
   const vars = await db.select().from(catalogVariants).where(sql`${catalogVariants.itemId} in (${sql.join(items.map((i) => sql`${i.id}`), sql`, `)})`);
   return items.map((i) => {
     const ex = (i.extra ?? {}) as { site?: { subtitle?: string; usp?: string[]; specs?: { label: string; value: string }[]; faqs?: { q: string; a: string }[] }; waMedia?: WaMediaItem[] };
