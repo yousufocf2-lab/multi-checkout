@@ -79,6 +79,8 @@ export async function action({ request }: ActionFunctionArgs) {
     const r = {
       saleFeeBps: Math.round(Number(s("saleFeePct")) * 100), otp: money(fd.get("otp")), waConfirm: money(fd.get("waConfirm")),
       waTracking: money(fd.get("waTracking")), waPromo: money(fd.get("waPromo")), waReply: money(fd.get("waReply")), waFollowup: money(fd.get("waFollowup")), waRecovery: money(fd.get("waRecovery")),
+      // A fraction of a paisa is allowed for Wai (₹0.189 = 18.9 paise)
+      waAi: Math.round(Number(String(fd.get("waAi") ?? "").replace(/[^\d.]/g, "")) * 1000) / 10,
     };
     if (Object.values(r).some((v) => !Number.isFinite(v) || v < 0)) return json({ ok: null, error: "Rates must be 0 or more" }, { status: 400 });
     const min = money(fd.get("minRecharge"));
@@ -257,6 +259,7 @@ function Settings({ d }: { d: ReturnType<typeof useLoaderData<typeof loader>> })
             <Field label="Inbox reply, within 24 h (₹)" name="waReply" value={(s.rates.waReply ?? 7) / 100} />
             <Field label="Inbox follow-up, after 24 h (₹)" name="waFollowup" value={(s.rates.waFollowup ?? 150) / 100} />
             <Field label="Abandoned cart message (₹)" name="waRecovery" value={(s.rates.waRecovery ?? 250) / 100} />
+            <Field label="Wai reply on WhatsApp (₹)" name="waAi" value={(s.rates.waAi ?? 18.9) / 100} />
           </div>
           <div className="grid gap-4 sm:grid-cols-3">
             <Field label="Minimum recharge (₹, before GST)" name="minRecharge" value={s.minRecharge / 100} />

@@ -3,12 +3,12 @@ import type { WalletRates } from "~/db/schema";
 
 export const WALLET_GST = 0.18;
 
-export const DEFAULT_RATES: WalletRates = { saleFeeBps: 100, otp: 100, waConfirm: 150, waTracking: 100, waPromo: 250, waReply: 7, waFollowup: 150, waRecovery: 250 };
+export const DEFAULT_RATES: WalletRates = { saleFeeBps: 100, otp: 100, waConfirm: 7, waTracking: 7, waPromo: 7, waReply: 7, waFollowup: 7, waRecovery: 7, waAi: 18.9 };
 
-export type TxType = "recharge" | "sale_fee" | "otp" | "wa_confirm" | "wa_tracking" | "wa_promo" | "wa_reply" | "wa_followup" | "wa_recovery" | "refund_reversal" | "manual_credit" | "manual_debit"
+export type TxType = "recharge" | "sale_fee" | "otp" | "wa_confirm" | "wa_tracking" | "wa_promo" | "wa_reply" | "wa_followup" | "wa_recovery" | "wa_ai" | "refund_reversal" | "manual_credit" | "manual_debit"
   | "dropship_product" | "dropship_shipping" | "dropship_packing" | "dropship_rto" | "dropship_refund"
   | "plan_fee" | "hosting" | "bill_settled" | "otp_moved";
-export type UsageType = "otp" | "wa_confirm" | "wa_tracking" | "wa_promo" | "wa_reply" | "wa_followup" | "wa_recovery";
+export type UsageType = "otp" | "wa_confirm" | "wa_tracking" | "wa_promo" | "wa_reply" | "wa_followup" | "wa_recovery" | "wa_ai";
 
 export const TX_LABELS: Record<TxType, string> = {
   recharge: "Recharge",
@@ -20,6 +20,7 @@ export const TX_LABELS: Record<TxType, string> = {
   wa_reply: "WhatsApp inbox reply (within 24 h)",
   wa_followup: "WhatsApp inbox follow-up (after 24 h)",
   wa_recovery: "WhatsApp abandoned cart message",
+  wa_ai: "Wai reply on WhatsApp",
   refund_reversal: "Sale fee reversed (refund)",
   manual_credit: "Growpefy free credit",
   manual_debit: "Debit by admin",
@@ -34,7 +35,7 @@ export const TX_LABELS: Record<TxType, string> = {
   otp_moved: "OTP",
 };
 
-export const USAGE_RATE_KEY: Record<UsageType, keyof WalletRates> = { otp: "otp", wa_confirm: "waConfirm", wa_tracking: "waTracking", wa_promo: "waPromo", wa_reply: "waReply", wa_followup: "waFollowup", wa_recovery: "waRecovery" };
+export const USAGE_RATE_KEY: Record<UsageType, keyof WalletRates> = { otp: "otp", wa_confirm: "waConfirm", wa_tracking: "waTracking", wa_promo: "waPromo", wa_reply: "waReply", wa_followup: "waFollowup", wa_recovery: "waRecovery", wa_ai: "waAi" };
 
 /** GST is added on top of the credit: ₹2,000 credit → ₹360 GST → pay ₹2,360. */
 export function rechargeBreakup(creditPaise: number) {

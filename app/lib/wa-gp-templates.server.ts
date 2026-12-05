@@ -2,6 +2,8 @@
 // as a store's own-number alerts, plus the store's name as the last variable ("Team {{n}}").
 // Created through the Graph API on Growpefy's WhatsApp Business Account (super admin → Wallets → Messaging).
 import { messaging } from "./rto.server";
+import type { Store } from "~/db.server";
+import { ownToken } from "./wa-own.server";
 
 const GRAPH = "https://graph.facebook.com/v23.0";
 export const GP_T = { ask: "gp_order_confirm_ask", confirmed: "gp_order_confirmed", shipped: "gp_order_shipped", city: "gp_order_in_city", ofd: "gp_out_for_delivery", check: "gp_ofd_check" } as const;
@@ -84,6 +86,60 @@ export async function createGpTemplates(wabaId: string, base: string, sampleImag
   for (const t of defs(base.replace(/\/+$/, ""), handle).filter((d) => todo.includes(d.name as never))) {
     try {
       const r = await g(`${wabaId}/message_templates`, m.waToken, {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name: t.name, language: GP_LANG, category: "UTILITY", components: t.components }),
+      }) as { status?: string };
+      out[t.name] = r.status ?? "PENDING";
+    } catch (e) {
+      out[t.name] = `Error: ${e instanceof Error ? e.message : "failed"}`;
+    }
+  }
+  return out;
+}
+
+// ---------------- a store's own WhatsApp number ----------------
+// Same five order alerts, named fp_… (what wa-alerts sends on the store's own number), with the store's name written
+// into the text instead of a variable.
+export const OWN_T = { confirmed: "fp_order_confirmed", shipped: "fp_order_shipped", city: "fp_order_in_city", ofd: "fp_out_for_delivery", check: "fp_ofd_check" } as const;
+
+function ownDefs(base: string, handle: string, storeName: string) {
+  const byGp = new Map(defs(base, handle).map((d) => [d.name, d]));
+  const name = storeName.replace(/[{}\n]/g, "").trim().slice(0, 60) || "Our";
+  return (Object.keys(OWN_T) as (keyof typeof OWN_T)[]).map((k) => {
+    const gp = byGp.get(GP_T[k])!;
+    const components = gp.components.map((c) => {
+      const b = c as { type: string; text?: string; example?: { body_text: string[][] } };
+      if (b.type !== "BODY" || !b.text) return c;
+      const n = b.example!.body_text[0].length; // the last variable is the store's name
+      return { ...b, text: b.text.replace(`{{${n}}} team ki taraf se`, `${name} team ki taraf se`), example: { body_text: [b.example!.body_text[0].slice(0, n - 1)] } };
+    });
+    return { name: OWN_T[k], components };
+  });
+}
+
+/** Status of the fp_ templates on the store's own WhatsApp Business Account. */
+export async function ownTemplateStatus(store: Store) {
+  const w = store.waOwn;
+  if (!w?.wabaId || !w.token) return {};
+  const j = await g(`${w.wabaId}/message_templates?fields=name,status,rejected_reason&limit=200`, ownToken(w)) as { data?: { name: string; status: string; rejected_reason?: string }[] };
+  const out: Record<string, string> = {};
+  for (const t of j.data ?? []) if (t.name.startsWith("fp_")) out[t.name] = t.status + (t.rejected_reason && t.rejected_reason !== "NONE" ? ` (${t.rejected_reason})` : "");
+  return out;
+}
+
+/** Creates the store's order-alert templates on its own number (only the missing or rejected ones). */
+export async function createOwnTemplates(store: Store, base: string, sampleImageUrl: string) {
+  const w = store.waOwn;
+  if (!w?.wabaId || !w.token) throw new Error("Connect your WhatsApp number first");
+  const token = ownToken(w);
+  const have = await ownTemplateStatus(store);
+  const todo = Object.values(OWN_T).filter((n) => !have[n] || have[n].startsWith("REJECTED"));
+  if (!todo.length) return have;
+  const handle = await sampleHandle(token, sampleImageUrl);
+  const out: Record<string, string> = { ...have };
+  for (const t of ownDefs(base.replace(/\/+$/, ""), handle, store.name).filter((d) => todo.includes(d.name as never))) {
+    try {
+      const r = await g(`${w.wabaId}/message_templates`, token, {
         method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ name: t.name, language: GP_LANG, category: "UTILITY", components: t.components }),
       }) as { status?: string };

@@ -729,6 +729,13 @@
       "when": 1797150000000,
       "tag": "0103_wa_message_media",
       "breakpoints": true
+    },
+    {
+      "idx": 104,
+      "version": "7",
+      "when": 1797160000000,
+      "tag": "0104_new_wa_rates",
+      "breakpoints": true
     }
   ]
 }

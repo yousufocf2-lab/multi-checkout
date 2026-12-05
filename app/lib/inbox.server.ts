@@ -196,7 +196,7 @@ export async function unreadCount(storeId: number) {
  * Sends a message to a store's customer on Growpefy's shared number (the store's wallet pays: replies at the inbox
  * reply rate, templates at the tracking-update rate). Used by order alerts and Wai when the store uses Growpefy's number.
  */
-export async function sendGrowpefy(store: Store, phone: string, body: Record<string, unknown>, charge: "wa_reply" | "wa_tracking", note: string) {
+export async function sendGrowpefy(store: Store, phone: string, body: Record<string, unknown>, charge: "wa_reply" | "wa_tracking" | "wa_ai", note: string) {
   if (!waApproved(store)) return { id: null, error: NOT_VERIFIED };
   const m = await messaging();
   if (!m.waPhoneNumberId || !m.waToken) return { id: null, error: "Growpefy's WhatsApp isn't set up" };

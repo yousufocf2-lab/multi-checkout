@@ -11,6 +11,7 @@ import { aiReady } from "~/lib/ai.server";
 import { can, requireStore, requireViewer } from "~/lib/auth.server";
 import { storeCode } from "~/lib/store-code";
 import { connectOwn, disconnectOwn, ownConnected, ownHealth, saveOwnFollowup } from "~/lib/wa-own.server";
+import { createOwnTemplates, ownTemplateStatus } from "~/lib/wa-gp-templates.server";
 import { sendAlertTest } from "~/lib/wa-alerts.server";
 import { ProductPicker, parsePicked } from "~/components/ProductPicker";
 import { storePath } from "~/lib/store-code";
@@ -45,7 +46,9 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
       .filter((m) => !m.storeIds || m.storeIds.includes(store.id)).map((m) => ({ id: m.id, name: m.name }))
     : [];
   const wai = waAiOf(store);
+  const templates = connected ? await ownTemplateStatus(store).catch((e) => ({ error: e instanceof Error ? e.message : "Couldn't read" } as Record<string, string>)) : null;
   return json({
+    templates, appBase: base,
     wai: { on: wai.on, handoffMemberId: wai.handoffMemberId, info: wai.info, prepayPct: wai.prepayPct ?? 0, products: wai.products ?? [], ready: aiReady(), team },
     storeId: store.id, isAdmin: viewer.role === "admin", canSettings: can(viewer, "settings"),
     confirmAsk: Boolean(store.confirmEnabled && store.confirmWhatsapp && store.waVerify?.status === "approved"),
@@ -91,6 +94,16 @@ export async function action({ request, params }: ActionFunctionArgs) {
         token: String(fd.get("token") ?? ""), appSecret: String(fd.get("appSecret") ?? ""),
       });
       return r.ok ? res(`Connected ${r.w.verifiedName || ""} ${r.w.displayPhone || ""}. Your inbox is now in the main menu.`.replace(/\s+/g, " ")) : res(null, r.error);
+    }
+    if (intent === "ownTemplates") {
+      if (!can(viewer, "settings")) return res(null, "Only a manager can do this");
+      const base = (process.env.APP_URL ?? new URL(request.url).origin).replace(/\/+$/, "");
+      const site = store.storefrontDomainStatus === "live" && store.storefrontDomain ? `https://${store.storefrontDomain}` : base;
+      try {
+        const st = await createOwnTemplates(store, site, `${base}/wa/signup-welcome.jpg`);
+        const bad = Object.entries(st).filter(([, v]) => v.startsWith("Error"));
+        return bad.length ? res(null, `Some templates couldn't be made: ${bad.map(([k, v]) => `${k}: ${v.replace(/^Error: /, "")}`).join(" · ")}`) : res(`Templates sent to Meta: ${Object.entries(st).map(([k, v]) => `${k} ${v}`).join(" · ")}. Meta usually approves them in minutes.`);
+      } catch (e) { return res(null, e instanceof Error ? e.message : "Couldn't create the templates"); }
     }
     if (intent === "ownFollowup") { await saveOwnFollowup(store, String(fd.get("template") ?? ""), String(fd.get("lang") ?? "en")); return res("Follow-up template saved"); }
     if (intent === "ownAlerts") {
@@ -495,6 +508,19 @@ function OrderAlerts({ d }: { d: D }) {
           ))}
         </ol>
         <p className="mt-2 text-[11.5px] text-ink-faint">Banners: 1200 × 628 px, JPG or PNG. Without one, the product photo is used.</p>
+        {d.own.connected && (
+          <div className="mt-3 rounded-lg bg-paper px-3 py-2.5 text-[12.5px]">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="min-w-0 flex-1 font-medium">Message templates on your number</span>
+              {d.canSettings && <button type="submit" name="intent" value="ownTemplates" formNoValidate className="btn-secondary h-8 px-3 text-[12.5px]">Create all templates</button>}
+            </div>
+            <p className="mt-1 text-[11.5px] text-ink-soft">One tap makes the 5 order-alert templates on your WhatsApp account. Meta reviews them, usually within minutes.</p>
+            {d.templates && (d.templates.error
+              ? <p className="mt-1 text-[11.5px] text-bad">{d.templates.error}</p>
+              : <ul className="mt-1.5 flex flex-wrap gap-1.5">{["fp_order_confirmed", "fp_order_shipped", "fp_order_in_city", "fp_out_for_delivery", "fp_ofd_check"].map((n) => (
+                  <li key={n} className={`rounded-full px-2 py-0.5 text-[11px] ${d.templates![n]?.startsWith("APPROVED") ? "bg-emerald-50 text-good" : d.templates![n] ? "bg-amber-50 text-[#8a5a00]" : "bg-paper-sunk text-ink-faint"}`}>{n} · {d.templates![n] ?? "not made"}</li>))}</ul>)}
+          </div>
+        )}
         <div className="mt-3 flex justify-end"><SubmitButton intent="ownAlerts">Save</SubmitButton></div>
       </Form>
       <Form method="post" className="mt-3 flex flex-wrap items-end gap-2 border-t border-rule pt-3">

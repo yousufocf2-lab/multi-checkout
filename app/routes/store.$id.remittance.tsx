@@ -206,7 +206,7 @@ const rp = (p: number) => inr(p / 100);
 
 function PnlView({ d, onCosts }: { d: LD; onCosts: () => void }) {
   const p = d.pnl;
-  const cost = p.product + p.ads + p.shipping + p.packing + p.salaries + p.incentives;
+  const cost = p.product + p.ads + p.shipping + p.packing + p.salaries + p.incentives + p.growpefy.total;
   const margin = p.revenue ? Math.round((p.profit / p.revenue) * 100) : null;
   const missing = d.owner && (p.noProductCost > 0 || !p.pack.sets.length);
   return (
@@ -276,7 +276,9 @@ function Breakdown({ d }: { d: LD }) {
     { l: "Shipping & RTO", v: -p.shipping, c: "#f79009" },
     { l: "Packing", v: -p.packing, c: "#b54708" },
     { l: "Team pay", v: -(p.salaries + p.incentives), c: "#7a5af8" },
-  ];
+    { l: "Growpefy", v: -p.growpefy.total, c: "#0e9384",
+      sub: [["Subscription", p.growpefy.subscription], ["Sale fees", p.growpefy.saleFees], ["WhatsApp & Wai", p.growpefy.whatsapp], ["OTP", p.growpefy.otp], ["Server (Railway)", p.growpefy.hosting]].filter(([, v]) => (v as number) > 0).map(([k, v]) => `${k} ${rp(v as number)}`).join(" · ") },
+  ] as { l: string; v: number; c: string; sub?: string }[];
   const max = Math.max(1, ...rows.map((r) => Math.abs(r.v)), Math.abs(p.profit));
   return (
     <section className="panel rise p-4 sm:p-5" style={{ animationDelay: "300ms" }}>
@@ -288,6 +290,7 @@ function Breakdown({ d }: { d: LD }) {
               <span className="text-ink-soft">{r.l}{i > 0 && p.revenue > 0 && Math.abs(r.v) > 0 && <span className="ml-1.5 text-[11.5px] text-ink-faint">{Math.round((Math.abs(r.v) / p.revenue) * 100)}%</span>}</span>
               <span className={`num font-semibold ${r.v < 0 ? "text-ink-soft" : ""}`}>{r.v < 0 ? "−" : ""}{rp(Math.abs(r.v))}</span>
             </div>
+            {r.sub && <p className="-mt-1 mb-1.5 text-[11.5px] text-ink-faint">{r.sub}</p>}
             <div className="h-1.5 overflow-hidden rounded-full bg-paper-sunk">
               <div className="bar-fill grow h-full rounded-full" style={{ width: `${Math.max(Math.abs(r.v) > 0 ? 0.8 : 0, (Math.abs(r.v) / max) * 100)}%`, background: r.c, animationDelay: `${350 + i * 70}ms` }} />
             </div>

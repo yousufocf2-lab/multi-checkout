@@ -309,7 +309,7 @@ function PlanAndRates({ d }: { d: D }) {
   const msgRates: [string, number][] = [
     ["OTP", d.rates.otp], ["WhatsApp order confirmation", d.rates.waConfirm], ["WhatsApp courier tracking", d.rates.waTracking],
     ["WhatsApp promotional", d.rates.waPromo], ["WhatsApp abandoned cart", d.rates.waRecovery ?? d.rates.waPromo],
-    ["WhatsApp inbox reply (within 24 h)", d.rates.waReply ?? 0], ["WhatsApp inbox follow-up (after 24 h)", d.rates.waFollowup ?? 0],
+    ["WhatsApp inbox reply (within 24 h)", d.rates.waReply ?? 0], ["WhatsApp inbox follow-up (after 24 h)", d.rates.waFollowup ?? 0], ["Wai reply on WhatsApp", d.rates.waAi ?? 0],
   ];
   return (
     <section className="panel">
@@ -351,7 +351,7 @@ function PlanAndRates({ d }: { d: D }) {
             <h3 className="mb-2 text-sm font-semibold">Per use</h3>
             <ul className="divide-y divide-rule rounded-xl border border-rule text-sm">
               {!plan && <li className="flex justify-between gap-3 px-4 py-2.5"><span>Order fee</span><span className="num font-medium">{(d.rates.saleFeeBps / 100).toFixed(2).replace(/\.00$/, "")}% of each order</span></li>}
-              {msgRates.map(([k, v]) => <li key={k} className="flex justify-between gap-3 px-4 py-2.5"><span>{k}</span><span className="num font-medium">{rupees(v)}</span></li>)}
+              {msgRates.map(([k, v]) => <li key={k} className="flex justify-between gap-3 px-4 py-2.5"><span>{k}</span><span className="num font-medium">{rupees(v, Number.isInteger(v) ? 2 : 3)}</span></li>)}
             </ul>
             <p className="mt-2 text-xs text-ink-faint">Messages are charged only when they're delivered to WhatsApp or the SMS provider. Failed sends are free. Wallet recharges include 18% GST.</p>
           </div>

@@ -6,7 +6,9 @@
 //   Salaries – each member's salary on each day of the range (from their salary history) + incentives earned
 //   Revenue  – delivered orders only (RTO / in-transit earn nothing yet)
 import { and, eq, gte, inArray, isNotNull, lt, sql } from "drizzle-orm";
-import { db, incentiveRules, orders, stores, type PackItem, type PackSet, type Store } from "~/db.server";
+import { db, incentiveRules, orders, stores, wallets, walletTransactions, type PackItem, type PackSet, type Store } from "~/db.server";
+import { accountFor } from "./subscription-billing.server";
+import { planById } from "./plans";
 import { incentives, istDay, orderProductCost, packingCost, productCosts, salaryBook, salaryFor } from "./costs.server";
 import { addDays, type Range } from "./dates";
 import { fetchSpend } from "./meta.server";
@@ -48,11 +50,31 @@ const versionOn = (p: PackSet | null, day: string) => {
   return v;
 };
 
+/**
+ * What Growpefy cost the store in the range, from its wallet ledger as it was charged (so a rate change never rewrites
+ * the past): sale fees, OTP, WhatsApp (messages + Wai), server usage. The subscription is spread over the days
+ * (the store's own monthly price if set, else its plan's).
+ */
+async function growpefyCosts(store: Store, from: Date, to: Date, days: number) {
+  const [w] = await db.select({ id: wallets.id }).from(wallets).where(eq(wallets.storeId, store.id)).limit(1);
+  const rows = w ? await db.select({ type: walletTransactions.type, paise: sql<number>`sum(${walletTransactions.amountPaise})::bigint` }).from(walletTransactions)
+    .where(and(eq(walletTransactions.walletId, w.id), gte(walletTransactions.createdAt, from), lt(walletTransactions.createdAt, to))).groupBy(walletTransactions.type) : [];
+  const sum = (f: (t: string) => boolean) => -rows.filter((x) => f(x.type)).reduce((a, x) => a + Number(x.paise), 0);
+  const saleFees = Math.max(0, sum((t) => t === "sale_fee" || t === "refund_reversal"));
+  const otp = Math.max(0, sum((t) => t === "otp" || t === "otp_moved"));
+  const whatsapp = Math.max(0, sum((t) => t.startsWith("wa_")));
+  const hosting = Math.max(0, sum((t) => t === "hosting"));
+  const acc = await accountFor(store.id).catch(() => null);
+  const monthly = store.billingOverride?.subscriptionPaise ?? (acc && acc.status !== "cancelled" ? (planById(acc.planId)?.monthlyRupees ?? 0) * 100 : 0);
+  const subscription = Math.round((monthly * days * 12) / 365);
+  return { saleFees, otp, whatsapp, hosting, subscription, monthly, total: saleFees + otp + whatsapp + hosting + subscription };
+}
+
 export async function pnl(store: Store, range: Range, opts: { all?: boolean } = {}) {
   const from = new Date(`${range.since}T00:00:00+05:30`);
   const to = new Date(`${addDays(range.until, 1)}T00:00:00+05:30`);
   const days = daysIn(range);
-  const [shipped, spend, team, cost, inc, back, rules] = await Promise.all([
+  const [shipped, spend, team, cost, inc, back, rules, gp] = await Promise.all([
     db.select({
       id: orders.id, name: orders.shopifyOrderName, method: orders.paymentMethod, total: orders.total, advance: orders.advance, amountPaid: orders.amountPaid, items: orders.items,
       ship: orders.shipStatus, awb: orders.awb, courier: orders.courier, deliveredAt: orders.deliveredAt, shipCost: orders.shipCostPaise, rtoCost: orders.rtoCostPaise, costError: orders.shipCostError, shippedAt: orders.shippedAt, createdAt: orders.createdAt, customer: orders.customer,
@@ -64,6 +86,7 @@ export async function pnl(store: Store, range: Range, opts: { all?: boolean } = 
     // RTO parcels back at the warehouse in the range: their stock goes out again in a re-pack
     db.select({ items: orders.items, at: orders.shipStatusAt }).from(orders).where(and(eq(orders.storeId, store.id), inArray(orders.shipStatus, ["rto", "returned"]), gte(orders.shipStatusAt, from), lt(orders.shipStatusAt, to))).limit(20000),
     db.select().from(incentiveRules).where(eq(incentiveRules.storeId, store.id)),
+    growpefyCosts(store, from, to, days).catch(() => ({ saleFees: 0, otp: 0, whatsapp: 0, hosting: 0, subscription: 0, monthly: 0, total: 0 })),
   ]);
   const n = shipped.length;
   const adsPaise = Math.round((spend?.spend ?? 0) * 100);
@@ -121,11 +144,11 @@ export async function pnl(store: Store, range: Range, opts: { all?: boolean } = 
       at: o.shippedAt?.toISOString() ?? null,
     };
   }).sort((a, b) => (b.at ?? "").localeCompare(a.at ?? ""));
-  const costs = adsPaise + shipping + pack.total + salaryPaise + incentivePaise + productPaise;
+  const costs = adsPaise + shipping + pack.total + salaryPaise + incentivePaise + productPaise + gp.total;
   const nameOf = new Map(team.list.map((m) => [m.id, m.name]));
   return {
     shipped: n, delivered, rto, inTransit: n - delivered - rto, days,
-    revenue, ads: adsPaise, shipping, rtoLoss, packing: pack.total, salaries: salaryPaise, incentives: incentivePaise, product: productPaise, profit: revenue - costs,
+    revenue, ads: adsPaise, shipping, rtoLoss, growpefy: gp, packing: pack.total, salaries: salaryPaise, incentives: incentivePaise, product: productPaise, profit: revenue - costs,
     perShipped: { ads: Math.round(adsEach), salary: Math.round(salaryEach), packing: Math.round(packEach), shipping: n ? Math.round(shipping / n) : 0 },
     pack: { ...pack, sets },
     adsError: store.metaAdAccountId ? spend?.error ?? null : "Connect Meta ads to include ad spend.",

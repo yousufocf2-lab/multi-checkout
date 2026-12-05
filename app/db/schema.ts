@@ -310,6 +310,7 @@ export const stores = pgTable("stores", {
   // Take online payments through another store's website (its Shopify App Proxy): payment page and return URL on that domain
   /** Super admin: COD orders on this store's checkout are created on this other store instead (customer never sees it). */
   ordersTo: integer("orders_to"),
+  billingOverride: jsonb("billing_override").$type<BillingOverride>(),
   ordersToTag: text("orders_to_tag"),
   payViaStoreId: integer("pay_via_store_id"),
   // Online payment gateways in priority order (max 3): primary, then backups. Secrets live in creds.
@@ -1152,7 +1153,9 @@ export const metaRecharges = pgTable(
 // ---------------- Wallet (platform billing) ----------------
 
 /** Charges in paise; saleFeeBps is basis points of the order total (100 = 1%). */
-export type WalletRates = { saleFeeBps: number; otp: number; waConfirm: number; waTracking: number; waPromo: number; waReply?: number; waFollowup?: number; waRecovery?: number };
+export type WalletRates = { saleFeeBps: number; otp: number; waConfirm: number; waTracking: number; waPromo: number; waReply?: number; waFollowup?: number; waRecovery?: number; /** Wai (AI) reply on WhatsApp; may be a fraction of a paisa */ waAi?: number };
+/** Super admin per-store billing: subscription a month (for P&L) and a sale fee % that replaces the plan's. */
+export type BillingOverride = { subscriptionPaise?: number; saleFeeBps?: number };
 export type MessagingSettings = {
   msg91AuthKey?: string; msg91TemplateId?: string;
   // MSG91 OTP Widget (works without DLT): widget ID + token auth, verified server-side with the auth key
@@ -1237,6 +1240,7 @@ export const wallets = pgTable("wallets", {
   negativeLimitPaise: integer("negative_limit_paise").notNull().default(50000), // e.g. 50000 = can go to −₹500
   lowAlertPaise: integer("low_alert_paise").notNull().default(50000),
   rates: jsonb("rates").$type<Partial<WalletRates>>(), // per-store override, null = platform default
+  usageCarryMilli: integer("usage_carry_milli").notNull().default(0), // thousandths of a paisa not charged yet
   reverseFeeOnRefund: boolean("reverse_fee_on_refund").notNull().default(false),
   billing: jsonb("billing").$type<BillingDetails>().notNull().default({}),
   status: text("status").notNull().default("active"), // active | suspended

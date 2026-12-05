@@ -97,8 +97,9 @@ export async function chargeSaleFee(store: Store, order: Order) {
     const w = await getWallet(store.id);
     // A store on a plan pays the plan's % (only for Smart Checkout orders); otherwise the wallet's own rate
     const plan = await accountFor(store.id).then((a) => (a && a.status !== "cancelled" ? planById(a.planId) : null));
-    if (plan && !store.smartCheckout) return null;
-    const bps = plan ? plan.feeBps : (await ratesFor(w)).saleFeeBps;
+    if (plan && !store.smartCheckout && store.billingOverride?.saleFeeBps == null) return null;
+    const over = store.billingOverride?.saleFeeBps;
+    const bps = over != null ? over : plan ? plan.feeBps : (await ratesFor(w)).saleFeeBps;
     const base = orderValuePaise(order);
     const fee = saleFeeFor(base, bps);
     if (fee <= 0) return null;
@@ -151,9 +152,18 @@ export async function canUse(storeId: number, type: UsageType) {
  */
 export async function chargeUsage(storeId: number, type: UsageType, refId: string, note?: string) {
   const w = await getWallet(storeId);
-  const rate = (await ratesFor(w))[USAGE_RATE_KEY[type]] ?? 0;
-  if (rate <= 0) return null;
-  const tx = await postTransaction({ walletId: w.id, type, amountPaise: -rate, refType: "message", refId, note });
+  const rate = Number((await ratesFor(w))[USAGE_RATE_KEY[type]] ?? 0);
+  if (!(rate > 0)) return null;
+  let paise = Math.round(rate);
+  if (Math.abs(rate - paise) > 1e-9) {
+    // A fraction of a paisa (e.g. 18.9): whole paise now, the rest carried to the next charge
+    const milli = Math.round(rate * 1000);
+    const r = await db.execute(sql`with old as (select usage_carry_milli as c from wallets where id = ${w.id} for update)
+      update wallets set usage_carry_milli = (old.c + ${milli}) % 1000 from old where wallets.id = ${w.id} returning ((old.c + ${milli}) / 1000)::int as paise`);
+    paise = Number((r as unknown as { rows?: { paise: number }[] }).rows?.[0]?.paise ?? (r as unknown as { paise: number }[])[0]?.paise ?? Math.floor(rate));
+    if (paise <= 0) return { chargedPaise: 0 };
+  }
+  const tx = await postTransaction({ walletId: w.id, type, amountPaise: -paise, refType: "message", refId, note });
   return tx ? { chargedPaise: Math.abs(tx.entry.amountPaise) } : null;
 }
 

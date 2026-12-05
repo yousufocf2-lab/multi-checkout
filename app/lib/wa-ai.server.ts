@@ -15,6 +15,7 @@ import { viaGrowpefy } from "./wa-alerts.server";
 import { waApproved } from "./rto.server";
 import { ownConnected, postOwn, waTo } from "./wa-own.server";
 import { WA_SLOTS, type WaMediaItem } from "./wa-media";
+import { chargeUsage } from "./wallet.server";
 import { scansFor } from "./track-page.server";
 import { SHIP_STATUS_LABELS, type ShipStatus } from "./rto-shield";
 import { payUrlFor } from "./gateways/index.server";
@@ -365,8 +366,11 @@ async function replyWithAi(storeId: number, convId: number, waMessageId: string)
   // Sends on the number the customer wrote to; Growpefy's number is charged to the store's wallet
   const out = async (body: Record<string, unknown>, log: { kind: string; body: string }) => {
     const gp = conv.line !== "own";
-    const r = gp ? await sendGrowpefy(store, conv.phone, body, "wa_reply", "Wai reply") : await postOwn(store.waOwn!, { to, ...body });
-    if (r.id) await logOutbound(store.id, conv.phone, { ...log, waMessageId: r.id, sentBy: WAI_SENDER, ...(gp ? { line: "growpefy" as const, chargedPaise: (r as { chargedPaise?: number }).chargedPaise ?? 0 } : {}) });
+    const r = gp ? await sendGrowpefy(store, conv.phone, body, "wa_ai", "Wai reply") : await postOwn(store.waOwn!, { to, ...body });
+    // Every Wai reply is charged to the wallet (on the store's own number too: Meta bills them for the message, Growpefy for Wai)
+    const charged = !r.id ? 0 : gp ? (r as { chargedPaise?: number }).chargedPaise ?? 0
+      : (await chargeUsage(store.id, "wa_ai", `wa:${r.id}`, `Wai reply to +91 ${conv.phone.slice(-10, -8)}xxxxxx${conv.phone.slice(-2)}`).catch(() => null))?.chargedPaise ?? 0;
+    if (r.id) await logOutbound(store.id, conv.phone, { ...log, waMessageId: r.id, sentBy: WAI_SENDER, chargedPaise: charged, ...(gp ? { line: "growpefy" as const } : {}) });
     return r;
   };
   // After the customer's latest order is delivered, Wai doesn't talk at all: the team handles them
