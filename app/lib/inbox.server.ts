@@ -6,7 +6,7 @@
 //  - Store can reply only after the customer has replied. Within 24 h of the customer's last message:
 //    free text (₹0.07 from the wallet). After that: the follow-up template only (₹1.50).
 import { and, desc, eq, sql } from "drizzle-orm";
-import { db, waConversations, waMessages, type Store } from "~/db.server";
+import { db, waConversations, waMessages, type Store, type WaMedia } from "~/db.server";
 import { messaging, waApproved, waReady } from "./rto.server";
 import { chargeUsage } from "./wallet.server";
 import { ownConnected, postOwn, waTo } from "./wa-own.server";
@@ -37,9 +37,18 @@ export type InboundMessage = {
   text?: { body?: string };
   button?: { text?: string; payload?: string };
   interactive?: { button_reply?: { title?: string }; list_reply?: { title?: string } };
-  image?: { caption?: string }; video?: { caption?: string }; document?: { filename?: string; caption?: string };
-  audio?: unknown; sticker?: unknown; location?: { name?: string; address?: string };
+  image?: { id?: string; mime_type?: string; caption?: string }; video?: { id?: string; mime_type?: string; caption?: string };
+  document?: { id?: string; mime_type?: string; filename?: string; caption?: string };
+  audio?: { id?: string; mime_type?: string; voice?: boolean }; sticker?: { id?: string; mime_type?: string }; location?: { name?: string; address?: string };
 };
+
+/** The media id of a photo / video / voice note / document / sticker the customer sent. */
+export function inboundMedia(msg: InboundMessage): WaMedia | null {
+  const t = msg.type;
+  if (t !== "image" && t !== "video" && t !== "audio" && t !== "document" && t !== "sticker") return null;
+  const m = msg[t] as { id?: string; mime_type?: string; filename?: string } | undefined;
+  return m?.id ? { id: m.id, type: t, ...(m.mime_type ? { mime: m.mime_type } : {}), ...(m.filename ? { filename: m.filename.slice(0, 120) } : {}) } : null;
+}
 
 export function inboundBody(msg: InboundMessage) {
   switch (msg.type) {
@@ -85,7 +94,7 @@ export async function recordInbound(msg: InboundMessage, profileName?: string) {
     if (admin && admin.lastMessageAt > conv.lastMessageAt) { await recordAdminInbound(phone, msg.id, kind, body, profileName); return null; }
   }
 
-  await db.insert(waMessages).values({ conversationId: conv.id, storeId: conv.storeId, direction: "in", kind, body: body.slice(0, 4000) || "(empty)", waMessageId: msg.id });
+  await db.insert(waMessages).values({ conversationId: conv.id, storeId: conv.storeId, direction: "in", kind, body: body.slice(0, 4000) || "(empty)", waMessageId: msg.id, media: inboundMedia(msg) });
   await db.update(waConversations).set({
     lastInboundAt: new Date(), lastMessageAt: new Date(), unread: sql`${waConversations.unread} + 1`, line: "growpefy",
     ...(profileName && !conv.name ? { name: profileName.slice(0, 80) } : {}),

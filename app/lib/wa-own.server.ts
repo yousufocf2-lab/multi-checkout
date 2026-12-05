@@ -7,7 +7,7 @@
 // - The token and app secret are kept encrypted and never sent to the browser.
 import { randomBytes } from "node:crypto";
 import { and, eq, sql } from "drizzle-orm";
-import { db, stores, waConversations, waMessages, type Store, type WaOwn } from "~/db.server";
+import { db, stores, waConversations, waMessages, type Store, type WaMedia, type WaOwn } from "~/db.server";
 import { seal, unseal } from "./couriers/common.server";
 
 const GRAPH = "https://graph.facebook.com/v23.0";
@@ -100,6 +100,7 @@ export async function disconnectOwn(store: Store) {
 }
 
 export const ownSecret = (w: WaOwn) => unseal(w.appSecret);
+export const ownToken = (w: WaOwn) => unseal(w.token);
 
 /** Live check from Meta: number name + quality. */
 export async function ownHealth(w: WaOwn) {
@@ -117,7 +118,7 @@ export async function postOwn(w: WaOwn, body: Record<string, unknown>) {
 }
 
 /** A customer wrote to the store's own number: their conversation in this store's inbox. */
-export async function recordOwnInbound(storeId: number, phone: string, waId: string, kind: string, body: string, profileName?: string) {
+export async function recordOwnInbound(storeId: number, phone: string, waId: string, kind: string, body: string, profileName?: string, media: WaMedia | null = null) {
   const [dupe] = await db.select({ id: waMessages.id }).from(waMessages).where(eq(waMessages.waMessageId, waId)).limit(1);
   if (dupe) return null; // Meta retries webhooks
   const now = new Date();
@@ -129,7 +130,7 @@ export async function recordOwnInbound(storeId: number, phone: string, waId: str
         ...(profileName ? { name: sql`case when ${waConversations.name} = '' then ${profileName.slice(0, 80)} else ${waConversations.name} end` } : {}),
       },
     }).returning();
-  await db.insert(waMessages).values({ conversationId: conv.id, storeId, direction: "in", kind, body: body.slice(0, 4000) || "(empty)", waMessageId: waId });
+  await db.insert(waMessages).values({ conversationId: conv.id, storeId, direction: "in", kind, body: body.slice(0, 4000) || "(empty)", waMessageId: waId, media });
   return conv;
 }
 

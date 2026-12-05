@@ -156,6 +156,8 @@ export const waMessages = pgTable(
     orderId: text("order_id"),
     sentBy: text("sent_by"),
     chargedPaise: integer("charged_paise").notNull().default(0),
+    /** A photo / voice note / video / document the customer sent: Meta's media id (fetched when someone opens it). */
+    media: jsonb("media").$type<WaMedia>(),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [index("wa_msg_conv_idx").on(t.conversationId, t.createdAt), index("wa_msg_wamid_idx").on(t.waMessageId)],
@@ -835,7 +837,8 @@ export type AiSettings = { on?: boolean; daily?: number; monthly?: number };
 export type CallHook = { token: string; provider: "superfone"; createdAt: string; lastAt?: string; count?: number };
 /** Wai replying to customers on the store's own WhatsApp number. */
 export type WaAi = { on: boolean; handoffMemberId: number | null; info: string; prepayPct?: number; products?: { id: string; title: string; image: string | null }[]; updatedAt?: string };
-export type ConvAi = { handoff?: { reason: string; note: string; at: string; memberId: number | null; soft?: boolean } | null; doneAt?: string };
+export type ConvAi = { handoff?: { reason: string; note: string; at: string; memberId: number | null; soft?: boolean } | null; doneAt?: string; /** A manager stopped Wai for this customer (until they turn it back on). */ blocked?: { by: string; at: string } | null };
+export type WaMedia = { id: string; type: "image" | "video" | "audio" | "document" | "sticker"; mime?: string; filename?: string };
 /** Wai talks to everyone in every store as the Growpefy founder's "digital avatar", using his own intro. */
 export type WaiAvatar = { on: boolean; name: string; intro: string; updatedAt?: string };
 

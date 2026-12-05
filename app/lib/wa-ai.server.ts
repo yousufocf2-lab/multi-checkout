@@ -16,7 +16,6 @@ import { waApproved } from "./rto.server";
 import { ownConnected, postOwn, waTo } from "./wa-own.server";
 import { WA_SLOTS, type WaMediaItem } from "./wa-media";
 import { scansFor } from "./track-page.server";
-import { deliveryBy } from "./eta.server";
 import { SHIP_STATUS_LABELS, type ShipStatus } from "./rto-shield";
 import { payUrlFor } from "./gateways/index.server";
 import { checkoutBaseUrl } from "./urls.server";
@@ -145,6 +144,23 @@ async function prepayLink(store: Store, phone: string, num: string, dryRun = fal
   return { order: o.shopifyOrderName ?? o.id, codAmount: rs(o.total), payOnlineNow: rs(offer.amount), youSave: rs(o.total - offer.amount), link: dryRun ? "(the link goes here in the real chat)" : link };
 }
 
+/** Delivery days after shipping, by where the parcel goes (dispatch from UP / Delhi). */
+const FAR = new Set(["JK", "LA", "AS", "AR", "MN", "ML", "MZ", "NL", "TR", "SK", "AN", "LD"]);
+const NEAR = new Set(["UP", "DL"]);
+const STATE_CODE: Record<string, string> = {
+  "uttar pradesh": "UP", delhi: "DL", "new delhi": "DL", "jammu and kashmir": "JK", "jammu & kashmir": "JK", ladakh: "LA", assam: "AS",
+  "arunachal pradesh": "AR", manipur: "MN", meghalaya: "ML", mizoram: "MZ", nagaland: "NL", tripura: "TR", sikkim: "SK",
+  "andaman and nicobar islands": "AN", lakshadweep: "LD",
+};
+export function deliveryWindow(c: { state?: string | null; pincode?: string | null }) {
+  const raw = String(c.state ?? "").trim();
+  let st = raw.length <= 3 ? raw.toUpperCase() : STATE_CODE[raw.toLowerCase()] ?? "";
+  const pin = String(c.pincode ?? "");
+  if (!st && /^\d{6}$/.test(pin)) st = /^11/.test(pin) ? "DL" : /^(2[0-35-8]|24[0-7]|26[0-2])/.test(pin) ? "UP" : /^1[89]/.test(pin) ? "JK" : /^7[89]/.test(pin) ? "AS" : "";
+  const [min, max] = NEAR.has(st) ? [3, 5] : FAR.has(st) ? [8, 10] : [5, 8];
+  return { min, max, text: `${min}–${max} days after it ships` };
+}
+
 function siteBase(store: Store) {
   return store.storefrontDomainStatus === "live" && store.storefrontDomain ? `https://${store.storefrontDomain}` : `https://growpefy.com/s/${store.slug}`;
 }
@@ -174,7 +190,11 @@ async function ordersFor(store: Store, phone: string) {
     // Live courier scans for the newest parcels still on the way: where it is now and the expected date
     const live = moving && i < 2 && /^delhivery/i.test(o.courier ?? "") ? await scansFor(store.id, o.courierAccountId, o.awb!).catch(() => null) : null;
     const last = live?.steps?.filter((x) => x.type !== "RT" || st === "rto_transit" || st === "rto").at(-1);
-    const edd = live?.edd ?? (o.waAlerts as { edd?: string } | null)?.edd ?? null;
+    // Courier's date, but never later than our usual window for that state (a far-off date makes people cancel)
+    const win = deliveryWindow(o.customer);
+    const cap = new Date((o.shippedAt ?? new Date()).getTime() + win.max * 86_400_000);
+    const rawEdd = live?.edd ?? (o.waAlerts as { edd?: string } | null)?.edd ?? null;
+    const edd = rawEdd && new Date(rawEdd) < cap ? rawEdd : cap.toISOString();
     return {
       order: o.shopifyOrderName ?? `#${o.id.slice(-6).toUpperCase()}`,
       placed: d(o.createdAt),
@@ -187,7 +207,7 @@ async function ordersFor(store: Store, phone: string) {
         nowAt: last?.place || undefined, lastUpdate: last ? `${last.status}${last.note ? ` — ${last.note}` : ""} (${t(last.at) ?? ""})` : undefined,
         expectedDelivery: st !== "delivered" ? d(edd) ?? undefined : undefined,
         outForDelivery: d(o.ofdAt) ?? undefined, delivered: d(o.deliveredAt) ?? undefined,
-      } : { status: "not shipped yet", estimatedDeliveryIfShippedNow: !o.cancelledAt && /^\d{6}$/.test(o.customer.pincode ?? "") ? await deliveryBy(store.id, o.customer.pincode).then((x) => (x ? `${x.by} (about ${x.days} days)` : undefined)).catch(() => undefined) : undefined },
+      } : { status: "not shipped yet", deliveryTime: o.cancelledAt ? undefined : deliveryWindow(o.customer).text },
     };
   }));
 }
@@ -216,12 +236,13 @@ WHEN THEY HESITATE (only then, and only from what's true)
 
 NEW CUSTOMER WHO WANTS TO BUY (no order in ORDERS)
 - Send the product's link from PRODUCTS ("Yahan se order kar sakte hain: <link>"); you don't take orders yourself. They can pick Cash on delivery or online payment there.
-- Gently invite them to pay online, then leave it to them: prepaid orders are dispatched first${checkoutOffer ? ` and the checkout gives *${checkoutOffer}* for online payment` : ""}. Say it once, warmly; never pressure, never say COD is bad.
+- Gently invite them to pay online once, then leave it to them (if they prefer COD, say that's perfectly fine and don't repeat): prepaid orders are dispatched first${checkoutOffer ? ` and the checkout gives *${checkoutOffer}* for online payment` : ""}. Say it once, warmly; never pressure, never say COD is bad.
 ${pct ? `- Never tell a new customer about the ${pct}% pay-online offer below (that is only for orders already placed on COD).` : ""}
 
 CUSTOMER WHO ALREADY ORDERED ON CASH ON DELIVERY (an order in ORDERS with payOnlineNowPrice)
 ${pct ? `- Most people you chat with are these. Once in the chat (after answering their first question, not in every message), offer to convert it to prepaid: "Sir, agar aap is order ko prepaid mein convert kar dein to aapko ye fayde milenge: *fast delivery* (prepaid orders pehle dispatch hote hain) aur *${pct}% extra discount*, yani ye aapko sirf *<payOnlineNowPrice>* mein padegi." Ask if they want the link.
-- If they agree (or ask for a discount / say the price is high), call send_pay_link and send the link it returns: pay karte hi isi order par amount kam ho jayega aur order paid ho jayega. If they say no, accept it happily and don't offer again.` : "- No pay-online offer is set for this store; don't mention one."}
+- If they agree (or ask for a discount / say the price is high), call send_pay_link and send the link it returns: pay karte hi isi order par amount kam ho jayega aur order paid ho jayega.
+- Offer it ONLY ONCE in the whole chat. Look at the chat history: if you already offered it, or they said no / "COD hi rakhna hai" / ignored it, NEVER bring it up again, not even indirectly. Say "Bilkul sir, COD hi rahega, koi dikkat nahi 🙏" and carry on helping. Respect their choice; never make them feel pushed.` : "- No pay-online offer is set for this store; don't mention one."}
 
 WHAT YOU MAY TALK ABOUT (only this store)
 - The PRODUCTS below, the customer's own ORDERS below, and the STORE INFO below. Nothing else.
@@ -232,9 +253,9 @@ TRUTH RULES (very important)
 - If something isn't written, say you'll confirm with the team and call tell_team with the question.
 - If the store has only one product, or the customer doesn't name one, assume they mean the first product in PRODUCTS. Use short names (e.g. "CiberModa AI-Core"), not the full title with "|".
 - Never tell the purchase price / cost price / margin, supplier, or anything internal (team, RTO, ads, other stores).
-- Policies (open box, returns, warranty, delivery): keep the exact conditions STORE INFO gives (e.g. "only if you request the delivery boy"); never widen them.
+- Policies (open box, returns, warranty, delivery): keep the exact conditions STORE INFO gives (e.g. "only if you request the delivery boy"); never widen them. Explain them politely and smartly, so the customer feels reassured, not refused.
 - Worried about fraud / empty box / "box mein kuch aur nikla to": reassure them calmly and use what STORE INFO says. If the product has a packing video in its media, send it (send_media) so they can see how the parcel looks when packed.
-- Before it ships, if they ask how many days: use estimatedDeliveryIfShippedNow ("meri jaankari ke anusaar, ship hone ke baad lagbhag N din / <date> tak").
+- Delivery time (never say more than this): Uttar Pradesh / Delhi: 3–5 days after shipping. Jammu & Kashmir, Ladakh, the North-East (Assam, Arunachal, Manipur, Meghalaya, Mizoram, Nagaland, Tripura, Sikkim), Andaman, Lakshadweep: 8–10 days. Everywhere else: 5–8 days. Say "ship hone ke baad lagbhag X–Y din". For their order use deliveryTime / expectedDelivery from ORDERS; a new customer: ask their state or pincode if needed. Never give a longer number or a far-off date.
 - If their number has no order but they give an order number, call lookup_order. Share only what it returns.
 - Order status: use ORDERS (or lookup_order) only. Answer in words, e.g. "Sir, aapka order abhi *Hyderabad* hub mein hai. Meri jaankari ke anusaar ye aapko *kal (Sat, 6 Dec)* tak mil jana chahiye." Use nowAt, status/lastUpdate and expectedDelivery (say "meri jaankari ke anusaar"; never promise). If out for delivery today, say it arrives today and to keep the phone on. Then put the trackingLink on its own last line: "Track karein: <link>". Not shipped yet: say it will ship soon (no link). No order for this number: ask for the order number.
 
@@ -273,13 +294,23 @@ async function callClaude(system: string, messages: Msg[]) {
 }
 
 export async function setHandoff(storeId: number, convId: number, reason: string, note: string, memberId: number | null, soft = false) {
-  const ai: ConvAi = { handoff: { reason, note: note.slice(0, 300), at: new Date().toISOString(), memberId, ...(soft ? { soft: true } : {}) } };
-  await db.update(waConversations).set({ ai, unread: sql`greatest(${waConversations.unread}, 1)` }).where(and(eq(waConversations.id, convId), eq(waConversations.storeId, storeId)));
+  const patch: ConvAi = { handoff: { reason, note: note.slice(0, 300), at: new Date().toISOString(), memberId, ...(soft ? { soft: true } : {}) } };
+  await db.update(waConversations).set({ ai: sql`coalesce(${waConversations.ai}, '{}'::jsonb) || ${JSON.stringify(patch)}::jsonb`, unread: sql`greatest(${waConversations.unread}, 1)` }).where(and(eq(waConversations.id, convId), eq(waConversations.storeId, storeId)));
+}
+
+/** A manager stops Wai for this customer for good (by = their name), or lets it reply again (by = null). */
+export async function setWaiBlocked(storeId: number, convId: number, by: string | null) {
+  const patch: ConvAi = { blocked: by ? { by: by.slice(0, 80), at: new Date().toISOString() } : null };
+  await db.update(waConversations).set({ ai: sql`coalesce(${waConversations.ai}, '{}'::jsonb) || ${JSON.stringify(patch)}::jsonb` }).where(and(eq(waConversations.id, convId), eq(waConversations.storeId, storeId)));
 }
 
 /** The person marks the chat done: Wai may reply again. */
 export async function clearHandoff(storeId: number, convId: number) {
-  await db.update(waConversations).set({ ai: { handoff: null, doneAt: new Date().toISOString() } }).where(and(eq(waConversations.id, convId), eq(waConversations.storeId, storeId)));
+  const patch: ConvAi = { handoff: null, doneAt: new Date().toISOString() };
+  await db.update(waConversations).set({ ai: sql`coalesce(${waConversations.ai}, '{}'::jsonb) || ${JSON.stringify(patch)}::jsonb` }).where(and(eq(waConversations.id, convId), eq(waConversations.storeId, storeId)));
+  // The customer's last message is still unanswered: Wai picks the chat up right away
+  const [last] = await db.select({ dir: waMessages.direction, wa: waMessages.waMessageId }).from(waMessages).where(eq(waMessages.conversationId, convId)).orderBy(desc(waMessages.id)).limit(1);
+  if (last?.dir === "in" && last.wa) replyWithAi(storeId, convId, last.wa).catch((e) => console.error("[wa-ai] resume:", e instanceof Error ? e.message : e));
 }
 
 /** Chats waiting for a person, for the store's team bar / inbox. */
@@ -308,14 +339,14 @@ async function lookupOrder(store: Store, num: string) {
 /** Called after a customer message on the store's own number was saved. Runs in the background. */
 export function queueWaAi(store: Store, conv: Conv, waMessageId: string) {
   // (the line is checked again after the wait, from the saved conversation)
-  if (!waAiActive(store) || (conv.ai?.handoff && !conv.ai.handoff.soft)) return;
+  if (!waAiActive(store) || conv.ai?.blocked || (conv.ai?.handoff && !conv.ai.handoff.soft)) return;
   setTimeout(() => { replyWithAi(store.id, conv.id, waMessageId).catch((e) => console.error("[wa-ai]", e instanceof Error ? e.message : e)); }, WAIT_MS).unref?.();
 }
 
 async function replyWithAi(storeId: number, convId: number, waMessageId: string) {
   const [store] = await db.select().from(stores).where(eq(stores.id, storeId)).limit(1);
   const [conv] = await db.select().from(waConversations).where(eq(waConversations.id, convId)).limit(1);
-  if (!store || !conv || !waAiActive(store) || !lineOk(store, conv.line) || (conv.ai?.handoff && !conv.ai.handoff.soft)) return;
+  if (!store || !conv || !waAiActive(store) || !lineOk(store, conv.line) || conv.ai?.blocked || (conv.ai?.handoff && !conv.ai.handoff.soft)) return;
   const recent = await db.select().from(waMessages).where(eq(waMessages.conversationId, conv.id)).orderBy(desc(waMessages.id)).limit(30);
   // Only the newest customer message triggers a reply (several quick messages → one answer)
   const lastIn = recent.find((m) => m.direction === "in");
@@ -324,7 +355,9 @@ async function replyWithAi(storeId: number, convId: number, waMessageId: string)
   const lastOut = recent.find((m) => m.direction === "out");
   if (lastOut && lastOut.id > lastIn.id) return;
   const human = recent.find((m) => m.direction === "out" && m.sentBy && m.sentBy !== WAI_SENDER && (m.kind === "text" || m.kind === "followup"));
-  if (human && Date.now() - human.createdAt.getTime() < HUMAN_QUIET_MS) return;
+  // A person replied recently: stay quiet, unless they since tapped "Done · let Wai reply"
+  const done = conv.ai?.doneAt ? new Date(conv.ai.doneAt).getTime() : 0;
+  if (human && Date.now() - human.createdAt.getTime() < HUMAN_QUIET_MS && done < human.createdAt.getTime()) return;
   if (conv.lastInboundAt && Date.now() - conv.lastInboundAt.getTime() > 23 * 3600_000) return;
 
   const cfg = waAiOf(store);

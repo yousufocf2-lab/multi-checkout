@@ -260,7 +260,7 @@ export async function sendAlertTest(store: Store, rawPhone: string) {
   ];
   const failed: string[] = [];
   // A test is a fresh start: if Wai had handed this chat to the team, let it reply again
-  await db.update(waConversations).set({ ai: { handoff: null, doneAt: new Date().toISOString() } }).where(and(eq(waConversations.storeId, store.id), eq(waConversations.phone, phone))).catch(() => {});
+  await db.update(waConversations).set({ ai: sql`coalesce(${waConversations.ai}, '{}'::jsonb) || ${JSON.stringify({ handoff: null, doneAt: new Date().toISOString() })}::jsonb` }).where(and(eq(waConversations.storeId, store.id), eq(waConversations.phone, phone))).catch(() => {});
   let sent = 0, waiting = false;
   // 0. Confirm or cancel (with the store's photo), the first message a customer gets
   if (cfg.banners?.ask && store.confirmEnabled && store.confirmWhatsapp) {

@@ -1,7 +1,7 @@
 import type { ActionFunctionArgs, LoaderFunctionArgs } from "@remix-run/node";
 import { db, stores } from "~/db.server";
 import { eq } from "drizzle-orm";
-import { inboundBody, updateStatus, type InboundMessage } from "~/lib/inbox.server";
+import { inboundBody, inboundMedia, updateStatus, type InboundMessage } from "~/lib/inbox.server";
 import { verifyMetaSignature } from "~/lib/rto.server";
 import { storeIdFromCode } from "~/lib/store-code";
 import { markWebhookSeen, normPhone, ownSecret, recordOwnInbound } from "~/lib/wa-own.server";
@@ -63,7 +63,7 @@ export async function action({ request, params }: ActionFunctionArgs) {
         const name = c.value?.contacts?.find((x) => x.wa_id === msg.from)?.profile?.name;
         const { kind, body } = inboundBody(msg);
         let conv: Awaited<ReturnType<typeof recordOwnInbound>> = null;
-        try { conv = await recordOwnInbound(s.id, phone, msg.id, kind, body, name); } catch (err) { console.error("[wa-own] inbound:", err instanceof Error ? err.message : err); }
+        try { conv = await recordOwnInbound(s.id, phone, msg.id, kind, body, name, inboundMedia(msg)); } catch (err) { console.error("[wa-own] inbound:", err instanceof Error ? err.message : err); }
         // A button on the delivery-day check (only once per message: a Meta retry is a duplicate and returns null)
         if (conv && msg.type === "button" && msg.button?.payload?.startsWith("ofd:")) {
           try { await handleCheckReply(s, phone, msg.button.payload); } catch (err) { console.error("[wa-alerts] reply:", err instanceof Error ? err.message : err); }

@@ -1,13 +1,13 @@
 import type { ActionFunctionArgs, LoaderFunctionArgs } from "@remix-run/node";
-import { HANDOFF_REASONS, clearHandoff } from "~/lib/wa-ai.server";
+import { HANDOFF_REASONS, clearHandoff, setWaiBlocked } from "~/lib/wa-ai.server";
 import { json } from "@remix-run/node";
-import { Link, useFetcher, useLoaderData, useRevalidator, useSearchParams } from "@remix-run/react";
+import { Link, useFetcher, useLoaderData, useParams, useRevalidator, useSearchParams } from "@remix-run/react";
 import { and, asc, desc, eq, ilike, inArray, or, sql } from "drizzle-orm";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Icon } from "~/components/Icons";
 import { Spinner } from "~/components/ui";
 import { db, orders, waConversations, waMessages } from "~/db.server";
-import { requireStore, requireViewer } from "~/lib/auth.server";
+import { can, requireStore, requireViewer } from "~/lib/auth.server";
 import { WINDOW_MS, sendFollowup, sendReply, storeConversation, windowOpen } from "~/lib/inbox.server";
 import { messaging, waReady } from "~/lib/rto.server";
 import { ownConnected } from "~/lib/wa-own.server";
@@ -40,7 +40,8 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
   let active = null as null | {
     id: number; name: string; phone: string; line: string; lastInboundAt: string | null; open: boolean; closesAt: string | null; since: string;
     handoff: { reason: string; note: string; at: string; soft: boolean } | null;
-    messages: { id: number; direction: string; kind: string; body: string; status: string | null; sentBy: string | null; charged: number; at: string }[];
+    blocked: { by: string; at: string } | null;
+    messages: { id: number; direction: string; kind: string; body: string; status: string | null; sentBy: string | null; charged: number; at: string; media: string | null }[];
     orders: { id: string; name: string; total: number; at: string; state: string; ship: string | null }[];
   };
   if (cid) {
@@ -57,15 +58,17 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
       active = {
         id: c.id, name: c.name, phone: c.phone, line: c.line, since: c.createdAt.toISOString(),
         handoff: c.ai?.handoff ? { reason: HANDOFF_REASONS[c.ai.handoff.reason] ?? "Needs a person", note: c.ai.handoff.note, at: c.ai.handoff.at, soft: Boolean(c.ai.handoff.soft) } : null,
+        blocked: c.ai?.blocked ?? null,
         lastInboundAt: c.lastInboundAt?.toISOString() ?? null, open: windowOpen(c.lastInboundAt),
         closesAt: c.lastInboundAt ? new Date(c.lastInboundAt.getTime() + WINDOW_MS).toISOString() : null,
-        messages: msgs.map((x) => ({ id: x.id, direction: x.direction, kind: x.kind, body: x.body, status: x.status, sentBy: x.sentBy, charged: x.chargedPaise, at: x.createdAt.toISOString() })),
+        messages: msgs.map((x) => ({ id: x.id, direction: x.direction, kind: x.kind, body: x.body, status: x.status, sentBy: x.sentBy, charged: x.chargedPaise, at: x.createdAt.toISOString(), media: x.media?.id ? x.media.type : null })),
         orders: ords.map((o) => ({ id: o.id, name: o.name || `#${o.id.slice(-6).toUpperCase()}`, total: o.total, at: o.at.toISOString(), state: o.cancelledAt && !o.awb ? "Cancelled" : o.ship ? SHIP_STATUS_LABELS[o.ship as ShipStatus] ?? "Shipped" : o.cancelledAt ? "Cancelled" : o.shippedAt ? "Shipped" : o.status === "paid" ? "Paid" : "COD", ship: o.ship })),
       };
     }
   }
   const w = store.waOwn ?? {};
   return json({
+    canBlockWai: can(viewer, "settings"), waiOn: Boolean(store.waAi?.on),
     storeId: store.id, ready: waReady(m) || own, own, ownPhone: own ? (w.displayPhone || "") : "",
     followupReady: Boolean(m.waFollowupTemplate), ownFollowupReady: Boolean(w.followupTemplate),
     price: { reply: rates.waReply ?? 7, followup: rates.waFollowup ?? 150 },
@@ -85,6 +88,13 @@ export async function action({ request, params }: ActionFunctionArgs) {
   const conv = Number(fd.get("conversation"));
   // A person finished a chat Wai handed over: Wai may answer this customer again
   if (fd.get("intent") === "handoffDone") { await clearHandoff(store.id, conv); return json({ ok: true }); }
+  // Managers: stop Wai for this customer for good, or let it reply again
+  if (fd.get("intent") === "waiBlock" || fd.get("intent") === "waiUnblock") {
+    if (!can(viewer, "settings")) return json({ ok: false, error: "Only a manager can do this" }, { status: 403 });
+    const who = viewer.role === "admin" ? (viewer.staff?.name ?? "Growpefy") : (viewer.member?.name ?? viewer.name);
+    await setWaiBlocked(store.id, conv, fd.get("intent") === "waiBlock" ? who : null);
+    return json({ ok: true });
+  }
   const by = viewer.role === "admin" ? (viewer.staff ? `${viewer.staff.name} (Growpefy)` : "Growpefy admin") : (viewer.member?.name ?? viewer.name);
   const r = fd.get("intent") === "followup" ? await sendFollowup(store, conv, by) : await sendReply(store, conv, String(fd.get("text") ?? ""), by);
   return json(r, { status: r.ok ? 200 : 400 });
@@ -314,7 +324,19 @@ function Thread({ d, onBack, onInfo, showInfo }: { d: D; onBack: () => void; onI
         <button type="button" onClick={onInfo} title="Customer details" aria-label="Customer details" aria-pressed={showInfo}
           className={`grid h-9 w-9 place-items-center rounded-lg transition ${showInfo ? "xl:bg-pine-tint xl:text-pine" : ""} text-ink-soft hover:bg-paper hover:text-ink`}><Icon name="user" className="h-[18px] w-[18px]" /></button>
       </header>
-      {a.handoff && (
+      {d.waiOn && (a.blocked ? (
+        <div className="flex shrink-0 flex-wrap items-center gap-3 border-b border-rule bg-paper px-4 py-2">
+          <img src="/wai-96.png" alt="" className="h-5 w-5 rounded-md opacity-60" />
+          <p className="min-w-0 flex-1 text-[12.5px] text-ink-soft">Wai is off for this customer · stopped by {a.blocked.by}</p>
+          {d.canBlockWai && <button type="button" disabled={busy} onClick={() => send.submit({ intent: "waiUnblock", conversation: String(a.id) }, { method: "post" })} className="btn-secondary h-8 shrink-0 px-3 text-[12.5px]">Turn Wai back on</button>}
+        </div>
+      ) : d.canBlockWai ? (
+        <div className="flex shrink-0 justify-end border-b border-rule px-4 py-1">
+          <button type="button" disabled={busy} onClick={() => { if (confirm("Stop Wai for this customer? Wai won't reply to them until a manager turns it back on.")) send.submit({ intent: "waiBlock", conversation: String(a.id) }, { method: "post" }); }}
+            className="text-[12px] font-medium text-ink-soft underline-offset-2 hover:text-ink hover:underline">Stop Wai for this customer</button>
+        </div>
+      ) : null)}
+      {a.handoff && !a.blocked && (
         <div className="flex shrink-0 flex-wrap items-center gap-3 border-b border-[#f3c9bf] bg-[#fff3f0] px-4 py-2.5">
           <img src="/wai-96.png" alt="" className="h-6 w-6 rounded-md" />
           <div className="min-w-0 flex-1 text-[12.5px]">
@@ -347,6 +369,7 @@ function Thread({ d, onBack, onInfo, showInfo }: { d: D; onBack: () => void; onI
                         {m.kind === "template" ? "Order message" : m.kind === "auto" ? "Automatic reply" : "Follow-up"}
                       </p>
                     )}
+                    {m.media && <MediaView msgId={m.id} type={m.media} />}
                     <p className="whitespace-pre-wrap break-words">{m.body}</p>
                     <p className="mt-0.5 flex items-center justify-end gap-1 text-[10.5px] text-[#667781]">
                       {out && m.sentBy && <span className="max-w-[140px] truncate">{m.sentBy} ·</span>}
@@ -486,4 +509,17 @@ function Ticks({ s }: { s: string | null }) {
   }
   if (s === "sent") return <svg viewBox="0 0 12 12" className="h-3 w-3 shrink-0 text-[#8696a0]" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-label="Sent"><path d="M1.5 6.5l3 3 6-7.5" /></svg>;
   return null;
+}
+
+/** A photo / voice note / video / document the customer sent, loaded from WhatsApp when the chat is open. */
+function MediaView({ msgId, type }: { msgId: number; type: string }) {
+  const { id } = useParams();
+  const src = `/store/${id}/inbox/media/${msgId}`;
+  const [failed, setFailed] = useState(false);
+  if (failed) return <p className="mb-1 text-[12px] text-ink-faint">This file is no longer available on WhatsApp.</p>;
+  if (type === "image" || type === "sticker")
+    return <a href={src} target="_blank" rel="noreferrer"><img src={src} alt="Photo from the customer" loading="lazy" onError={() => setFailed(true)} className="mb-1 max-h-72 max-w-full rounded-lg object-contain" /></a>;
+  if (type === "audio") return <audio controls preload="none" src={src} onError={() => setFailed(true)} className="mb-1 h-10 w-64 max-w-full" />;
+  if (type === "video") return <video controls preload="metadata" src={src} onError={() => setFailed(true)} className="mb-1 max-h-72 max-w-full rounded-lg" />;
+  return <a href={src} target="_blank" rel="noreferrer" className="mb-1 inline-flex items-center gap-1 text-[13px] font-medium text-pine underline">Open the file</a>;
 }
