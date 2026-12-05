@@ -67,7 +67,7 @@ export default function Design() {
             {PRESETS.map((p) => {
               const th = { ...DEFAULT_THEME, ...p.t };
               return (
-                <button key={p.name} type="button" onClick={() => { setT({ ...t, ...DEFAULT_THEME, ...p.t, announcement: t.announcement, prepaidButtonText: t.prepaidButtonText, codButtonText: t.codButtonText, upsellTitle: t.upsellTitle, trustText: t.trustText, blocks: t.blocks, layout: t.layout, upsellPlacement: t.upsellPlacement, showEmail: t.showEmail }); setBrand(p.brand); }}
+                <button key={p.name} type="button" onClick={() => { setT({ ...t, ...DEFAULT_THEME, ...p.t, announcement: t.announcement, prepaidButtonText: t.prepaidButtonText, codButtonText: t.codButtonText, upsellTitle: t.upsellTitle, trustText: t.trustText, blocks: t.blocks, layout: t.layout, upsellPlacement: t.upsellPlacement, showEmail: t.showEmail, payFirst: t.payFirst }); setBrand(p.brand); }}
                   className="flex items-center gap-2 rounded-lg border border-rule-strong bg-surface px-3 py-2 text-sm hover:border-ink/40">
                   <span className="flex -space-x-1" aria-hidden>
                     {[th.bgColor, th.surfaceColor, th.buttonColor || p.brand, th.textColor].map((c, i) => <span key={i} className="h-4 w-4 rounded-full border border-black/10" style={{ background: c }} />)}
@@ -166,6 +166,12 @@ export default function Design() {
               <input name="prepaidButtonText" value={t.prepaidButtonText} maxLength={40} onChange={(e) => set("prepaidButtonText", e.target.value)} className="input" /><span className="hint">{"{amount}"} shows the total</span></label>
             <label className="block"><span className="label">COD button</span>
               <input name="codButtonText" value={t.codButtonText} maxLength={40} onChange={(e) => set("codButtonText", e.target.value)} className="input" /></label>
+            <label className="block sm:col-span-2"><span className="label">Payment method shown first</span>
+              <select name="payFirst" value={t.payFirst} onChange={(e) => set("payFirst", e.target.value as CheckoutTheme["payFirst"])} className="input">
+                <option value="prepaid">Pay online</option>
+                <option value="cod">Cash on Delivery</option>
+                <option value="partial">Partial COD (pay a part now)</option>
+              </select><span className="hint">Shown at the top and selected when the checkout opens. If it is off or not allowed for an order, the next method is selected.</span></label>
             <label className="block sm:col-span-2"><span className="label">Trust line</span>
               <input name="trustText" value={t.trustText} maxLength={140} onChange={(e) => set("trustText", e.target.value)} className="input" /></label>
           </div>

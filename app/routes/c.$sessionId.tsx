@@ -3,7 +3,7 @@ import { json, redirect, redirectDocument } from "@remix-run/node";
 import { Form, isRouteErrorResponse, useActionData, type ClientActionFunctionArgs, useFetcher, useLoaderData, useNavigation, useRouteError, type ShouldRevalidateFunction } from "@remix-run/react";
 import { isNetworkError, reportCrash } from "~/lib/crash-report";
 import { and, asc, desc, eq, sql } from "drizzle-orm";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import { MetaPixel } from "~/components/MetaPixel";
 import { Spinner } from "~/components/ui";
 import { BrandLoader } from "~/components/Brand";
@@ -619,7 +619,9 @@ export default function Checkout() {
   const autoAdvanceRequestedPhone = useRef<string | null>(null);
 
   const [c, setC] = useState<OrderCustomer>(EMPTY);
-  const [method, setMethod] = useState<PaymentMethod>(pay.prepaid.on ? "prepaid" : "cod");
+  // The store picks which method shows first and is selected (Checkout design); then the usual order
+  const methodOrder = [theme.payFirst, ...(["prepaid", "cod", "partial"] as const).filter((m) => m !== theme.payFirst)] as PaymentMethod[];
+  const [method, setMethod] = useState<PaymentMethod>(methodOrder.find((m) => (m === "prepaid" ? pay.prepaid.on : m === "cod" ? store.codEnabled !== false : pay.partial?.on)) ?? (pay.prepaid.on ? "prepaid" : "cod"));
   const [coupon, setCoupon] = useState<CouponRule | null>(null);
   const [couponInput, setCouponInput] = useState("");
   const [couponError, setCouponError] = useState<string | null>(null);
@@ -794,7 +796,7 @@ export default function Checkout() {
   const codAvailable = usable("cod");
   useEffect(() => {
     if (usable(method)) return;
-    const next = (["prepaid", "cod", "partial"] as const).find(usable);
+    const next = methodOrder.find(usable);
     if (next) setMethod(next);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [shows.prepaid, shows.cod, shows.partial, codBlocked, partialBlocked, method]);
@@ -1156,22 +1158,26 @@ export default function Checkout() {
     <Card title="Payment">
       {tipBox}
       <div className="space-y-3" role="radiogroup" aria-label="Payment method">
+        {methodOrder.map((m) => m === "prepaid" ? <Fragment key={m}>
         {shows.prepaid && (
           <PayOption selected={method === "prepaid"} onSelect={() => !limitReasons.prepaid && setMethod("prepaid")} disabled={Boolean(limitReasons.prepaid)} title="Pay online" subtitle={limitReasons.prepaid ?? "UPI, cards, net banking, wallets"}
             badge={badgeFor(prepaid)} highlight={prepaid.paymentFee === 0} amount={prepaid.total}
             note={<>{codAvailable && prepaid.total < cod.total && <>{formatINR(cod.total - prepaid.total)} less than COD</>}{bestBank > 0 && <>{codAvailable && prepaid.total < cod.total ? ". " : ""}Bank offers can save up to {formatINR(bestBank)} more</>}</>} />
         )}
+        </Fragment> : m === "cod" ? <Fragment key={m}>
         {(shows.cod || showUnavailableCod) && (
           <PayOption selected={method === "cod"} onSelect={() => codAvailable && setMethod("cod")} disabled={!codAvailable}
             title="Cash on Delivery" subtitle={limitReasons.cod ?? (showUnavailableCod ? "Not available right now" : codBlocked ? codStatus?.message ?? "" : "Pay when your order arrives")}
             alert={limitReasons.cod ? undefined : showUnavailableCod ? pay.codUnavailable.message : undefined}
             badge={codAvailable ? badgeFor(cod) : null} amount={cod.total} />
         )}
+        </Fragment> : <Fragment key={m}>
         {shows.partial && advance != null && (
           <PayOption selected={method === "partial"} onSelect={() => !partialBlocked && !limitReasons.partial && setMethod("partial")}
             title="Partial COD" subtitle={limitReasons.partial ?? (partialBlocked ? codStatus?.partial.message ?? "" : `Pay ${formatINR(advance)} now, ${formatINR(partial.total - advance)} on delivery`)}
             disabled={partialBlocked || Boolean(limitReasons.partial)} badge={partialBlocked || limitReasons.partial ? null : badgeFor(partial)} highlight={partial.paymentFee === 0} amount={partial.total} />
         )}
+        </Fragment>)}
         {noMethod && <p className="rounded-lg bg-amber-50 px-3 py-2 text-sm text-amber-900">No payment method is available for this cart. Please contact the store.</p>}
       </div>
       {orderBlocked && codStatus?.message && <p className="mt-3 rounded-lg bg-red-50 px-3 py-2 text-sm text-red-800" role="alert">{codStatus.message}</p>}

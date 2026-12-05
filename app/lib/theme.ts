@@ -39,6 +39,7 @@ export type CheckoutTheme = {
   trustText: string;
   prepaidButtonText: string; // "Pay {amount}" — {amount} is replaced
   codButtonText: string;
+  payFirst: "prepaid" | "cod" | "partial"; // payment method shown first and selected when the checkout opens
 };
 
 export const DEFAULT_THEME: CheckoutTheme = {
@@ -69,6 +70,7 @@ export const DEFAULT_THEME: CheckoutTheme = {
   trustText: "Payments are encrypted and processed by PayU", // "PayU" is swapped for the store's primary gateway at checkout
   prepaidButtonText: "Pay {amount}",
   codButtonText: "Place order, {amount}",
+  payFirst: "prepaid",
 };
 
 export const FONTS: Record<CheckoutTheme["font"], { label: string; css: string; google?: string }> = {
@@ -151,6 +153,7 @@ export function resolveTheme(raw: unknown): CheckoutTheme {
     trustText: text(t.trustText, d.trustText) || d.trustText,
     prepaidButtonText: text(t.prepaidButtonText, d.prepaidButtonText, 40) || d.prepaidButtonText,
     codButtonText: text(t.codButtonText, d.codButtonText, 40) || d.codButtonText,
+    payFirst: pick(t.payFirst, ["prepaid", "cod", "partial"] as const, d.payFirst),
   };
 }
 
