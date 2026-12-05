@@ -569,3 +569,17 @@ export async function fetchShopifyCustomers(store: Store, opts: { after?: string
     })),
   };
 }
+
+/** Products for Wai (WhatsApp assistant) on a Shopify store: the chosen ones, or the newest active ones. */
+export async function productsForAi(store: Store, ids: string[]) {
+  type N = { id: string; title: string; handle: string; onlineStoreUrl: string | null; description: string; status?: string;
+    variants: { nodes: { title: string; price: string; compareAtPrice: string | null; availableForSale: boolean }[] } };
+  const F = `id title handle onlineStoreUrl description(truncateAt: 1800) variants(first: 20) { nodes { title price compareAtPrice availableForSale } }`;
+  const nodes: N[] = ids.length
+    ? (await adminGraphql<{ nodes: (N | null)[] }>(store, `query($ids: [ID!]!) { nodes(ids: $ids) { ... on Product { ${F} status } } }`, { ids: ids.map((id) => `gid://shopify/Product/${id}`) })).nodes.filter((n): n is N => Boolean(n?.id) && n!.status !== "ARCHIVED")
+    : (await adminGraphql<{ products: { nodes: N[] } }>(store, `{ products(first: 15, query: "status:active", sortKey: CREATED_AT, reverse: true) { nodes { ${F} } } }`)).products.nodes;
+  return nodes.map((p) => ({
+    id: numId(p.id), title: p.title, handle: p.handle, url: p.onlineStoreUrl, description: p.description,
+    variants: p.variants.nodes.map((v) => ({ name: v.title === "Default Title" ? "" : v.title, pricePaise: rupeesToPaise(v.price) ?? 0, mrpPaise: rupeesToPaise(v.compareAtPrice), inStock: v.availableForSale })),
+  }));
+}

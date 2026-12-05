@@ -16,6 +16,7 @@ import { waApproved } from "./rto.server";
 import { ownConnected, postOwn, waTo } from "./wa-own.server";
 import { WA_SLOTS, type WaMediaItem } from "./wa-media";
 import { chargeUsage } from "./wallet.server";
+import { productsForAi } from "./shopify.server";
 import { scansFor } from "./track-page.server";
 import { SHIP_STATUS_LABELS, type ShipStatus } from "./rto-shield";
 import { payUrlFor } from "./gateways/index.server";
@@ -103,6 +104,17 @@ async function productsFor(store: Store) {
     .where(and(eq(catalogItems.storeId, store.id), eq(catalogItems.status, "active"),
       picked.length ? sql`(${catalogItems.id}::text in (${list}) or regexp_replace(coalesce(${catalogItems.sourceId}, ''), '\D', '', 'g') in (${list}))` : undefined))
     .orderBy(desc(catalogItems.createdAt)).limit(picked.length ? 20 : 15);
+  // A Shopify store whose products live in Shopify (not in Growpefy's catalogue): read them from Shopify
+  if (!items.length && store.shopDomain) {
+    const sp = await productsForAi(store, picked).catch((e) => { console.error("[wa-ai] shopify products:", e instanceof Error ? e.message : e); return []; });
+    if (sp.length) return sp.map((p) => ({
+      id: p.id, title: p.title, link: p.url || productLink(store, p.handle),
+      variants: p.variants.map((v) => ({ name: v.name, price: rs(v.pricePaise), mrp: rs(v.mrpPaise), inStock: v.inStock })),
+      description: p.description.slice(0, 1800), media: [] as { key: string; type: string; name: string; when: string }[],
+    }));
+  }
+  // The picked products aren't in this store's catalogue (e.g. removed): the newest products instead
+  if (!items.length && picked.length) items.push(...await db.select().from(catalogItems).where(and(eq(catalogItems.storeId, store.id), eq(catalogItems.status, "active"))).orderBy(desc(catalogItems.createdAt)).limit(15));
   if (!items.length) return [];
   const rank = (i: typeof items[number]) => { const k = picked.indexOf(String(i.id)); return k >= 0 ? k : picked.indexOf(String(i.sourceId ?? "").replace(/\D/g, "")); };
   if (picked.length) items.sort((x, y) => rank(x) - rank(y));
