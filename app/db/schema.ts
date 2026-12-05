@@ -1155,7 +1155,9 @@ export const metaRecharges = pgTable(
 /** Charges in paise; saleFeeBps is basis points of the order total (100 = 1%). */
 export type WalletRates = { saleFeeBps: number; otp: number; waConfirm: number; waTracking: number; waPromo: number; waReply?: number; waFollowup?: number; waRecovery?: number; /** Wai (AI) reply on WhatsApp; may be a fraction of a paisa */ waAi?: number };
 /** Super admin per-store billing: subscription a month (for P&L) and a sale fee % that replaces the plan's. */
-export type BillingOverride = { subscriptionPaise?: number; /** first day the subscription applies (YYYY-MM-DD) */ subscriptionFrom?: string; saleFeeBps?: number };
+export type BillingOverride = { subscriptionPaise?: number; /** first day the subscription applies (YYYY-MM-DD) */ subscriptionFrom?: string; saleFeeBps?: number;
+  /** P&L counts every OTP / message from day one at the store's current rates (instead of what the wallet charged) */ pnlFromCounts?: boolean;
+  /** No server (Railway) bill in the P&L */ noHosting?: boolean };
 export type MessagingSettings = {
   msg91AuthKey?: string; msg91TemplateId?: string;
   // MSG91 OTP Widget (works without DLT): widget ID + token auth, verified server-side with the auth key

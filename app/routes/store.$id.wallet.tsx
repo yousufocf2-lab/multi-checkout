@@ -59,7 +59,7 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
 
   return json({
     storeId: store.id,
-    storeName: store.name,
+    storeName: store.name, billingOverride: store.billingOverride ?? {},
     dropship,
     account: account ? { planId: account.planId, status: account.status, startedAt: account.startedAt.toISOString(), nextInvoiceAt: account.nextInvoiceAt.toISOString(), creditPaise: account.creditPaise, creditGstPaise: account.creditGstPaise, legacyDebtPaise: account.legacyDebtPaise, planName: plan?.name ?? account.planId } : null,
     plans: PLANS,
@@ -171,9 +171,24 @@ export async function action({ request, params }: ActionFunctionArgs) {
         const num = (k: string) => (s(k) === "" ? null : Number(s(k)));
         const pct = num("saleFeePct");
         if (pct != null) o.saleFeeBps = Math.round(pct * 100);
-        for (const k of ["otp", "waConfirm", "waTracking", "waPromo", "waReply", "waFollowup"]) { const v = num(k); if (v != null) o[k] = Math.round(v * 100); }
+        // ₹ → paise, a tenth of a paisa allowed (₹0.189 = 18.9 paise)
+        const paise = (v: number) => Math.round(v * 1000) / 10;
+        for (const k of ["otp", "waReply", "waAi"]) { const v = num(k); if (v != null) o[k] = paise(v); }
+        // One price for every template message (confirmation, tracking, promo, follow-up, abandoned cart)
+        const tpl = num("waTemplate");
+        if (tpl != null) for (const k of ["waConfirm", "waTracking", "waPromo", "waFollowup", "waRecovery"]) o[k] = paise(tpl);
         if (Object.values(o).some((v) => !Number.isFinite(v) || v < 0)) return fail("Rates must be 0 or more");
         await db.update(wallets).set({ rates: Object.keys(o).length ? o : null, updatedAt: new Date() }).where(eq(wallets.id, w.id));
+        if (viewer.role === "admin") {
+          const sub = num("subscription");
+          const over = { ...(store.billingOverride ?? {}) };
+          if (sub == null) delete over.subscriptionPaise; else over.subscriptionPaise = Math.round(sub * 100);
+          if (s("subscriptionFrom")) over.subscriptionFrom = s("subscriptionFrom"); else delete over.subscriptionFrom;
+          if (pct != null) over.saleFeeBps = Math.round(pct * 100); else delete over.saleFeeBps;
+          over.pnlFromCounts = fd.get("pnlFromCounts") === "1";
+          over.noHosting = fd.get("noHosting") === "1";
+          await db.update(stores).set({ billingOverride: over }).where(eq(stores.id, store.id));
+        }
         return json({ ok: Object.keys(o).length ? "Special rates saved for this store" : "This store now uses the default rate card", error: null, field: intent });
       }
     }
@@ -662,17 +677,20 @@ function AdminPanel({ d }: { d: D }) {
           {[
             ["saleFeePct", "Sale fee (%)", o.saleFeeBps != null ? o.saleFeeBps / 100 : "", def.saleFeeBps / 100],
             ["otp", "OTP (₹)", o.otp != null ? o.otp / 100 : "", def.otp / 100],
-            ["waConfirm", "WA confirmation (₹)", o.waConfirm != null ? o.waConfirm / 100 : "", def.waConfirm / 100],
-            ["waTracking", "WA tracking (₹)", o.waTracking != null ? o.waTracking / 100 : "", def.waTracking / 100],
-            ["waPromo", "WA promotional (₹)", o.waPromo != null ? o.waPromo / 100 : "", def.waPromo / 100],
-            ["waReply", "Inbox reply (₹)", o.waReply != null ? o.waReply / 100 : "", (def.waReply ?? 7) / 100],
-            ["waFollowup", "Inbox follow-up (₹)", o.waFollowup != null ? o.waFollowup / 100 : "", (def.waFollowup ?? 150) / 100],
+            ["waTemplate", "WhatsApp template message (₹)", o.waConfirm != null ? o.waConfirm / 100 : "", def.waConfirm / 100],
+            ["waReply", "Team's inbox reply (₹)", o.waReply != null ? o.waReply / 100 : "", (def.waReply ?? 7) / 100],
+            ["waAi", "Wai reply (₹)", o.waAi != null ? o.waAi / 100 : "", (def.waAi ?? 18.9) / 100],
+            ["subscription", "Subscription a month, for P&L (₹)", d.billingOverride.subscriptionPaise != null ? d.billingOverride.subscriptionPaise / 100 : "", "plan"],
           ].map(([name, label, val, ph]) => (
             <label key={name as string} className="flex items-center justify-between gap-3 text-sm">
               <span className="text-ink-soft">{label}</span>
               <input name={name as string} defaultValue={val as string} placeholder={`Default ${ph}`} inputMode="decimal" className="input num w-32 py-1.5 text-right" />
             </label>
           ))}
+          <label className="flex items-center justify-between gap-3 text-sm"><span className="text-ink-soft">Subscription from (P&L)</span>
+            <input name="subscriptionFrom" type="date" defaultValue={d.billingOverride.subscriptionFrom ?? ""} className="input w-40 py-1.5" /></label>
+          <label className="flex items-start gap-2 text-sm"><input type="checkbox" name="pnlFromCounts" value="1" defaultChecked={Boolean(d.billingOverride.pnlFromCounts)} className="mt-0.5 h-4 w-4 accent-[rgb(var(--brand))]" />P&L: count every OTP and message from day one at these rates</label>
+          <label className="flex items-start gap-2 text-sm"><input type="checkbox" name="noHosting" value="1" defaultChecked={Boolean(d.billingOverride.noHosting)} className="mt-0.5 h-4 w-4 accent-[rgb(var(--brand))]" />No server (Railway) bill in the P&L</label>
           <SubmitButton intent="rates" className="btn-secondary w-full" busyText="Saving">Save rates</SubmitButton>
         </Form>
       </div>

@@ -6,7 +6,8 @@
 //   Salaries – each member's salary on each day of the range (from their salary history) + incentives earned
 //   Revenue  – delivered orders only (RTO / in-transit earn nothing yet)
 import { and, eq, gte, inArray, isNotNull, lt, sql } from "drizzle-orm";
-import { db, incentiveRules, orders, stores, wallets, walletTransactions, type PackItem, type PackSet, type Store } from "~/db.server";
+import { db, incentiveRules, orders, stores, usageBills, waMessages, wallets, walletTransactions, type PackItem, type PackSet, type Store } from "~/db.server";
+import { ratesFor } from "./wallet.server";
 import { accountFor } from "./subscription-billing.server";
 import { planById } from "./plans";
 import { incentives, istDay, orderProductCost, packingCost, productCosts, salaryBook, salaryFor } from "./costs.server";
@@ -62,9 +63,38 @@ async function growpefyCosts(store: Store, from: Date, to: Date, days: number) {
   const sum = (f: (t: string) => boolean) => -rows.filter((x) => f(x.type)).reduce((a, x) => a + Number(x.paise), 0);
   // A store that pays no sale fee (override 0) never shows one, whatever the ledger holds
   const saleFees = store.billingOverride?.saleFeeBps === 0 ? 0 : Math.max(0, sum((t) => t === "sale_fee" || t === "refund_reversal"));
-  const otp = Math.max(0, sum((t) => t === "otp" || t === "otp_moved"));
-  const whatsapp = Math.max(0, sum((t) => t.startsWith("wa_")));
-  const hosting = Math.max(0, sum((t) => t === "hosting"));
+  const over = store.billingOverride ?? {};
+  let otp = Math.max(0, sum((t) => t === "otp" || t === "otp_moved"));
+  let whatsapp = Math.max(0, sum((t) => t.startsWith("wa_")));
+  if (over.pnlFromCounts) {
+    // Every OTP and message from day one at the store's current rates (not what the wallet charged then)
+    const [wr] = await db.select().from(wallets).where(eq(wallets.storeId, store.id)).limit(1);
+    const rates = wr ? await ratesFor(wr) : null;
+    const otpRows = (await db.execute(sql`select (select count(*) from checkout_otps where store_id = ${store.id} and created_at >= ${from.toISOString()}::timestamptz and created_at < ${to.toISOString()}::timestamptz)
+      + (select count(*) from customer_otps where store_id = ${store.id} and channel = 'phone' and created_at >= ${from.toISOString()}::timestamptz and created_at < ${to.toISOString()}::timestamptz) as n`)) as unknown as { n: number }[] | { rows: { n: number }[] };
+    const otpN = Number((Array.isArray(otpRows) ? otpRows[0]?.n : otpRows.rows?.[0]?.n) ?? 0);
+    const [m] = await db.select({
+      tpl: sql<number>`count(*) filter (where ${waMessages.kind} in ('template', 'followup'))::int`,
+      wai: sql<number>`count(*) filter (where ${waMessages.sentBy} = 'Wai')::int`,
+      reply: sql<number>`count(*) filter (where ${waMessages.kind} = 'text' and coalesce(${waMessages.sentBy}, '') not in ('Wai', ''))::int`,
+    }).from(waMessages).where(and(eq(waMessages.storeId, store.id), eq(waMessages.direction, "out"), isNotNull(waMessages.waMessageId), gte(waMessages.createdAt, from), lt(waMessages.createdAt, to)));
+    otp = Math.round(otpN * Number(rates?.otp ?? 0));
+    whatsapp = Math.round((m?.tpl ?? 0) * Number(rates?.waConfirm ?? 0) + (m?.wai ?? 0) * Number(rates?.waAi ?? 0) + (m?.reply ?? 0) * Number(rates?.waReply ?? 0));
+  }
+  // Server (Railway) bills belong to the month they cover, whenever they were paid
+  let hosting = 0;
+  if (!over.noHosting) {
+    const bills = await db.select().from(usageBills).where(and(eq(usageBills.storeId, store.id), sql`${usageBills.status} <> 'draft'`,
+      sql`${usageBills.periodStart} < ${to.toISOString().slice(0, 10)}::date`, sql`${usageBills.periodEnd} >= ${from.toISOString().slice(0, 10)}::date`));
+    const dayMs = 86_400_000;
+    for (const b of bills) {
+      const total = (b.lines ?? []).reduce((a, l) => a + (l.amountPaise ?? 0), 0);
+      const bs = new Date(`${b.periodStart}T00:00:00+05:30`).getTime(), be = new Date(`${b.periodEnd}T00:00:00+05:30`).getTime() + dayMs;
+      const overlap = Math.max(0, Math.min(be, to.getTime()) - Math.max(bs, from.getTime()));
+      if (be > bs) hosting += (total * overlap) / (be - bs);
+    }
+    hosting = Math.round(hosting);
+  }
   const acc = await accountFor(store.id).catch(() => null);
   const monthly = store.billingOverride?.subscriptionPaise ?? (acc && acc.status !== "cancelled" ? (planById(acc.planId)?.monthlyRupees ?? 0) * 100 : 0);
   // Each calendar month in the range gets its share (a whole month = the full monthly price), from the start day on

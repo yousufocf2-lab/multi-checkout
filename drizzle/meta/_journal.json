@@ -743,6 +743,13 @@
       "when": 1797170000000,
       "tag": "0105_zavli_sub_from",
       "breakpoints": true
+    },
+    {
+      "idx": 106,
+      "version": "7",
+      "when": 1797180000000,
+      "tag": "0106_fusion_own_costs",
+      "breakpoints": true
     }
   ]
 }
