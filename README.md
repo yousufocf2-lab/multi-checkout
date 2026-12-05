@@ -1,111 +1,152 @@
 # Growpefy
 
-One checkout for many Shopify stores. Remix + Postgres on Railway, mobile-first, in English.
+Growpefy is a D2C growth platform for Indian online stores. It gives one admin panel for many stores:
+a fast mobile-first checkout, full storefront websites, orders and shipping, COD/RTO control,
+WhatsApp with an AI salesman (Wai), ads reporting, a prepaid wallet and P&L.
 
-## Logins
-- **Super admin**: email `admin` (or `ADMIN_EMAIL`) + `ADMIN_PASSWORD`. Sees every store and the Store owners page.
-- **Store owners**: sign up at `/signup` (turn off with `ALLOW_SIGNUP=false`) or get an account from the super admin.
-  Owners only see and manage their own stores.
+Stack: **Remix (Vite) + Express**, **Postgres with Drizzle**, Tailwind. Hosted on Railway.
+Repo: <https://github.com/yousufocf2-lab/multi-checkout> (deploys from `main`).
 
-## Features
-- Overview dashboard (all stores or one): revenue, orders, prepaid vs COD, AOV, checkout conversion,
-  ad spend, ROAS, cost per order, top products, recent orders. Today by default; any range or All time.
-- Store-wide online/COD discount plus product-specific discounts.
-- Coupons for all products or selected products.
-- "You may also like" products at checkout (chosen products or newest).
-- COD rules: a phone that has paid online can only pay online afterwards; after a COD order the same phone
-  waits 6 hours (configurable up to 1 year) before COD again. Online payment is always open.
+---
 
+## What it does
 
-Ek checkout, multiple Shopify stores. Remix + Postgres (Railway), mobile-first.
+### Checkout
+- One-page or 3-step checkout (mobile → address → payment), opened from a Shopify theme, a WooCommerce site
+  or a Growpefy storefront.
+- Payment methods: **Pay online**, **Cash on Delivery**, **Partial COD** (pay a part now).
+  The store chooses which method shows first and is selected (Checkout design → "Payment method shown first").
+- Online / COD discounts, coupons, bank offers, upsells ("You may also like"), tipping, free gifts.
+- OTP verification (MSG91), saved addresses, pincode → city/state lookup.
+- Checkout design: colours, fonts, logo, section order, button text, presets, live preview.
+- Prices are always re-read on the server; the price sent by the browser is never trusted.
+- COD prepaid offer: COD orders can be converted to prepaid later through a pay link.
 
-- Prepaid aur COD pe alag discount (store-wise %, default 70% / 10%)
-- Coupons: % ya flat, min cart, max cap, prepaid/COD-only, stack ya replace, usage limit, start/end (IST)
-- Bank offers: PayU Offer Engine ke `offer_key` se — PayU card check karke discount lagata hai
-- Koi order/quantity limit ya COD blocking nahi
-- Prices hamesha Shopify se server pe dobara padhe jaate hain (browser se aaya price use nahi hota)
-- PayU reverse-hash + amount verify, duplicate callback safe
-- Shopify order fail ho toh admin → Orders → "Retry push"
+### Payment gateways (`app/lib/gateways`)
+PayU, Cashfree, Razorpay, PhonePe, Paytm, Easebuzz, CCAvenue.
+- Every payment is verified with the gateway (callback, webhook and re-check) before the order changes.
+- Keys are tested on save; masked keys (`****…`) are rejected.
+- A store can take online payments through another store's gateway account (no keys needed on the borrowing store).
 
-## Railway pe deploy
+### Stores and storefronts
+- Shopify (OAuth app, order push, product sync), WooCommerce (`wordpress/growpefy-woocommerce` plugin)
+  and native Growpefy storefronts (themes, pages, menus, custom domains via Cloudflare).
+- Copy a full website from one store to another.
+- Store PIN lock, team members with roles, collaborators.
 
-1. GitHub pe repo push karo.
-2. Railway project → **+ New → Database → PostgreSQL**.
-3. **+ New → GitHub repo** → ye repo. Service ke Variables:
-   - `DATABASE_URL` = `${{Postgres.DATABASE_URL}}`
-   - `APP_URL` = `https://<service-domain>` (Settings → Networking → Generate domain, ya custom domain)
-   - `ADMIN_PASSWORD` = strong password
-   - `SESSION_SECRET` = lamba random string
-   - `ADMIN_EMAIL` (optional, default `admin`) and `ALLOW_SIGNUP` (optional, `false` to stop self sign-up)
-4. Deploy. Har start pe migrations apne aap chalte hain.
-5. `https://<APP_URL>/login` kholo (purana `/admin` link bhi yahin aata hai).
+### Orders, shipping, RTO
+- Orders list with filters, edit, notes, tags, calls, follow-ups, abandoned checkout recovery.
+- Couriers: Delhivery, Shiprocket and others (`app/lib/couriers`). Labels (single, batch, marketplace),
+  invoices, auto-ship, tracking page, NDR / out-for-delivery calls and tickets.
+- COD rules, blocklist, RTO Shield and risk scoring.
+- Remittance and COD settlement tracking.
 
-## Store connect karna
+### WhatsApp and Wai
+- Growpefy's shared WhatsApp number, or the store's own number (Meta Cloud API, own WABA).
+- Template alerts (order confirm with Confirm / Cancel buttons, shipped, delivered, recovery…);
+  "Create all templates" for own numbers.
+- Inbox with customer photos, videos and voice notes.
+- **Wai**: an AI salesman that answers customers in their own language and script, looks up orders,
+  gives delivery windows by state, sends pay links and the prepaid offer. Managers can stop or turn Wai back on
+  per customer; staff hand-offs resume Wai when they finish.
 
-1. **Shopify app** banao — Partner Dashboard (partners.shopify.com) → Apps → Create app (manually):
-   - **App URL**: `https://APP_URL/shopify/install`
-   - **Allowed redirection URL**: `https://APP_URL/shopify/callback`
-   - Distribution: **Custom distribution** → apne store ka `xyz.myshopify.com` daalo
-   - Scopes: `app/lib/scopes.ts` wali poori list (Install tab mein copy button bhi hai)
-   - Client ID + Client secret copy karo
-2. Admin → **Connect store** → details + Client ID/secret bharo → **Install** tab → **Connect with Shopify**
-   (ya Partner wala install link kholo) → permission approve karo → **Test connection**.
-   Purana `shpat_` token ho toh woh bhi seedha chalega.
-3. Install tab ka script `theme.liquid` mein `</body>` se pehle paste karo:
-   ```html
-   <script src="https://APP_URL/embed.js?store=SLUG" defer></script>
-   ```
-   Cart "Checkout" aur "Buy it now" button apne aap yahan aayenge.
-   Custom button: `data-cx-checkout` attribute, ya `Growpefy.go()` / `Growpefy.buyNow(variantId, qty)` (purana `MultiCheckout.*` bhi chalta hai).
-4. PayU key/salt daalo → Install tab → **Test PayU**. Mode **Test** rakh ke ek prepaid + ek COD test order karo.
+### Ads and analytics
+- Meta (Facebook) ads: spend, ROAS, real cost per order, campaign/day breakdown; Pixel + Conversions API.
+- Google Ads reporting.
+- Overview dashboard, compare stores, sales rank, team reports.
 
-## Shipping
-Store → Shipping tab. Rates by order value, state or pincode prefix, and payment method. A state/pincode rate
-beats an all-India rate; among matches the cheapest wins; no match = free. Every Shopify order gets a shipping line.
+### Money
+- Prepaid wallet per store: usage charges (OTP, WhatsApp templates, Wai replies, sale fees) with
+  fractional-paise carry. Platform rates in `app/lib/wallet.ts`; per-store special rates on the store's Wallet page.
+- Billing override per store (subscription, sale fee, P&L from counts, no hosting).
+- **P&L** (`app/lib/pnl.server.ts`): revenue, product/shipping/ad costs and Growpefy costs
+  (sale fees, OTP, WhatsApp, hosting by bill period, monthly subscription). Month picker on the P&L page.
+- Super-admin: wallets, recharges, plans, usage bills, dropshipping (Shipnex).
 
-## PayU webhooks
-Webhook URL: `https://<checkout domain>/payu/webhook` — add it in PayU for payment success, failure and refund.
-Every webhook is re-checked with PayU's verify / refund APIs before an order changes, so a closed browser
-still ends in a confirmed order. Stuck "awaiting payment" orders are also re-checked when the order page
-reloads, and from Orders → Details → "Check payment with PayU".
+---
 
-## Orders, abandoned checkouts, compare
-- Dashboard → Orders: every store's orders (Paid / COD tags, refunds) and an Abandoned checkouts tab
-  with WhatsApp / call / recovery link.
-- Dashboard → Compare stores: up to 4 stores side by side.
+## Project layout
 
-## Facebook / Meta (har store ka alag)
+```
+app/
+  routes/        Remix routes
+    c.$sessionId.tsx      the checkout
+    store.$id.*           store admin pages (orders, payments, design, whatsapp, wallet, P&L…)
+    dashboard.*           super-admin / owner dashboard pages
+    s.$slug.* sfhost.*    storefront
+    api.* webhooks.* payu.* proxy.*   integrations and callbacks
+  lib/           server logic (*.server.ts) and shared helpers
+    gateways/    payment gateway adapters
+    couriers/    courier adapters
+  components/    UI components
+  db/schema.ts   Drizzle schema
+drizzle/         SQL migrations + meta/_journal.json
+scripts/migrate.mjs   runs pending migrations on every start
+server.mjs       Express server
+wordpress/       WooCommerce plugin
+```
 
-1. Business Settings → **Users → System users** → system user banao (Admin).
-2. **Assign assets**: ad account (Manage/View performance) aur pixel/dataset (Manage) do.
-3. **Generate token** → permissions: `ads_read`, `ads_management`, `business_management` → token copy karo.
-4. Admin → store **Settings → Facebook / Meta**: Ad account ID (sirf digits), token, Pixel ID → Save.
-5. **Install** tab → **Test Facebook**.
+---
 
-Isse milta hai:
-- **Facebook Ads** page: spend, cost per purchase (Meta), real cost per order (checkout ke actual orders se), ROAS,
-  CTR/CPC/CPM, day-wise aur campaign-wise data, prepaid balance, lifetime spend, recharges/billing.
-- Checkout pe **InitiateCheckout** + **Purchase** pixel, aur server-side **Conversions API** Purchase
-  (same `event_id` = order id, toh double count nahi hota). COD pe Purchase bhejna setting se on/off.
-
-Recharge history Meta API pe har account ke liye available nahi hoti — na mile toh page pe note dikhega.
-
-## Bank offers
-
-PayU dashboard → Offers mein offer banao (bank/BIN rules wahin set hote hain), uski key admin → Bank offers mein daalo.
-Bina key ke offer sirf checkout pe dikhega, apply nahi hoga. Bank ka logo / "partnership" wording tabhi jab actual tie-up ho.
-
-## Local dev
+## Run locally
 
 ```bash
-cp .env.example .env   # values bharo
+cp .env.example .env     # fill in the values
 npm install
-npm run build && npm start   # ya: npm run dev
+npm run dev              # or: npm run build && npm start
 ```
-Schema badlo → `npm run db:generate` → naya SQL `drizzle/` mein commit karo.
+
+`npm start` runs the migrations first, then starts the server. Node 20+.
+
+## Migrations
+
+Migrations are hand-written SQL:
+
+1. Add `drizzle/NNNN_short_name.sql` (next number after the last file).
+2. Add a matching entry to `drizzle/meta/_journal.json`.
+3. Update `app/db/schema.ts` if columns change.
+
+They run automatically on deploy.
+
+## Before committing
+
+```bash
+npx tsc --noEmit
+npm run build
+```
+
+## Deploy (Railway)
+
+- Service builds with `npm run build` and starts with `npm start` (`railway.json`); health check `/healthz`.
+- Push to `main` → Railway deploys. Check the deploy logs and the live site after each push.
+
+## Environment variables
+
+Required:
+
+| Variable | What it is |
+|---|---|
+| `DATABASE_URL` | Postgres connection string |
+| `APP_URL` | Public URL of the app |
+| `ADMIN_PASSWORD` | Super-admin password (`ADMIN_EMAIL` optional, default `admin`) |
+| `SESSION_SECRET` | Long random string for sessions |
+
+Optional, by feature:
+
+- **Checkout / domains**: `CHECKOUT_DOMAIN`, `CLOUDFLARE_API_TOKEN`, `CF_PROXY_KEY`, `ALLOW_SIGNUP`, `SESSION_IDLE_MINUTES`
+- **OTP (MSG91)**: `MSG91_AUTH_KEY`, `MSG91_WIDGET_ID`, `MSG91_TOKEN_AUTH`, `MSG91_OTP_TEMPLATE_ID`, `MSG91_OTP_LENGTH`
+- **WhatsApp (shared number)**: `WA_ACCESS_TOKEN`, `WA_PHONE_NUMBER_ID`, `WA_APP_SECRET`, `WA_VERIFY_TOKEN`,
+  `WA_CONFIRM_TEMPLATE`, `WA_FOLLOWUP_TEMPLATE`, `WA_RECOVERY_TEMPLATE`, `META_API_VERSION`
+- **AI**: `AI_PROVIDER`, `AI_MODEL`, `AI_STORES`, `ANTHROPIC_API_KEY`, `GEMINI_API_KEY`, `GEMINI_MODEL`
+- **Platform payments (wallet recharges)**: `PLATFORM_PAYU_KEY`, `PLATFORM_PAYU_SALT`, `PLATFORM_PAYU_MODE`
+- **Email**: `RESEND_API_KEY`, `MAIL_FROM`, `STORE_MAIL_FROM`, `EMAIL_TEST_MODE`, `ADMIN_NOTIFY_EMAIL`, `ADMIN_NOTIFY_PHONE`
+- **Media storage (S3)**: `MEDIA_S3_BUCKET`, `MEDIA_S3_ENDPOINT`, `MEDIA_S3_REGION`, `MEDIA_S3_KEY`, `MEDIA_S3_SECRET`
+- **Google**: `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `GOOGLE_ADS_*`, `GOOGLE_SITE_VERIFICATION`, `BING_SITE_VERIFICATION`
+- **Couriers / calls**: `DELHIVERY_BASE_URL`, `ORDER_CALL_PROVIDERS`
+- **Demo**: `DEMO_PASSWORD`
 
 ## Notes
 
-- Shopify/PayU secrets DB mein plain text hain — DB ko public mat karo (Railway private networking use karo).
-- `orderCreate` + client-credentials grant Shopify API `2025-07` ke hisaab se likhe hain; pehla real test order zaroor check karo.
-- PayU `net_amount_debit` se bank discount nikalta hai — test mode mein ek offer wala payment karke verify karo.
+- Store gateway keys and tokens live in the database: keep Postgres private (Railway private networking).
+- Customers never see the words "Shopify" or "Railway" in checkout or messages.
+- No fake content in stores: no made-up coupons, counters or countdowns.
