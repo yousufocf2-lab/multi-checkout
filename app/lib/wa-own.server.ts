@@ -24,7 +24,7 @@ export function normPhone(raw: string | undefined) {
 }
 export const waTo = (phone: string) => (phone.length === 10 ? `91${phone}` : phone);
 
-type Graph = { error?: { message?: string; code?: number } } & Record<string, unknown>;
+type Graph = { error?: { message?: string; code?: number; error_subcode?: number; error_user_msg?: string } } & Record<string, unknown>;
 async function graph(path: string, token: string, init?: { method?: string; body?: unknown }) {
   const res = await fetch(`${GRAPH}/${path}`, {
     method: init?.method ?? "GET",
@@ -33,11 +33,12 @@ async function graph(path: string, token: string, init?: { method?: string; body
     signal: AbortSignal.timeout(12_000),
   });
   const j = (await res.json().catch(() => ({}))) as Graph;
-  return { ok: res.ok && !j.error, j, error: j.error?.message ?? (res.ok ? null : `WhatsApp error ${res.status}`) };
+  const e = j.error;
+  return { ok: res.ok && !e, j, error: e ? `${e.error_user_msg || e.message || "WhatsApp error"}${e.code ? ` (#${e.code}${e.error_subcode ? `/${e.error_subcode}` : ""})` : ""}` : res.ok ? null : `WhatsApp error ${res.status}` };
 }
 
 /** Checks the details with Meta, subscribes the app to the number's messages and saves everything. */
-export async function connectOwn(store: Store, input: { phoneNumberId: string; wabaId: string; token: string; appSecret: string }) {
+export async function connectOwn(store: Store, input: { phoneNumberId: string; wabaId: string; token: string; appSecret: string; pin?: string }) {
   const phoneNumberId = input.phoneNumberId.replace(/\D/g, "");
   let wabaId = input.wabaId.replace(/\D/g, "");
   const prev = store.waOwn ?? {};
@@ -48,8 +49,19 @@ export async function connectOwn(store: Store, input: { phoneNumberId: string; w
   if (!token) return { ok: false as const, error: "Enter the permanent access token" };
   if (!/^[a-f0-9]{32}$/i.test(appSecret)) return { ok: false as const, error: "The app secret is 32 letters and numbers (Meta app → App settings → Basic)" };
 
-  const num = await graph(`${phoneNumberId}?fields=display_phone_number,verified_name,quality_rating`, token);
+  const num = await graph(`${phoneNumberId}?fields=display_phone_number,verified_name,quality_rating,platform_type,status,account_mode,code_verification_status`, token);
   if (!num.ok) return { ok: false as const, error: `Meta didn't accept these details: ${num.error}` };
+  console.log(`[wa-own] store ${store.id}: number ${phoneNumberId} platform ${num.j.platform_type} status ${num.j.status} mode ${num.j.account_mode} code ${num.j.code_verification_status}`);
+  // A number added in Business Manager must be registered for the Cloud API before it can send (two-step PIN)
+  const pin = (input.pin ?? "").replace(/\D/g, "");
+  if (pin) {
+    if (pin.length !== 6) return { ok: false as const, error: "The two-step verification PIN is 6 digits" };
+    const reg = await graph(`${phoneNumberId}/register`, token, { method: "POST", body: { messaging_product: "whatsapp", pin } });
+    console.log(`[wa-own] store ${store.id}: register ${reg.ok ? "ok" : reg.error}`);
+    if (!reg.ok) return { ok: false as const, error: `Meta didn't register the number for sending: ${reg.error}. Use the number's two-step verification PIN (WhatsApp Manager → Phone numbers → ⚙ → Two-step verification).` };
+  } else if (num.j.platform_type && num.j.platform_type !== "CLOUD_API") {
+    return { ok: false as const, error: `This number isn't registered to send through the Cloud API yet (Meta says: ${String(num.j.platform_type)}). Enter its 6-digit two-step verification PIN below and press Save & check; we'll register it.` };
+  }
   // Which WhatsApp accounts this token may manage (Meta lists them per permission)
   const dbg = await graph(`debug_token?input_token=${encodeURIComponent(token)}`, token);
   const scopes = ((dbg.j.data as { granular_scopes?: { scope: string; target_ids?: string[] }[] } | undefined)?.granular_scopes ?? []);

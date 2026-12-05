@@ -91,7 +91,7 @@ export async function action({ request, params }: ActionFunctionArgs) {
     if (intent === "ownConnect") {
       const r = await connectOwn(store, {
         phoneNumberId: String(fd.get("phoneNumberId") ?? ""), wabaId: String(fd.get("wabaId") ?? ""),
-        token: String(fd.get("token") ?? ""), appSecret: String(fd.get("appSecret") ?? ""),
+        token: String(fd.get("token") ?? ""), appSecret: String(fd.get("appSecret") ?? ""), pin: String(fd.get("pin") ?? ""),
       });
       return r.ok ? res(`Connected ${r.w.verifiedName || ""} ${r.w.displayPhone || ""}. Your inbox is now in the main menu.`.replace(/\s+/g, " ")) : res(null, r.error);
     }
@@ -426,6 +426,8 @@ function OwnNumber({ d, msg }: { d: D; msg: (f: string) => React.ReactNode }) {
                 <input name="token" type="password" className="input" placeholder={o.hasToken ? "Saved · leave empty to keep" : "EAAG…"} required={!o.hasToken} /></label>
               <label className="block"><span className="mb-1 block text-xs font-medium text-ink-soft">App secret</span>
                 <input name="appSecret" type="password" className="input" placeholder={o.hasSecret ? "Saved · leave empty to keep" : "32 letters and numbers"} required={!o.hasSecret} /></label>
+              <label className="block"><span className="mb-1 block text-xs font-medium text-ink-soft">Two-step verification PIN (only if asked)</span>
+                <input name="pin" inputMode="numeric" maxLength={6} className="input" placeholder="6 digits, to register the number for sending" autoComplete="off" /></label>
             </div>
             <p className="text-xs text-ink-faint">The token and app secret are stored encrypted and are never shown again. Meta bills your WhatsApp account directly for messages from your number.</p>
             <div className="flex gap-2">
