@@ -60,13 +60,26 @@ async function growpefyCosts(store: Store, from: Date, to: Date, days: number) {
   const rows = w ? await db.select({ type: walletTransactions.type, paise: sql<number>`sum(${walletTransactions.amountPaise})::bigint` }).from(walletTransactions)
     .where(and(eq(walletTransactions.walletId, w.id), gte(walletTransactions.createdAt, from), lt(walletTransactions.createdAt, to))).groupBy(walletTransactions.type) : [];
   const sum = (f: (t: string) => boolean) => -rows.filter((x) => f(x.type)).reduce((a, x) => a + Number(x.paise), 0);
-  const saleFees = Math.max(0, sum((t) => t === "sale_fee" || t === "refund_reversal"));
+  // A store that pays no sale fee (override 0) never shows one, whatever the ledger holds
+  const saleFees = store.billingOverride?.saleFeeBps === 0 ? 0 : Math.max(0, sum((t) => t === "sale_fee" || t === "refund_reversal"));
   const otp = Math.max(0, sum((t) => t === "otp" || t === "otp_moved"));
   const whatsapp = Math.max(0, sum((t) => t.startsWith("wa_")));
   const hosting = Math.max(0, sum((t) => t === "hosting"));
   const acc = await accountFor(store.id).catch(() => null);
   const monthly = store.billingOverride?.subscriptionPaise ?? (acc && acc.status !== "cancelled" ? (planById(acc.planId)?.monthlyRupees ?? 0) * 100 : 0);
-  const subscription = Math.round((monthly * days * 12) / 365);
+  // Each calendar month in the range gets its share (a whole month = the full monthly price), from the start day on
+  const startDay = store.billingOverride?.subscriptionFrom ?? null;
+  let subscription = 0;
+  if (monthly) {
+    for (let d = new Date(from); d < to; d = new Date(d.getTime() + 86_400_000)) {
+      const ist = new Date(d.getTime() + 5.5 * 3600_000);
+      const day = ist.toISOString().slice(0, 10);
+      if (startDay && day < startDay) continue;
+      const inMonth = new Date(Date.UTC(ist.getUTCFullYear(), ist.getUTCMonth() + 1, 0)).getUTCDate();
+      subscription += monthly / inMonth;
+    }
+    subscription = Math.round(subscription);
+  }
   return { saleFees, otp, whatsapp, hosting, subscription, monthly, total: saleFees + otp + whatsapp + hosting + subscription };
 }
 

@@ -736,6 +736,13 @@
       "when": 1797160000000,
       "tag": "0104_new_wa_rates",
       "breakpoints": true
+    },
+    {
+      "idx": 105,
+      "version": "7",
+      "when": 1797170000000,
+      "tag": "0105_zavli_sub_from",
+      "breakpoints": true
     }
   ]
 }

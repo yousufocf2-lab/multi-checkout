@@ -263,7 +263,6 @@ export default function Inbox() {
       </div>
       {!d.own && (
         <p className="px-1 text-[11.5px] text-ink-faint">
-          Replies within 24 hours of the customer's last message cost {rupees(d.price.reply)}; after that, a follow-up costs {rupees(d.price.followup)}. Charged from your wallet.
           Connect your own WhatsApp number in settings to reply from it.
         </p>
       )}
@@ -413,14 +412,13 @@ function Thread({ d, onBack, onInfo, showInfo }: { d: D; onBack: () => void; onI
             </div>
             <p className="mt-1.5 flex flex-wrap items-center gap-x-2 px-1 text-[11px] text-ink-faint">
               <span>Enter to send · Shift + Enter for a new line</span>
-              {!ownLine && <span>· {rupees(d.price.reply)} per reply</span>}
             </p>
           </div>
         ) : (
           <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl bg-paper px-3.5 py-3">
             <p className="flex items-start gap-2 text-[12.5px] text-ink-soft"><Icon name="clock" className="mt-0.5 h-4 w-4 shrink-0" />It's been over 24 hours since the customer's last message. WhatsApp only allows an approved follow-up now.</p>
             {followOk
-              ? <button type="button" disabled={busy} onClick={() => send.submit({ intent: "followup", conversation: String(a.id) }, { method: "post" })} className="btn-primary shrink-0">{busy ? <Spinner /> : ownLine ? "Send follow-up" : `Send follow-up · ${rupees(d.price.followup)}`}</button>
+              ? <button type="button" disabled={busy} onClick={() => send.submit({ intent: "followup", conversation: String(a.id) }, { method: "post" })} className="btn-primary shrink-0">{busy ? <Spinner /> : "Send follow-up"}</button>
               : ownLine ? <Link to="../whatsapp" relative="path" className="shrink-0 text-xs font-semibold text-pine hover:underline">Add a follow-up template</Link>
                 : <span className="text-[11px] text-ink-faint">Follow-up isn't set up yet</span>}
           </div>
