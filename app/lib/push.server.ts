@@ -5,6 +5,7 @@
 import { createSign } from "node:crypto";
 import { and, eq, gt, inArray, isNotNull, isNull, lte } from "drizzle-orm";
 import { db, orders, pushTokens, stores, teamMembers } from "~/db.server";
+import { channelFor, prefsWithDefaults, type SoundKind } from "./notify-prefs";
 
 type Account = { project_id: string; client_email: string; private_key: string };
 let account: Account | null | undefined;
@@ -38,7 +39,7 @@ async function accessToken() {
   return access.token;
 }
 
-export type Push = { title: string; body: string; link?: string; channel?: "orders" | "deliveries" | "alerts"; tag?: string };
+export type Push = { title: string; body: string; link?: string; channel?: string; tag?: string };
 
 async function sendOne(token: string, p: Push, bearer: string, project: string) {
   const r = await fetch(`https://fcm.googleapis.com/v1/projects/${project}/messages:send`, {
@@ -46,7 +47,7 @@ async function sendOne(token: string, p: Push, bearer: string, project: string) 
     body: JSON.stringify({ message: {
       token, notification: { title: p.title, body: p.body },
       data: { link: p.link ?? "/dashboard" },
-      android: { priority: "HIGH", notification: { channel_id: p.channel ?? "orders", sound: "default", tag: p.tag, color: "#0B5D4B", icon: "ic_stat_growpefy" } },
+      android: { priority: "HIGH", notification: { channel_id: p.channel ?? "o_chime", tag: p.tag, color: "#0B5D4B", icon: "ic_stat_growpefy", notification_priority: "PRIORITY_MAX", visibility: "PUBLIC" } },
     } }),
   });
   if (r.ok) return true;
@@ -67,11 +68,36 @@ export async function pushTo(tokens: string[], p: Push) {
   return n;
 }
 
-/** Push to a member (their installs) or, with memberId null, to the owner's own installs. */
+type TokenRow = { token: string; memberId: number | null; prefs: unknown };
+/** Sends a push of a kind to these installs, each on the channel of its own chosen sound (or the quiet one). */
+export async function pushKind(rows: TokenRow[], kind: SoundKind, p: Omit<Push, "channel">) {
+  const by = new Map<string, string[]>();
+  for (const r of rows) {
+    const ch = channelFor(kind, prefsWithDefaults(r.prefs as never, r.memberId != null));
+    by.set(ch, [...(by.get(ch) ?? []), r.token]);
+  }
+  let n = 0;
+  for (const [channel, tokens] of by) n += await pushTo(tokens, { ...p, channel });
+  return n;
+}
+
+/** Urgent alert to a member (their installs) or, with memberId null, to the owner's own installs. */
 export async function pushToPeople(userId: number, memberId: number | null, p: Push) {
-  const rows = await db.select({ token: pushTokens.token }).from(pushTokens)
+  const rows = await db.select({ token: pushTokens.token, memberId: pushTokens.memberId, prefs: pushTokens.prefs }).from(pushTokens)
     .where(and(eq(pushTokens.userId, userId), memberId == null ? isNull(pushTokens.memberId) : eq(pushTokens.memberId, memberId)));
-  return pushTo(rows.map((r) => r.token), p);
+  const want = rows.filter((r) => prefsWithDefaults(r.prefs, r.memberId != null).alerts);
+  return pushKind(want, "alert", p);
+}
+
+/** This install's settings (only for the account it belongs to). */
+export async function tokenPrefs(token: string, userId: number, memberId: number | null) {
+  const [t] = await db.select().from(pushTokens).where(and(eq(pushTokens.token, token), eq(pushTokens.userId, userId), memberId == null ? isNull(pushTokens.memberId) : eq(pushTokens.memberId, memberId))).limit(1);
+  return t ?? null;
+}
+export async function saveTokenPrefs(token: string, userId: number, memberId: number | null, prefs: unknown) {
+  const p = prefsWithDefaults(prefs as never, memberId != null);
+  const done = await db.update(pushTokens).set({ prefs: p }).where(and(eq(pushTokens.token, token), eq(pushTokens.userId, userId), memberId == null ? isNull(pushTokens.memberId) : eq(pushTokens.memberId, memberId))).returning({ token: pushTokens.token });
+  return done.length > 0 ? p : null;
 }
 
 export async function savePushToken(token: string, userId: number, memberId: number | null, platform: string) {
@@ -89,6 +115,8 @@ const inr = (p: number) => "₹" + Math.round(p / 100).toLocaleString("en-IN");
 const who = (c: { firstName?: string | null; lastName?: string | null; city?: string | null } | null) =>
   [[c?.firstName, c?.lastName].filter(Boolean).join(" ") || "Customer", c?.city].filter(Boolean).join(", ");
 const what = (items: { title: string; quantity?: number }[]) => items.map((l) => l.title.split("|")[0].trim()).join(", ").slice(0, 90);
+
+const t0 = (id: string) => `/dashboard/orders/${id}`;
 
 async function tick(since: Date, until: Date) {
   const cols = { id: orders.id, storeId: orders.storeId, name: orders.shopifyOrderName, customer: orders.customer, total: orders.total, items: orders.items,
@@ -116,21 +144,24 @@ async function tick(since: Date, until: Date) {
   for (const o of placed) {
     const s = storeOf.get(o.storeId);
     if (!s?.ownerId) continue;
-    const to = tokens.filter((t) => t.userId === s.ownerId && (t.memberId == null || (memberOf.get(t.memberId)?.active && (!memberOf.get(t.memberId)!.storeIds || memberOf.get(t.memberId)!.storeIds!.includes(s.id)))));
+    const to = tokens.filter((t) => t.userId === s.ownerId && prefsWithDefaults(t.prefs, t.memberId != null).orders
+      && (t.memberId == null || (memberOf.get(t.memberId)?.active && (!memberOf.get(t.memberId)!.storeIds || memberOf.get(t.memberId)!.storeIds!.includes(s.id)))));
     const name = o.name ?? `#${o.id.slice(-6).toUpperCase()}`;
-    const p = (member: boolean): Push => ({ title: `🛒 New order ${name} · ${inr(o.total)}`, body: `${who(o.customer)} · ${o.paymentMethod === "cod" ? "COD" : "Prepaid"} · ${s.name}\n${what(o.items)}`,
-      link: member ? "/dashboard/calls" : `/dashboard/orders/${o.id}`, channel: "orders", tag: `o${o.id}` });
-    await pushTo(to.filter((t) => t.memberId == null).map((t) => t.token), p(false));
-    await pushTo(to.filter((t) => t.memberId != null).map((t) => t.token), p(true));
+    const p = (member: boolean) => ({ title: `🛒 New order ${name} · ${inr(o.total)}`, body: `${who(o.customer)} · ${o.paymentMethod === "cod" ? "COD" : "Prepaid"} · ${s.name}\n${what(o.items)}`,
+      link: member ? "/dashboard/calls" : `/dashboard/orders/${o.id}`, tag: `o${o.id}` });
+    await pushKind(to.filter((t) => t.memberId == null), "order", p(false));
+    await pushKind(to.filter((t) => t.memberId != null), "order", p(true));
   }
   for (const o of delivered) {
     const s = storeOf.get(o.storeId);
     if (!s?.ownerId) continue;
     const name = o.name ?? `#${o.id.slice(-6).toUpperCase()}`;
-    const owner = tokens.filter((t) => t.userId === s.ownerId && t.memberId == null).map((t) => t.token);
-    const caller = tokens.filter((t) => t.userId === s.ownerId && t.memberId != null && (t.memberId === o.assignedTo || (o.callBy && memberOf.get(t.memberId)?.name.toLowerCase() === o.callBy.toLowerCase()))).map((t) => t.token);
-    await pushTo(owner, { title: `🎉 Delivered ${name} · ${inr(o.total)}`, body: `${who(o.customer)} · ${s.name}\n${what(o.items)}`, link: `/dashboard/orders/${o.id}`, channel: "deliveries", tag: `d${o.id}` });
-    await pushTo(caller, { title: `🎉 Your order got delivered! ${name}`, body: `${who(o.customer)} · ${inr(o.total)}. Your incentive just grew.`, link: "/dashboard/my-pay", channel: "deliveries", tag: `d${o.id}` });
+    const mineOf = (t: (typeof tokens)[number]) => t.memberId != null && (t.memberId === o.assignedTo || (!!o.callBy && memberOf.get(t.memberId)?.name.toLowerCase() === o.callBy.toLowerCase()));
+    const inStore = (t: (typeof tokens)[number]) => t.memberId == null || (!!memberOf.get(t.memberId)?.active && (!memberOf.get(t.memberId)!.storeIds || memberOf.get(t.memberId)!.storeIds!.includes(s.id)));
+    const wants = (t: (typeof tokens)[number]) => { const d = prefsWithDefaults(t.prefs, t.memberId != null).deliveries; return d === "all" ? inStore(t) : d === "mine" ? mineOf(t) : false; };
+    const rows = tokens.filter((t) => t.userId === s.ownerId && wants(t));
+    await pushKind(rows.filter((t) => !mineOf(t)), "delivered", { title: `🎉 Delivered ${name} · ${inr(o.total)}`, body: `${who(o.customer)} · ${s.name}\n${what(o.items)}`, link: t0(o.id), tag: `d${o.id}` });
+    await pushKind(rows.filter(mineOf), "delivered", { title: `🎉 Your order got delivered! ${name}`, body: `${who(o.customer)} · ${inr(o.total)}. Your incentive just grew.`, link: "/dashboard/my-pay", tag: `d${o.id}` });
   }
 }
 

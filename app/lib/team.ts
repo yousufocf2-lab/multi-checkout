@@ -111,6 +111,7 @@ function needFor(scope: Scope, path: string): Need {
   if (p.startsWith("/dashboard/orders")) return "orders";
   if (p === "/dashboard/calls") return "confirm|abandoned_calls|ofd_calls"; // Order confirmation, all stores
   if (p.startsWith("/dashboard/my-pay")) return "open"; // own pay, breaks and leave
+  if (p === "/dashboard/app-settings") return "open"; // own notification sounds
   if (p === "/dashboard/attendance") return "team";
   if (p === "/dashboard/ads" || p === "/dashboard/compare") return "ads";
   if (p.startsWith("/dashboard/wallet/")) return "billing";

@@ -1,6 +1,7 @@
 // Live alerts on every dashboard page: a toast (and a phone/desktop notification when allowed) for every new order,
 // and a confetti blast for every delivery. Polls /api/feed every 20s.
 import { useEffect, useRef, useState } from "react";
+import { inQuiet, prefsWithDefaults, soundUrl, type NotifyPrefs } from "~/lib/notify-prefs";
 
 type Ev = { key: string; kind: "order" | "delivered"; at: string; store: string; name: string; customer: string; amount: number; items: string; mine: boolean };
 type Toast = Ev & { id: number };
@@ -8,20 +9,16 @@ type Toast = Ev & { id: number };
 const inr = (p: number) => "₹" + Math.round(p / 100).toLocaleString("en-IN");
 const PREF = "gp-live-notify";
 
-function chime(kind: Ev["kind"]) {
-  try {
-    const Ctx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
-    const ctx = new Ctx();
-    const notes = kind === "delivered" ? [523.25, 659.25, 783.99, 1046.5] : [880, 1174.66];
-    notes.forEach((f, i) => {
-      const o = ctx.createOscillator(), g = ctx.createGain();
-      o.type = "triangle"; o.frequency.value = f;
-      const t = ctx.currentTime + i * 0.11;
-      g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(0.18, t + 0.02); g.gain.exponentialRampToValueAtTime(0.0001, t + 0.35);
-      o.connect(g).connect(ctx.destination); o.start(t); o.stop(t + 0.4);
-    });
-    setTimeout(() => void ctx.close(), 1500);
-  } catch { /* no sound */ }
+function prefsNow(): NotifyPrefs {
+  try { return prefsWithDefaults(JSON.parse(localStorage.getItem("gp-notify") ?? "null"), false); } catch { return prefsWithDefaults(null, false); }
+}
+
+/** Plays the chosen sound for this kind (the same sounds as the phone app). */
+function chime(kind: "order" | "delivered" | "alert", p = prefsNow()) {
+  if (inQuiet(p.quiet)) return;
+  // In the phone app with notifications on, the notification itself rings (with the same sound)
+  try { if (/GrowpefyApp/.test(navigator.userAgent) && localStorage.getItem("gp-push-token")) return; } catch { /* ignore */ }
+  try { void new Audio(soundUrl(kind, kind === "order" ? p.orderSound : kind === "delivered" ? p.deliveredSound : p.alertSound)).play().catch(() => {}); } catch { /* no sound */ }
 }
 
 /** Confetti burst on a full-screen canvas (no library). */
@@ -82,11 +79,13 @@ export function LiveAlerts() {
         const fresh = d.items.filter((e) => !seen.current.has(e.key));
         fresh.forEach((e) => seen.current.add(e.key));
         if (first || stop || !fresh.length) return; // nothing old on page load
-        const shown = fresh.slice(-4);
+        const pr = prefsNow();
+        const shown = fresh.filter((e) => e.kind === "order" ? pr.orders : pr.deliveries === "all" || (pr.deliveries === "mine" && e.mine)).slice(-4);
+        if (!shown.length) return;
         setToasts((t) => [...t, ...shown.map((e) => ({ ...e, id: ++n.current }))].slice(-5));
         const del = shown.some((e) => e.kind === "delivered");
         if (del) blast();
-        chime(del ? "delivered" : "order");
+        chime(del ? "delivered" : "order", pr);
         if (typeof Notification !== "undefined" && Notification.permission === "granted" && document.visibilityState !== "visible") {
           for (const e of shown) {
             try {

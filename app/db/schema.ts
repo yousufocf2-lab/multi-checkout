@@ -2066,6 +2066,7 @@ export const pushTokens = pgTable("push_tokens", {
   userId: integer("user_id").notNull(),
   memberId: integer("member_id"),
   platform: text("platform").notNull().default("android"),
+  prefs: jsonb("prefs").$type<Partial<import("~/lib/notify-prefs").NotifyPrefs>>().notNull().default({}),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   seenAt: timestamp("seen_at", { withTimezone: true }).notNull().defaultNow(),
 }, (t) => [index("push_tokens_user_idx").on(t.userId)]);
