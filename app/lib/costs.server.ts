@@ -3,7 +3,7 @@
 //   salary       – monthly salary of a team member (0 = left / terminated)
 // Incentive rules (per delivered order, per delivered unit, % of profit) and packing materials that are reused on RTO.
 import { and, asc, eq, gte, inArray, isNotNull, lt, lte, or, isNull, sql } from "drizzle-orm";
-import { catalogItems, catalogVariants, costHistory, db, incentiveRules, orders, stores, teamMembers, type PackItem, type Store } from "~/db.server";
+import { catalogItems, catalogVariants, costHistory, db, incentiveRules, orders, stores, teamLeaves, teamMembers, type PackItem, type Store } from "~/db.server";
 import { addDays, type Range } from "./dates";
 
 export const istDay = (d: Date) => new Date(d.getTime() + 5.5 * 3600_000).toISOString().slice(0, 10);
@@ -123,24 +123,50 @@ export async function salaryBook(ownerId: number) {
   const byRef = new Map<string, { from: string; v: number; note: string | null }[]>();
   for (const h of hist) byRef.set(h.ref, [...(byRef.get(h.ref) ?? []), { from: h.from, v: h.v, note: h.note }]);
   const on = (memberId: number, day: string) => {
+    const m = members.find((x) => x.id === memberId);
+    const joined = m?.joinedOn ?? null;
+    if (joined && day < joined) return 0; // not working here yet
     const list = byRef.get(String(memberId));
-    if (!list?.length) return members.find((m) => m.id === memberId)?.salaryPaise ?? 0;
+    if (!list?.length) return m?.salaryPaise ?? 0;
+    // Joined later than the salary entries: from the joining day, the first salary set on or after it counts
+    // (entries from before joining never apply to the days after it)
+    if (joined && !list.some((x) => x.from >= joined && x.from <= day)) {
+      const first = list.find((x) => x.from > joined);
+      if (first) return first.v;
+    }
     let v = 0;
     for (const x of list) { if (x.from <= day) v = x.v; else break; }
     return v;
   };
-  return { members, history: byRef, on };
+  return { members, history: byRef, on, unpaid: await unpaidLeaveDays(members.map((x) => x.id)) };
 }
 
-/** Salary cost of a member for a date range: each day = that day's monthly salary ÷ days in that month. */
-export function salaryFor(book: Awaited<ReturnType<typeof salaryBook>>, memberId: number, since: string, until: string) {
+/** Salary of a member for a date range: each day = that day's monthly salary ÷ days in that month.
+ *  Unpaid leave days (the owner decides how many days of a leave are paid) are left out. */
+export function salaryFor(book: Awaited<ReturnType<typeof salaryBook>>, memberId: number, since: string, until: string, opts: { withUnpaid?: boolean } = {}) {
   let total = 0;
+  const off = opts.withUnpaid ? null : book.unpaid.get(memberId);
   for (let d = since; d <= until; d = addDays(d, 1)) {
+    if (off?.has(d)) continue;
     const [y, m] = d.split("-").map(Number);
     const dim = new Date(Date.UTC(y, m, 0)).getUTCDate();
     total += book.on(memberId, d) / dim;
   }
   return Math.round(total);
+}
+
+/** Unpaid days of approved leave, per member: a leave's first paid days are paid, the rest are not. Half days count half (as one day off here only when unpaid). */
+async function unpaidLeaveDays(memberIds: number[]) {
+  const out = new Map<number, Set<string>>();
+  if (!memberIds.length) return out;
+  const rows = await db.select().from(teamLeaves).where(and(inArray(teamLeaves.memberId, memberIds), eq(teamLeaves.status, "approved"), eq(teamLeaves.kind, "full")));
+  for (const l of rows) {
+    const set = out.get(l.memberId) ?? new Set<string>();
+    let i = 0;
+    for (let d = l.fromDate; d <= l.toDate; d = addDays(d, 1), i++) if (i >= (l.paidDays ?? Infinity)) set.add(d);
+    out.set(l.memberId, set);
+  }
+  return out;
 }
 
 export const RULE_LABEL = { per_delivered: "per delivered order", per_unit: "per delivered unit", profit_pct: "% of profit", batch_profit_pct: "% of batch profit" } as const;

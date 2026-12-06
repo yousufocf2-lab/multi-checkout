@@ -81,6 +81,8 @@ export const teamMembers = pgTable(
     incentivePaise: integer("incentive_paise"), // monthly incentive (rules come later)
     // Order confirmation: only orders with these products (comma-separated words from the product title); null = all products
     callProducts: text("call_products"),
+    joinedOn: date("joined_on", { mode: "string" }), // salary counts from this day
+    shiftStart: text("shift_start"), // "10:00": coming in later than this (+10 min) shows a late warning (pay is never cut)
     lastLoginAt: timestamp("last_login_at", { withTimezone: true }),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   },
@@ -2034,6 +2036,7 @@ export const teamLeaves = pgTable("team_leaves", {
   status: text("status").$type<"pending" | "approved" | "rejected" | "cancelled">().notNull().default("pending"),
   decidedBy: text("decided_by"),
   decidedAt: timestamp("decided_at", { withTimezone: true }),
+  paidDays: integer("paid_days"), // approved: how many of the days are paid (the rest come off the salary)
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
 }, (t) => [index("team_leaves_owner_idx").on(t.ownerId, t.status), index("team_leaves_member_idx").on(t.memberId, t.fromDate)]);
 
@@ -2047,3 +2050,11 @@ export const paySnapshots = pgTable("pay_snapshots", {
   detail: jsonb("detail"),
   lockedAt: timestamp("locked_at", { withTimezone: true }).notNull().defaultNow(),
 }, (t) => [uniqueIndex("pay_snapshots_uq").on(t.memberId, t.month, t.kind)]);
+
+/** A member's first activity each day (late warnings against their shift start; pay is never cut for it). */
+export const teamDays = pgTable("team_days", {
+  memberId: integer("member_id").notNull().references(() => teamMembers.id, { onDelete: "cascade" }),
+  day: date("day", { mode: "string" }).notNull(),
+  firstSeen: timestamp("first_seen", { withTimezone: true }).notNull().defaultNow(),
+  lateMins: integer("late_mins").notNull().default(0),
+}, (t) => [primaryKey({ columns: [t.memberId, t.day] })]);

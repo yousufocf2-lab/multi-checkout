@@ -2,7 +2,7 @@
 import { json, type ActionFunctionArgs, type LoaderFunctionArgs } from "@remix-run/node";
 import { requireViewer } from "~/lib/auth.server";
 import { payOverview } from "~/lib/payroll.server";
-import { cancelLeave, currentBreak, endBreak, myLeaves, requestLeave, startBreak } from "~/lib/team-time.server";
+import { cancelLeave, currentBreak, endBreak, leaveDays, markSeen, myLeaves, requestLeave, startBreak } from "~/lib/team-time.server";
 
 const payCache = new Map<number, { at: number; v: Awaited<ReturnType<typeof payOverview>> }>();
 
@@ -19,12 +19,14 @@ export async function loader({ request }: LoaderFunctionArgs) {
     pay = { at: Date.now(), v: await payOverview(m.id).catch((e) => { console.error("[team-me] pay", e instanceof Error ? e.message : e); return null; }) };
     payCache.set(m.id, pay);
   }
-  const [b, leaves] = await Promise.all([currentBreak(m.id), myLeaves(m.id)]);
+  const [b, leaves, seen] = await Promise.all([currentBreak(m.id), myLeaves(m.id), markSeen(m.id).catch(() => null)]);
   const p = pay.v;
   return json({
-    pay: p ? { month: p.thisMonth.label, total: p.thisMonth.total, salary: p.thisMonth.salary, incentive: p.thisMonth.incentive, upcoming: p.upcoming } : null,
+    pay: p ? { month: p.thisMonth.label, total: p.thisMonth.total, salary: p.thisMonth.salary, incentive: p.thisMonth.incentive, upcoming: p.upcoming,
+      current: p.current, lastSalary: p.lastSalary, nextIncentive: p.incentive, delivered: p.batches[0].counts.delivered + p.batches[1].counts.delivered } : null,
+    late: seen,
     onBreak: b ? { kind: b.kind, since: b.startedAt.toISOString() } : null,
-    leaves: leaves.map((l) => ({ id: l.id, from: l.fromDate, to: l.toDate, kind: l.kind, reason: l.reason, status: l.status, decidedBy: l.decidedBy })),
+    leaves: leaves.map((l) => ({ id: l.id, from: l.fromDate, to: l.toDate, kind: l.kind, reason: l.reason, status: l.status, decidedBy: l.decidedBy, days: leaveDays(l.fromDate, l.toDate), paidDays: l.paidDays })),
   }, { headers: { "Cache-Control": "no-store" } });
 }
 

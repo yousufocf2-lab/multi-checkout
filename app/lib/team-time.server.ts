@@ -1,6 +1,6 @@
 // Team breaks and leave. A break doesn't stop a caller getting orders in turn; approved full-day leave does.
-import { and, desc, eq, gte, inArray, isNull, lte, sql } from "drizzle-orm";
-import { db, teamBreaks, teamLeaves, teamMembers } from "~/db.server";
+import { and, desc, eq, gt, gte, inArray, isNull, lte, sql } from "drizzle-orm";
+import { db, teamBreaks, teamDays, teamLeaves, teamMembers } from "~/db.server";
 import { istDay } from "./costs.server";
 
 export const BREAK_KINDS = { lunch: "Lunch", namaz: "Namaz", tea: "Tea", personal: "Personal", break: "Break" } as const;
@@ -52,9 +52,25 @@ export async function cancelLeave(memberId: number, id: number) {
   await db.update(teamLeaves).set({ status: "cancelled" }).where(and(eq(teamLeaves.id, id), eq(teamLeaves.memberId, memberId), inArray(teamLeaves.status, ["pending", "approved"]), gte(teamLeaves.fromDate, istDay(new Date()))));
 }
 
-export async function decideLeave(ownerId: number, id: number, approve: boolean, by: string) {
-  await db.update(teamLeaves).set({ status: approve ? "approved" : "rejected", decidedBy: by.slice(0, 80), decidedAt: new Date() })
+/** Days in a leave (both ends included). */
+export const leaveDays = (from: string, to: string) => Math.round((Date.parse(`${to}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`)) / 86400_000) + 1;
+
+/** Approve (with how many of the days are paid; the rest come off the salary, never the incentive) or reject. */
+export async function decideLeave(ownerId: number, id: number, approve: boolean, by: string, paidDays?: number | null) {
+  const [l] = await db.select().from(teamLeaves).where(and(eq(teamLeaves.id, id), eq(teamLeaves.ownerId, ownerId))).limit(1);
+  if (!l || l.status !== "pending") return;
+  const total = leaveDays(l.fromDate, l.toDate);
+  const paid = paidDays == null || !Number.isFinite(paidDays) ? total : Math.max(0, Math.min(total, Math.round(paidDays)));
+  await db.update(teamLeaves).set({ status: approve ? "approved" : "rejected", decidedBy: by.slice(0, 80), decidedAt: new Date(), paidDays: approve ? paid : null })
     .where(and(eq(teamLeaves.id, id), eq(teamLeaves.ownerId, ownerId), eq(teamLeaves.status, "pending")));
+}
+
+/** Change how many days of an approved leave are paid. */
+export async function setPaidDays(ownerId: number, id: number, paidDays: number) {
+  const [l] = await db.select().from(teamLeaves).where(and(eq(teamLeaves.id, id), eq(teamLeaves.ownerId, ownerId), eq(teamLeaves.status, "approved"))).limit(1);
+  if (!l) return;
+  const total = leaveDays(l.fromDate, l.toDate);
+  await db.update(teamLeaves).set({ paidDays: Math.max(0, Math.min(total, Math.round(paidDays))) }).where(eq(teamLeaves.id, l.id));
 }
 
 /** Members on approved full-day leave on a day (they get no new orders). */
@@ -77,19 +93,54 @@ export async function teamTime(ownerId: number) {
     .where(and(eq(teamMembers.scope, "owner"), eq(teamMembers.ownerId, ownerId), eq(teamMembers.active, true), eq(teamMembers.kind, "staff")));
   const ids = members.map((m) => m.id);
   const nameOf = new Map(members.map((m) => [m.id, m.name]));
-  const [leaves, open, mins] = await Promise.all([
-    ids.length ? db.select().from(teamLeaves).where(and(eq(teamLeaves.ownerId, ownerId), inArray(teamLeaves.memberId, ids), gte(teamLeaves.toDate, today), inArray(teamLeaves.status, ["pending", "approved"])))
+  const [leaves, open, mins, late] = await Promise.all([
+    ids.length ? db.select().from(teamLeaves).where(and(eq(teamLeaves.ownerId, ownerId), inArray(teamLeaves.memberId, ids), gte(teamLeaves.toDate, istDay(new Date(Date.now() - 31 * 86400_000))), inArray(teamLeaves.status, ["pending", "approved"])))
       .orderBy(teamLeaves.fromDate) : [],
     ids.length ? db.select().from(teamBreaks).where(and(inArray(teamBreaks.memberId, ids), isNull(teamBreaks.endedAt), gte(teamBreaks.startedAt, new Date(`${today}T00:00:00+05:30`)))) : [],
     breakMinutesToday(ids),
+    lateBook(ids),
   ]);
   return {
     today,
     members: members.map((m) => {
       const b = open.find((x) => x.memberId === m.id);
       const away = leaves.find((l) => l.memberId === m.id && l.status === "approved" && l.fromDate <= today && l.toDate >= today);
-      return { id: m.id, name: m.name, breakMins: mins.get(m.id) ?? 0, onBreak: b ? { kind: b.kind, since: b.startedAt.toISOString() } : null, onLeave: away ? away.kind : null };
+      return { id: m.id, name: m.name, breakMins: mins.get(m.id) ?? 0, late: late.get(m.id) ?? { today: null, lateDays: 0 }, onBreak: b ? { kind: b.kind, since: b.startedAt.toISOString() } : null, onLeave: away ? away.kind : null };
     }),
-    leaves: leaves.map((l) => ({ id: l.id, member: nameOf.get(l.memberId) ?? "Member", memberId: l.memberId, from: l.fromDate, to: l.toDate, kind: l.kind, reason: l.reason, status: l.status, decidedBy: l.decidedBy })),
+    leaves: leaves.map((l) => ({ id: l.id, member: nameOf.get(l.memberId) ?? "Member", memberId: l.memberId, from: l.fromDate, to: l.toDate, kind: l.kind, reason: l.reason, status: l.status, decidedBy: l.decidedBy,
+      days: leaveDays(l.fromDate, l.toDate), paidDays: l.paidDays ?? leaveDays(l.fromDate, l.toDate) })),
   };
+}
+
+/** First visit of the day: kept once per day, with how late it was against the member's shift start (IST).
+ *  Only a warning: pay is never cut for coming late. */
+export async function markSeen(memberId: number) {
+  const day = istDay(new Date());
+  const [m] = await db.select({ shift: teamMembers.shiftStart }).from(teamMembers).where(eq(teamMembers.id, memberId)).limit(1);
+  let late = 0;
+  if (m?.shift) {
+    const [h, mi] = m.shift.split(":").map(Number);
+    const start = new Date(`${day}T${String(h).padStart(2, "0")}:${String(mi).padStart(2, "0")}:00+05:30`).getTime();
+    late = Math.max(0, Math.floor((Date.now() - start) / 60_000));
+    if (late <= 10) late = 0; // 10 minutes of grace
+  }
+  await db.insert(teamDays).values({ memberId, day, lateMins: late }).onConflictDoNothing();
+  const [row] = await db.select().from(teamDays).where(and(eq(teamDays.memberId, memberId), eq(teamDays.day, day))).limit(1);
+  const monthStart = day.slice(0, 8) + "01";
+  const lateDays = await db.select({ n: sql<number>`count(*)::int` }).from(teamDays).where(and(eq(teamDays.memberId, memberId), gte(teamDays.day, monthStart), gt(teamDays.lateMins, 0)));
+  return { shift: m?.shift ?? null, lateMins: row?.lateMins ?? 0, firstSeen: row?.firstSeen.toISOString() ?? null, lateDaysThisMonth: lateDays[0]?.n ?? 0 };
+}
+
+/** Late days this month and today's first visit, per member (owner's attendance page). */
+export async function lateBook(memberIds: number[]) {
+  const out = new Map<number, { today: { at: string; late: number } | null; lateDays: number }>();
+  if (!memberIds.length) return out;
+  const day = istDay(new Date());
+  const rows = await db.select().from(teamDays).where(and(inArray(teamDays.memberId, memberIds), gte(teamDays.day, day.slice(0, 8) + "01")));
+  for (const id of memberIds) {
+    const mine = rows.filter((r) => r.memberId === id);
+    const t = mine.find((r) => r.day === day);
+    out.set(id, { today: t ? { at: t.firstSeen.toISOString(), late: t.lateMins } : null, lateDays: mine.filter((r) => r.lateMins > 0).length });
+  }
+  return out;
 }

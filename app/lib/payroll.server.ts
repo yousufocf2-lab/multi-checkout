@@ -96,7 +96,7 @@ async function storeBatch(store: Store, member: { id: number; name: string }, mo
   const sum = (k: "revenue" | "product" | "ads" | "shipping" | "packing" | "growpefy") => list.reduce((a, o) => a + o[k], 0);
   return {
     store: { id: store.id, name: store.name }, orders: list, rules,
-    salary: Math.round(salaryFor(book, member.id, mi.since, mi.until) * share),
+    salary: Math.round(salaryFor(book, member.id, mi.since, mi.until, { withUnpaid: true }) * share), // unpaid leave never changes the incentive
     totals: { revenue: sum("revenue"), product: sum("product"), ads: sum("ads"), shipping: sum("shipping"), packing: sum("packing"), growpefy: sum("growpefy") },
   };
 }
@@ -142,11 +142,13 @@ export async function memberBatch(memberId: number, month: string, asOf = new Da
     revenue: a.revenue + b.totals.revenue, product: a.product + b.totals.product, ads: a.ads + b.totals.ads, shipping: a.shipping + b.totals.shipping,
     packing: a.packing + b.totals.packing, growpefy: a.growpefy + b.totals.growpefy,
   }), { revenue: 0, product: 0, ads: 0, shipping: 0, packing: 0, growpefy: 0 });
-  const salary = salaryFor(book, m.id, mi.since, mi.until);
-  const costs = t.product + t.ads + t.shipping + t.packing + t.growpefy + salary;
+  const salary = salaryFor(book, m.id, mi.since, mi.until); // what is paid (unpaid leave days left out)
+  const salaryCost = salaryFor(book, m.id, mi.since, mi.until, { withUnpaid: true }); // in the profit: leave never changes the incentive
+  const unpaidLeave = salaryCost - salary;
+  const costs = t.product + t.ads + t.shipping + t.packing + t.growpefy + salaryCost;
   const all = used.flatMap((b) => b.orders);
   return {
-    member: { id: m.id, name: m.name }, month: mi, asOf: asOf.toISOString(), salary, totals: { ...t, salary, costs, profit: t.revenue - costs },
+    member: { id: m.id, name: m.name }, month: mi, asOf: asOf.toISOString(), salary, unpaidLeave, totals: { ...t, salary: salaryCost, costs, profit: t.revenue - costs },
     counts: { sent: all.length, delivered: all.filter((o) => o.delivered).length, rto: all.filter((o) => o.rto).length, transit: all.filter((o) => o.status === "In transit" || o.status === "Not shipped").length, cancelled: all.filter((o) => o.status === "Cancelled").length },
     incentive: lines.reduce((a, l) => a + l.paise, 0), lines, hasRules: rules.length > 0, orders: all,
   };
@@ -190,7 +192,7 @@ export async function payOverview(memberId: number) {
   const carryLive = beforeNow ? Math.max(0, beforeNow.incentive - beforeMain!) : 0;
   const salaryPaid = today >= li.salaryDay;
   const upcoming = [
-    { kind: "salary" as const, day: salaryPaid ? ci.salaryDay : li.salaryDay, month: salaryPaid ? ci.label : li.label, paise: salaryPaid ? now.salary : prev.salary, final: !salaryPaid, note: salaryPaid ? "builds up day by day" : "final" },
+    { kind: "salary" as const, day: salaryPaid ? ci.salaryDay : li.salaryDay, month: salaryPaid ? ci.label : li.label, paise: salaryPaid ? salaryToDate : prev.salary, final: !salaryPaid, note: salaryPaid ? "builds up day by day" : prev.unpaidLeave ? `final · ₹${Math.round(prev.unpaidLeave / 100).toLocaleString("en-IN")} off for unpaid leave` : "final" },
     prevMain == null
       ? { kind: "incentive" as const, day: li.incentiveDay, month: li.label, paise: prev.incentive + carryLive, final: false, note: carryLive ? `includes ₹${Math.round(carryLive / 100).toLocaleString("en-IN")} carried from ${bi.label}` : "live: grows as orders are delivered" }
       : { kind: "incentive" as const, day: ci.incentiveDay, month: ci.label, paise: now.incentive + Math.max(0, prev.incentive - prevMain), final: false, note: `includes ₹${Math.round(Math.max(0, prev.incentive - prevMain) / 100).toLocaleString("en-IN")} carried from ${li.label}` },
@@ -198,6 +200,10 @@ export async function payOverview(memberId: number) {
   return {
     member: { id: m.id, name: m.name }, today,
     thisMonth: { label: ci.label, salary: salaryToDate, salaryMonthly: book.on(memberId, today), incentive: now.incentive, total: salaryToDate + now.incentive },
+    // This month's salary so far (paid on next month's 10th); last month's final salary until its 10th
+    current: { kind: "salary" as const, day: ci.salaryDay, month: ci.label, paise: salaryToDate, final: false, note: now.unpaidLeave ? `₹${Math.round(now.unpaidLeave / 100).toLocaleString("en-IN")} off for unpaid leave` : "builds up day by day" },
+    lastSalary: salaryPaid ? null : { kind: "salary" as const, day: li.salaryDay, month: li.label, paise: prev.salary, final: true, note: prev.unpaidLeave ? `₹${Math.round(prev.unpaidLeave / 100).toLocaleString("en-IN")} off for unpaid leave` : "final" },
+    incentive: upcoming[1],
     upcoming, batches: [now, prev],
     locked: { [last]: prevMain, [before]: beforeMain },
   };

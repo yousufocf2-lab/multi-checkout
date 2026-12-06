@@ -771,6 +771,13 @@
       "when": 1797439200000,
       "tag": "0109_team_breaks_leaves_pay",
       "breakpoints": true
+    },
+    {
+      "idx": 110,
+      "version": "7",
+      "when": 1797525600000,
+      "tag": "0110_join_shift_leave_paid",
+      "breakpoints": true
     }
   ]
 }

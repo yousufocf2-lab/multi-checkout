@@ -52,7 +52,7 @@ export async function loader({ request }: LoaderFunctionArgs) {
     codes, collabUrl: `${new URL(env.appUrl).host}/collaborate`,
     requests: requests.map((r) => ({ id: r.id, storeId: r.storeId, name: r.name, login: r.login, company: r.company, message: r.message, perms: r.perms, status: r.status, decidedBy: r.decidedBy, createdAt: r.createdAt.toISOString() })),
     members: list.map((m) => ({
-      id: m.id, name: m.name, login: m.login, role: m.role, perms: m.perms, storeIds: m.storeIds, active: m.active, kind: m.kind, company: m.company, callProducts: m.callProducts ?? "",
+      id: m.id, name: m.name, login: m.login, role: m.role, perms: m.perms, storeIds: m.storeIds, active: m.active, kind: m.kind, company: m.company, callProducts: m.callProducts ?? "", joinedOn: m.joinedOn ?? "", shiftStart: m.shiftStart ?? "",
       expiresAt: m.expiresAt?.toISOString() ?? null, lastLoginAt: m.lastLoginAt?.toISOString() ?? null, createdAt: m.createdAt.toISOString(),
     })),
     log: log.map((l) => ({ id: l.id, actor: l.actor, action: l.action, detail: l.detail, at: l.createdAt.toISOString() })),
@@ -84,6 +84,13 @@ export async function action({ request }: ActionFunctionArgs) {
   const callProductsIn = (perms: string[]) => {
     if (scope !== "owner" || !perms.includes(CALL_PERM)) return null;
     return parseCallProducts(s("callProducts")).join(", ") || null;
+  };
+  const workIn = () => {
+    const j = s("joinedOn"), t = s("shiftStart");
+    return {
+      joinedOn: /^\d{4}-\d{2}-\d{2}$/.test(j) ? j : null,
+      shiftStart: /^([01]\d|2[0-3]):[0-5]\d$/.test(t) ? t : null,
+    };
   };
   const storesIn = async () => {
     if (scope !== "owner" || s("storeAccess") !== "some") return null;
@@ -142,7 +149,7 @@ export async function action({ request }: ActionFunctionArgs) {
     if (Object.keys(errors).length) return json<Res>({ errors }, { status: 400 });
     await db.insert(teamMembers).values({
       scope, ownerId, name, login: key!, passwordHash: await hashPassword(password),
-      role: s("role") || "custom", perms, storeIds, createdBy: actor, callProducts: callProductsIn(perms),
+      role: s("role") || "custom", perms, storeIds, createdBy: actor, callProducts: callProductsIn(perms), ...(scope === "owner" ? workIn() : {}),
     });
     await logTeam(scope, ownerId, actor, "Added a member", `${name} · ${roleLabel(scope, s("role") || "custom")}`);
     return json<Res>({ ok: `${name} can now log in.`, created: { login: key!.includes("@") ? key! : `+91 ${key}`, password } });
@@ -161,6 +168,7 @@ export async function action({ request }: ActionFunctionArgs) {
     await db.update(teamMembers).set({
       name: s("name").slice(0, 80) || m.name, role: m.kind === "collaborator" ? "collaborator" : s("role") || "custom", perms, storeIds,
       ...(scope === "owner" && fd.has("callProducts") ? { callProducts: callProductsIn(perms) } : {}),
+      ...(scope === "owner" && fd.has("joinedOn") ? workIn() : {}),
       ...(m.kind === "collaborator" && fd.has("expires") ? { expiresAt: s("expires") === "keep" ? m.expiresAt : expiryFrom(s("expires")) } : {}),
     }).where(eq(teamMembers.id, m.id));
     await logTeam(scope, ownerId, actor, "Changed access", m.name);
@@ -449,6 +457,17 @@ function MemberForm({ d, member, errors, onCancel }: { d: Data; member?: M; erro
             hint="Leave blank for all products. Separate products with commas. Orders with these products go only to this person (also ones nobody has called yet), and they get no other orders.">
             <input name="callProducts" defaultValue={member?.callProducts ?? ""} className="input" placeholder="e.g. Smartwatch, Earbuds" autoComplete="off" />
           </Field>
+        )}
+
+        {scope === "owner" && !collab && (
+          <div className="grid gap-3 sm:grid-cols-2">
+            <Field label="Joining date" hint="Salary counts from this day.">
+              <input type="date" name="joinedOn" defaultValue={member?.joinedOn ?? ""} className="input" />
+            </Field>
+            <Field label="Shift starts at" hint="Coming in late shows a warning. Pay is never cut for it.">
+              <input type="time" name="shiftStart" defaultValue={member?.shiftStart ?? ""} className="input" />
+            </Field>
+          </div>
         )}
 
         {scope === "owner" && d.stores.length > 1 && !collab && (

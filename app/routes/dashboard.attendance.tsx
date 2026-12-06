@@ -4,7 +4,7 @@ import { json } from "@remix-run/node";
 import { Form, Link, useLoaderData, useNavigation, useRevalidator } from "@remix-run/react";
 import { useEffect } from "react";
 import { requireViewer } from "~/lib/auth.server";
-import { decideLeave, teamTime } from "~/lib/team-time.server";
+import { decideLeave, setPaidDays, teamTime } from "~/lib/team-time.server";
 
 export const meta: MetaFunction = () => [{ title: "Team attendance · Growpefy" }];
 
@@ -23,7 +23,9 @@ export async function action({ request }: ActionFunctionArgs) {
   const o = await owner(request);
   const fd = await request.formData();
   const id = Number(fd.get("id"));
-  if (fd.get("intent") === "approve" || fd.get("intent") === "reject") await decideLeave(o.ownerId, id, fd.get("intent") === "approve", o.by);
+  const paid = fd.get("paidDays") == null || fd.get("paidDays") === "" ? null : Number(fd.get("paidDays"));
+  if (fd.get("intent") === "approve" || fd.get("intent") === "reject") await decideLeave(o.ownerId, id, fd.get("intent") === "approve", o.by, paid);
+  if (fd.get("intent") === "paid-days" && paid != null) await setPaidDays(o.ownerId, id, paid);
   return json({ ok: true });
 }
 
@@ -37,11 +39,12 @@ export default function Attendance() {
   useEffect(() => { const t = setInterval(() => rv.state === "idle" && rv.revalidate(), 30_000); return () => clearInterval(t); }, [rv]);
   const pending = d.leaves.filter((l) => l.status === "pending");
   const upcoming = d.leaves.filter((l) => l.status === "approved");
+  const hm = (iso: string) => new Date(iso).toLocaleTimeString("en-IN", { hour: "numeric", minute: "2-digit", timeZone: "Asia/Kolkata" });
   return (
     <div className="space-y-5">
       <div>
         <h1 className="text-[22px] font-bold">Team attendance</h1>
-        <p className="text-[13px] text-ink-soft">Breaks don't stop orders coming to a caller in turn. On approved full-day leave a caller gets no new orders, and their open orders go to the others.</p>
+        <p className="text-[13px] text-ink-soft">Breaks don't stop orders coming to a caller in turn. On approved full-day leave a caller gets no new orders, and their open orders go to the others. When you approve leave, pick how many days are paid: unpaid days come off the salary only, never the incentive.</p>
       </div>
 
       <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
@@ -53,6 +56,10 @@ export default function Attendance() {
               <p className="text-[12.5px] text-ink-soft">
                 {m.onLeave ? `On leave today (${m.onLeave === "half" ? "half day" : "full day"})` : m.onBreak ? `On ${KIND[m.onBreak.kind] ?? "a"} break since ${new Date(m.onBreak.since).toLocaleTimeString("en-IN", { hour: "numeric", minute: "2-digit" })}` : "Working"}
                 {" · "}{m.breakMins} min break today
+              </p>
+              <p className="text-[12px] text-ink-faint">
+                {m.late.today ? <>In at {hm(m.late.today.at)}{m.late.today.late > 0 && <b className="ml-1 text-[#b45309]">· {m.late.today.late} min late</b>}</> : "Not in yet today"}
+                {m.late.lateDays > 0 && ` · late ${m.late.lateDays} day${m.late.lateDays > 1 ? "s" : ""} this month`}
               </p>
             </div>
             {d.isOwner && <Link to={`/dashboard/my-pay?member=${m.id}`} className="text-[12.5px] font-medium text-pine hover:underline">Pay</Link>}
@@ -72,8 +79,15 @@ export default function Attendance() {
                   <p className="text-[13px]">{day(l.from)}{l.to !== l.from ? ` – ${day(l.to)}` : ""} · {l.kind === "half" ? "Half day" : "Full day"}</p>
                   {l.reason && <p className="text-[12.5px] text-ink-soft">{l.reason}</p>}
                 </div>
-                <Form method="post" className="flex gap-2">
+                <Form method="post" className="flex flex-wrap items-center gap-2">
                   <input type="hidden" name="id" value={l.id} />
+                  {l.kind === "full" && (
+                    <label className="flex items-center gap-1.5 text-[12.5px] text-ink-soft">
+                      Paid days
+                      <input type="number" name="paidDays" min={0} max={l.days} defaultValue={l.days} className="input h-9 w-16 px-2" />
+                      <span>of {l.days}</span>
+                    </label>
+                  )}
                   <button name="intent" value="approve" disabled={busy} className="btn-primary h-9">Approve</button>
                   <button name="intent" value="reject" disabled={busy} className="btn-secondary h-9">Reject</button>
                 </Form>
@@ -84,13 +98,20 @@ export default function Attendance() {
       </div>
 
       <div className="panel p-5">
-        <h2 className="text-[15px] font-semibold">Leave coming up</h2>
+        <h2 className="text-[15px] font-semibold">Approved leave</h2>
         {upcoming.length === 0 ? <p className="mt-2 text-[13px] text-ink-soft">No approved leave ahead.</p> : (
           <ul className="mt-3 divide-y divide-rule text-[13.5px]">
             {upcoming.map((l) => (
               <li key={l.id} className="flex items-center gap-3 py-2.5">
                 <b className="w-32 truncate">{l.member}</b>
                 <span className="flex-1">{day(l.from)}{l.to !== l.from ? ` – ${day(l.to)}` : ""} · {l.kind === "half" ? "Half day" : "Full day"}</span>
+                {l.kind === "full" && d.isOwner ? (
+                  <Form method="post" className="flex items-center gap-1.5 text-[12px] text-ink-soft">
+                    <input type="hidden" name="id" value={l.id} /><input type="hidden" name="intent" value="paid-days" />
+                    Paid <input type="number" name="paidDays" min={0} max={l.days} defaultValue={l.paidDays} className="input h-8 w-14 px-2" /> of {l.days}
+                    <button disabled={busy} className="btn-secondary h-8 px-2.5">Save</button>
+                  </Form>
+                ) : <span className="text-[12px] text-ink-faint">{l.kind === "full" ? `${l.paidDays} of ${l.days} days paid` : "Half day"}</span>}
                 <span className="text-[12px] text-ink-faint">Approved by {l.decidedBy}</span>
               </li>
             ))}

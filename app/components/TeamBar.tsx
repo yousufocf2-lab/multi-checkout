@@ -1,17 +1,18 @@
-// Top card for a team member on every page: what they've earned this month (live), when the next pay comes,
-// a break button (orders keep coming in turn) and leave requests.
+// Small top card for a team member on every page: this month's salary building up, last month's final salary
+// (until it's paid on the 10th), the live incentive, and break / leave buttons. The full P&L is on My pay.
 import { Link, useFetcher, useLocation } from "@remix-run/react";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Icon } from "~/components/Icons";
+import { blast } from "~/components/LiveAlerts";
 
 type Up = { kind: "salary" | "incentive"; day: string; month: string; paise: number; final: boolean; note: string };
 type Data = {
-  pay: { month: string; total: number; salary: number; incentive: number; upcoming: Up[] } | null;
+  pay: { month: string; total: number; salary: number; incentive: number; upcoming: Up[]; current: Up; lastSalary: Up | null; nextIncentive: Up; delivered: number } | null;
+  late: { shift: string | null; lateMins: number; firstSeen: string | null; lateDaysThisMonth: number } | null;
   onBreak: { kind: string; since: string } | null;
-  leaves: { id: number; from: string; to: string; kind: "full" | "half"; reason: string | null; status: string; decidedBy: string | null }[];
+  leaves: { id: number; from: string; to: string; kind: "full" | "half"; reason: string | null; status: string; decidedBy: string | null; days: number; paidDays: number | null }[];
 };
 const KINDS: [string, string][] = [["lunch", "Lunch"], ["namaz", "Namaz"], ["tea", "Tea"], ["personal", "Personal"]];
-const inr = (p: number) => "₹" + Math.round(p / 100).toLocaleString("en-IN");
 const day = (d: string) => new Date(`${d}T12:00:00+05:30`).toLocaleDateString("en-IN", { day: "numeric", month: "short" });
 const today = () => new Date(Date.now() + 5.5 * 3600_000).toISOString().slice(0, 10);
 
@@ -22,10 +23,41 @@ function Clock({ since }: { since: string }) {
   return <span className="num">{String(Math.floor(s / 60)).padStart(2, "0")}:{String(s % 60).padStart(2, "0")}</span>;
 }
 
+/** Rupees that count up to the new amount. */
+function Money({ paise }: { paise: number }) {
+  const [shown, setShown] = useState(0);
+  const from = useRef(0);
+  useEffect(() => {
+    const a = from.current, b = paise, t0 = performance.now();
+    let raf = 0;
+    const step = (t: number) => {
+      const k = Math.min(1, (t - t0) / 1100);
+      const v = a + (b - a) * (1 - Math.pow(1 - k, 3));
+      setShown(v);
+      if (k < 1) raf = requestAnimationFrame(step); else from.current = b;
+    };
+    raf = requestAnimationFrame(step);
+    return () => { cancelAnimationFrame(raf); from.current = b; };
+  }, [paise]);
+  return <span className="num">₹{Math.round(shown / 100).toLocaleString("en-IN")}</span>;
+}
+
+function Box({ label, sub, paise, live, pulse }: { label: string; sub: string; paise: number; live?: boolean; pulse?: boolean }) {
+  return (
+    <Link to="/dashboard/my-pay" className={`min-w-[118px] flex-1 rounded-xl bg-white/10 px-3 py-2 ring-1 ring-white/15 transition hover:bg-white/15 ${pulse ? "gp-glow" : ""}`}>
+      <p className="truncate text-[10.5px] font-medium uppercase tracking-wide text-white/70">{label}{live && <span className="ml-1 rounded bg-[#2dd496]/25 px-1 text-[9px] font-bold text-[#b8ffe4]">LIVE</span>}</p>
+      <p className="text-[21px] font-bold leading-tight"><Money paise={paise} /></p>
+      <p className="truncate text-[10.5px] text-white/65">{sub}</p>
+    </Link>
+  );
+}
+
 export function TeamBar() {
   const [d, setD] = useState<Data | null>(null);
   const [menu, setMenu] = useState(false);
   const [leave, setLeave] = useState(false);
+  const [pulse, setPulse] = useState(false);
+  const lastDelivered = useRef<number | null>(null);
   const f = useFetcher<{ ok: boolean; error?: string }>();
   const loc = useLocation();
   const load = useCallback(async () => {
@@ -33,58 +65,64 @@ export function TeamBar() {
   }, []);
   useEffect(() => { void load(); const t = setInterval(() => void load(), 60_000); return () => clearInterval(t); }, [load]);
   useEffect(() => { if (f.state === "idle" && f.data?.ok) { void load(); setLeave(false); } }, [f.state, f.data, load]);
+  // A new delivery of their order: blast + glow on the incentive
+  useEffect(() => {
+    const n = d?.pay?.delivered;
+    if (n == null) return;
+    if (lastDelivered.current != null && n > lastDelivered.current) { blast(); setPulse(true); setTimeout(() => setPulse(false), 2600); }
+    lastDelivered.current = n;
+  }, [d?.pay?.delivered]);
   if (!d || loc.pathname.startsWith("/dashboard/my-pay")) return null;
   const busy = f.state !== "idle";
   const post = (data: Record<string, string>) => f.submit(data, { method: "post", action: "/api/team-me" });
   const pending = d.leaves.filter((l) => l.status === "pending").length;
   const next = d.leaves.find((l) => l.status === "approved" && l.to >= today());
+  const p = d.pay;
 
   return (
-    <div className="mb-5 overflow-hidden rounded-2xl bg-[linear-gradient(120deg,#0b5d4b_0%,#0f7a62_55%,#139a7a_100%)] text-white shadow-[0_12px_32px_-16px_rgba(11,93,75,.8)]">
-      <div className="flex flex-wrap items-center gap-x-6 gap-y-3 px-5 py-4">
-        {d.pay && (
-          <Link to="/dashboard/my-pay" className="group min-w-[220px] flex-1">
-            <p className="text-[11.5px] font-medium uppercase tracking-wide text-white/70">My earnings · {d.pay.month}</p>
-            <p className="num mt-0.5 text-[28px] font-bold leading-none">{inr(d.pay.total)}</p>
-            <p className="mt-1 text-[12.5px] text-white/80">Salary {inr(d.pay.salary)} so far · Incentive {inr(d.pay.incentive)} <span className="ml-1 underline-offset-2 group-hover:underline">See breakdown →</span></p>
-          </Link>
+    <div className="mb-4 overflow-hidden rounded-2xl bg-[linear-gradient(120deg,#0b5d4b_0%,#0f7a62_55%,#139a7a_100%)] text-white shadow-[0_10px_26px_-16px_rgba(11,93,75,.8)]">
+      <style>{`@keyframes gp-glow{0%{box-shadow:0 0 0 0 rgba(255,214,0,.0)}30%{box-shadow:0 0 0 4px rgba(255,214,0,.75);transform:scale(1.04)}100%{box-shadow:0 0 0 0 rgba(255,214,0,0)}}.gp-glow{animation:gp-glow 1.3s ease-out 2}`}</style>
+      <div className="flex flex-wrap items-stretch gap-2 px-3 py-2.5">
+        {p && (
+          <>
+            <Box label="Current salary" sub={`to be paid ${day(p.current.day)}`} paise={p.current.paise} />
+            {p.lastSalary && <Box label={`${p.lastSalary.month.split(" ")[0]} salary`} sub={`final · to be paid ${day(p.lastSalary.day)}`} paise={p.lastSalary.paise} />}
+            <Box label={`Incentive · ${p.nextIncentive.month.split(" ")[0]}`} sub={`to be paid ${day(p.nextIncentive.day)}`} paise={p.nextIncentive.paise} live={!p.nextIncentive.final} pulse={pulse} />
+          </>
         )}
-        {d.pay && (
-          <div className="flex flex-wrap gap-2">
-            {d.pay.upcoming.map((u) => (
-              <div key={u.kind} className="rounded-xl bg-white/12 px-3 py-2 ring-1 ring-white/15">
-                <p className="text-[11px] text-white/70">{day(u.day)} · {u.kind === "salary" ? "Salary" : "Incentive"} ({u.month.split(" ")[0]})</p>
-                <p className="num text-[16px] font-semibold">{inr(u.paise)}{!u.final && u.kind === "incentive" && <span className="ml-1 rounded bg-[#2dd496]/25 px-1 py-px text-[10px] font-bold text-[#b8ffe4]">LIVE</span>}</p>
-              </div>
-            ))}
-          </div>
-        )}
-        <div className="ml-auto flex flex-wrap items-center gap-2">
+        <div className="ml-auto flex items-center gap-1.5">
           {d.onBreak ? (
-            <div className="flex items-center gap-2 rounded-xl bg-[#ffc21a] px-3 py-2 text-[#2b1d00]">
+            <div className="flex items-center gap-2 rounded-xl bg-[#ffc21a] px-2.5 py-1.5 text-[#2b1d00]">
               <span className="h-2 w-2 animate-pulse rounded-full bg-[#2b1d00]" />
-              <span className="text-[13px] font-semibold">{KINDS.find(([k]) => k === d.onBreak!.kind)?.[1] ?? "Break"} break · <Clock since={d.onBreak.since} /></span>
-              <button type="button" disabled={busy} onClick={() => post({ intent: "break-end" })} className="ml-1 rounded-lg bg-[#2b1d00] px-2.5 py-1 text-[12.5px] font-semibold text-white">I'm back</button>
+              <span className="text-[12.5px] font-semibold">{KINDS.find(([k]) => k === d.onBreak!.kind)?.[1] ?? "Break"} · <Clock since={d.onBreak.since} /></span>
+              <button type="button" disabled={busy} onClick={() => post({ intent: "break-end" })} className="rounded-lg bg-[#2b1d00] px-2 py-0.5 text-[12px] font-semibold text-white">I'm back</button>
             </div>
           ) : (
             <div className="relative">
-              <button type="button" onClick={() => setMenu(!menu)} className="flex h-10 items-center gap-2 rounded-xl bg-white/15 px-3.5 text-[13px] font-semibold ring-1 ring-white/20 hover:bg-white/20">
-                <Icon name="clock" className="h-4 w-4" /> Take a break
+              <button type="button" onClick={() => setMenu(!menu)} title="Take a break" className="flex h-9 items-center gap-1.5 rounded-xl bg-white/15 px-2.5 text-[12.5px] font-semibold ring-1 ring-white/20 hover:bg-white/20">
+                <Icon name="clock" className="h-4 w-4" /> Break
               </button>
               {menu && (
-                <div className="absolute right-0 top-11 z-30 w-44 overflow-hidden rounded-xl bg-white py-1 text-ink shadow-xl ring-1 ring-black/5">
+                <div className="absolute right-0 top-10 z-30 w-44 overflow-hidden rounded-xl bg-white py-1 text-ink shadow-xl ring-1 ring-black/5">
                   {KINDS.map(([k, l]) => <button key={k} type="button" onClick={() => { setMenu(false); post({ intent: "break-start", kind: k }); }} className="block w-full px-3.5 py-2 text-left text-[13px] hover:bg-paper">{l}</button>)}
                   <p className="border-t border-rule px-3.5 py-1.5 text-[11px] text-ink-faint">Orders keep coming to you in turn.</p>
                 </div>
               )}
             </div>
           )}
-          <button type="button" onClick={() => setLeave(true)} className="flex h-10 items-center gap-2 rounded-xl bg-white px-3.5 text-[13px] font-semibold text-pine hover:bg-white/90">
-            <Icon name="calendar" className="h-4 w-4" /> Request leave{pending ? <span className="rounded-full bg-[#ffc21a] px-1.5 text-[11px] text-[#2b1d00]">{pending}</span> : null}
+          <button type="button" onClick={() => setLeave(true)} title="Request leave" className="flex h-9 items-center gap-1.5 rounded-xl bg-white px-2.5 text-[12.5px] font-semibold text-pine hover:bg-white/90">
+            <Icon name="calendar" className="h-4 w-4" /> Leave{pending ? <span className="rounded-full bg-[#ffc21a] px-1.5 text-[11px] text-[#2b1d00]">{pending}</span> : null}
           </button>
         </div>
       </div>
-      {next && <p className="border-t border-white/10 bg-black/10 px-5 py-1.5 text-[12px] text-white/85">Leave approved: {day(next.from)}{next.to !== next.from ? ` – ${day(next.to)}` : ""} ({next.kind === "half" ? "half day" : "full day"}). No new orders come to you on full-day leave.</p>}
+      {d.late && d.late.lateMins > 0 && (
+        <p className="flex items-center gap-2 border-t border-white/10 bg-[#ffc21a] px-4 py-1.5 text-[12px] font-medium text-[#2b1d00]">
+          <Icon name="clock" className="h-3.5 w-3.5" />
+          You came in {d.late.lateMins} min late today (shift starts {d.late.shift}). Coming late can cut your pay, so please be on time.
+          {d.late.lateDaysThisMonth > 1 && <b className="ml-auto whitespace-nowrap">Late {d.late.lateDaysThisMonth} days this month</b>}
+        </p>
+      )}
+      {next && <p className="border-t border-white/10 bg-black/10 px-4 py-1.5 text-[12px] text-white/85">Leave approved: {day(next.from)}{next.to !== next.from ? ` – ${day(next.to)}` : ""} ({next.kind === "half" ? "half day" : `${next.paidDays ?? next.days} of ${next.days} day${next.days > 1 ? "s" : ""} paid`}). No new orders come to you on full-day leave.</p>}
 
       {leave && (
         <div className="fixed inset-0 z-[70] flex items-end justify-center bg-black/40 p-3 sm:items-center" onClick={() => setLeave(false)}>
@@ -113,7 +151,7 @@ export function TeamBar() {
                 <ul className="mt-2 divide-y divide-rule text-[13px]">
                   {d.leaves.slice(0, 6).map((l) => (
                     <li key={l.id} className="flex items-center gap-2 py-2">
-                      <span className="flex-1">{day(l.from)}{l.to !== l.from ? ` – ${day(l.to)}` : ""} · {l.kind === "half" ? "Half day" : "Full day"}<span className="block truncate text-[12px] text-ink-faint">{l.reason}</span></span>
+                      <span className="flex-1">{day(l.from)}{l.to !== l.from ? ` – ${day(l.to)}` : ""} · {l.kind === "half" ? "Half day" : "Full day"}{l.status === "approved" && l.kind === "full" && l.paidDays != null && l.paidDays < l.days ? ` · ${l.paidDays} of ${l.days} paid` : ""}<span className="block truncate text-[12px] text-ink-faint">{l.reason}</span></span>
                       <span className={`rounded-md px-1.5 py-0.5 text-[11.5px] font-semibold ${l.status === "approved" ? "bg-[#e6f6ee] text-[#0a7a4b]" : l.status === "pending" ? "bg-[#fff6dc] text-[#8a6100]" : "bg-paper text-ink-soft"}`}>{l.status[0].toUpperCase() + l.status.slice(1)}</span>
                       {(l.status === "pending" || (l.status === "approved" && l.from >= today())) && <button type="button" onClick={() => post({ intent: "leave-cancel", id: String(l.id) })} className="text-[12px] text-ink-soft hover:underline">Cancel</button>}
                     </li>
