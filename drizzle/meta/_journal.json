@@ -750,6 +750,13 @@
       "when": 1797180000000,
       "tag": "0106_fusion_own_costs",
       "breakpoints": true
+    },
+    {
+      "idx": 107,
+      "version": "7",
+      "when": 1797266400000,
+      "tag": "0107_member_call_products",
+      "breakpoints": true
     }
   ]
 }

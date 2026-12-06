@@ -14,6 +14,7 @@ import { collabCode, newCollabCode, requestsFor } from "~/lib/collaborators.serv
 import { env } from "~/lib/env.server";
 import { cleanPerms, OWNER_PERMS, permsFor, roleLabel, rolesFor, type Scope } from "~/lib/team";
 import { logTeam, teamLog } from "~/lib/team-activity.server";
+import { CALL_PERM, parseCallProducts } from "~/lib/calls.server";
 
 export const meta: MetaFunction = () => [{ title: "Team & access · Growpefy" }];
 
@@ -51,7 +52,7 @@ export async function loader({ request }: LoaderFunctionArgs) {
     codes, collabUrl: `${new URL(env.appUrl).host}/collaborate`,
     requests: requests.map((r) => ({ id: r.id, storeId: r.storeId, name: r.name, login: r.login, company: r.company, message: r.message, perms: r.perms, status: r.status, decidedBy: r.decidedBy, createdAt: r.createdAt.toISOString() })),
     members: list.map((m) => ({
-      id: m.id, name: m.name, login: m.login, role: m.role, perms: m.perms, storeIds: m.storeIds, active: m.active, kind: m.kind, company: m.company,
+      id: m.id, name: m.name, login: m.login, role: m.role, perms: m.perms, storeIds: m.storeIds, active: m.active, kind: m.kind, company: m.company, callProducts: m.callProducts ?? "",
       expiresAt: m.expiresAt?.toISOString() ?? null, lastLoginAt: m.lastLoginAt?.toISOString() ?? null, createdAt: m.createdAt.toISOString(),
     })),
     log: log.map((l) => ({ id: l.id, actor: l.actor, action: l.action, detail: l.detail, at: l.createdAt.toISOString() })),
@@ -79,6 +80,11 @@ export async function action({ request }: ActionFunctionArgs) {
     return p.filter((x) => x !== "team" && own.includes(x));
   };
   const ownStores = async () => (scope === "owner" ? db.select().from(stores).where(eq(stores.ownerId, ownerId!)) : []);
+  // Order confirmation: limit this caller to orders with certain products (blank = all products)
+  const callProductsIn = (perms: string[]) => {
+    if (scope !== "owner" || !perms.includes(CALL_PERM)) return null;
+    return parseCallProducts(s("callProducts")).join(", ") || null;
+  };
   const storesIn = async () => {
     if (scope !== "owner" || s("storeAccess") !== "some") return null;
     const own = await ownStores();
@@ -136,7 +142,7 @@ export async function action({ request }: ActionFunctionArgs) {
     if (Object.keys(errors).length) return json<Res>({ errors }, { status: 400 });
     await db.insert(teamMembers).values({
       scope, ownerId, name, login: key!, passwordHash: await hashPassword(password),
-      role: s("role") || "custom", perms, storeIds, createdBy: actor,
+      role: s("role") || "custom", perms, storeIds, createdBy: actor, callProducts: callProductsIn(perms),
     });
     await logTeam(scope, ownerId, actor, "Added a member", `${name} · ${roleLabel(scope, s("role") || "custom")}`);
     return json<Res>({ ok: `${name} can now log in.`, created: { login: key!.includes("@") ? key! : `+91 ${key}`, password } });
@@ -154,6 +160,7 @@ export async function action({ request }: ActionFunctionArgs) {
     if (storeIds && !storeIds.length) return json<Res>({ errors: { [`stores${m.id}`]: "Pick at least one store" } }, { status: 400 });
     await db.update(teamMembers).set({
       name: s("name").slice(0, 80) || m.name, role: m.kind === "collaborator" ? "collaborator" : s("role") || "custom", perms, storeIds,
+      ...(scope === "owner" && fd.has("callProducts") ? { callProducts: callProductsIn(perms) } : {}),
       ...(m.kind === "collaborator" && fd.has("expires") ? { expiresAt: s("expires") === "keep" ? m.expiresAt : expiryFrom(s("expires")) } : {}),
     }).where(eq(teamMembers.id, m.id));
     await logTeam(scope, ownerId, actor, "Changed access", m.name);
@@ -436,6 +443,13 @@ function MemberForm({ d, member, errors, onCancel }: { d: Data; member?: M; erro
         )}
 
         <PermPicker scope={scope} allowed={allowed} picked={picked} setPicked={setPicked} error={errors.perms || errors[`perms${k}`]} />
+
+        {scope === "owner" && !collab && picked.includes("confirm") && (
+          <Field label="Order confirmation: only these products"
+            hint="Leave blank for all products. Separate products with commas. Orders with these products go only to this person (also ones nobody has called yet), and they get no other orders.">
+            <input name="callProducts" defaultValue={member?.callProducts ?? ""} className="input" placeholder="e.g. Smartwatch, Earbuds" autoComplete="off" />
+          </Field>
+        )}
 
         {scope === "owner" && d.stores.length > 1 && !collab && (
           <fieldset>

@@ -10,13 +10,38 @@ export const CALL_PERM = "confirm";
 const CALL_PAGE_SIZE = 50;
 const WINDOW_DAYS = 14; // orders older than this aren't put in anyone's queue
 
+/** "CiberModa Smartwatch, Gimbal" → ["cibermoda smartwatch", "gimbal"] (empty = every product). */
+export function parseCallProducts(raw: string | null | undefined) {
+  return [...new Set(String(raw ?? "").split(/[,\n]/).map((w) => w.trim().toLowerCase().replace(/\s+/g, " ")).filter((w) => w.length >= 2))].slice(0, 20);
+}
+
+/** True when a product title has every word of one of the entries ("cibermoda smartwatch" matches "CiberModa AI-Core Smartwatch"). */
+export function orderHas(items: { title?: string }[] | null, entries: string[]) {
+  const titles = (items ?? []).map((l) => String(l.title ?? "").toLowerCase());
+  return entries.some((e) => {
+    const words = e.split(" ").filter(Boolean);
+    return titles.some((t) => words.every((w) => t.includes(w)));
+  });
+}
+
 /** Active team members of this store's owner who have the calling permission (explicitly), oldest first. */
 export async function callersFor(store: Pick<Store, "id" | "ownerId">) {
   if (!store.ownerId) return [];
-  const rows = await db.select({ id: teamMembers.id, name: teamMembers.name, perms: teamMembers.perms, storeIds: teamMembers.storeIds, expiresAt: teamMembers.expiresAt })
+  const rows = await db.select({ id: teamMembers.id, name: teamMembers.name, perms: teamMembers.perms, storeIds: teamMembers.storeIds, expiresAt: teamMembers.expiresAt, callProducts: teamMembers.callProducts })
     .from(teamMembers).where(and(eq(teamMembers.scope, "owner"), eq(teamMembers.ownerId, store.ownerId), eq(teamMembers.active, true))).orderBy(asc(teamMembers.id));
   return rows.filter((m) => m.perms.includes(CALL_PERM) && (!m.storeIds || m.storeIds.includes(store.id)) && (!m.expiresAt || m.expiresAt > new Date()))
-    .map((m) => ({ id: m.id, name: m.name }));
+    .map((m) => ({ id: m.id, name: m.name, products: parseCallProducts(m.callProducts) }));
+}
+
+type Caller = Awaited<ReturnType<typeof callersFor>>[number];
+
+/**
+ * Who may call this order. Callers limited to some products get every order with those products (and nothing else);
+ * all other orders go to the callers without a product limit.
+ */
+function eligibleFor(items: { title?: string }[] | null, team: Caller[]) {
+  const special = team.filter((m) => m.products.length && orderHas(items, m.products));
+  return special.length ? special : team.filter((m) => !m.products.length);
 }
 
 const open = (storeId: number) => and(
@@ -30,16 +55,24 @@ export async function assignCalls(store: Store) {
   const team = await callersFor(store);
   if (!team.length) return 0;
   const ids = team.map((m) => m.id);
+  const limited = team.some((m) => m.products.length);
   // Every order of the last 14 days gets a caller, also ones already shipped or prepaid, so the team sees all of them
-  const waiting = (await db.select({ id: orders.id, assignedTo: orders.assignedTo, callStatus: orders.callStatus }).from(orders)
+  const rows = await db.select({ id: orders.id, assignedTo: orders.assignedTo, callStatus: orders.callStatus, items: orders.items }).from(orders)
     .where(and(eq(orders.storeId, store.id), inArray(orders.status, ["paid", "cod_placed"]), gte(orders.createdAt, new Date(Date.now() - WINDOW_DAYS * 86400_000))))
-    .orderBy(asc(orders.createdAt)).limit(1000))
+    .orderBy(asc(orders.createdAt)).limit(1000);
+  const waiting = rows.flatMap((o) => {
+    const pool = limited ? eligibleFor(o.items, team) : team;
+    if (!pool.length) return [];
     // An order already confirmed on a call stays with whoever confirmed it (e.g. the abandoned-checkout caller who placed it)
-    .filter((o) => o.assignedTo == null || (!ids.includes(o.assignedTo) && o.callStatus !== "confirmed"));
+    const free = o.assignedTo == null || (!ids.includes(o.assignedTo) && o.callStatus !== "confirmed");
+    // Product limits: an order nobody has acted on yet (not called, or in follow-up) moves to the right caller
+    const wrong = limited && o.assignedTo != null && !pool.some((m) => m.id === o.assignedTo) && (o.callStatus == null || o.callStatus === "follow_up");
+    return free || wrong ? [{ id: o.id, pool }] : [];
+  });
   if (!waiting.length) return 0;
   let rr = store.callRr ?? 0;
   for (const o of waiting) {
-    const m = team[rr % team.length];
+    const m = o.pool[rr % o.pool.length];
     rr++;
     await db.update(orders).set({ assignedTo: m.id, assignedAt: new Date() }).where(and(eq(orders.id, o.id), or(isNull(orders.assignedTo), sql`${orders.assignedTo} <> ${m.id}`)));
   }

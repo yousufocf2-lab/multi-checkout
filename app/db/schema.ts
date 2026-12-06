@@ -79,6 +79,8 @@ export const teamMembers = pgTable(
     createdBy: text("created_by"),
     salaryPaise: integer("salary_paise"), // monthly, for P&L and the member's own dashboard
     incentivePaise: integer("incentive_paise"), // monthly incentive (rules come later)
+    // Order confirmation: only orders with these products (comma-separated words from the product title); null = all products
+    callProducts: text("call_products"),
     lastLoginAt: timestamp("last_login_at", { withTimezone: true }),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   },
