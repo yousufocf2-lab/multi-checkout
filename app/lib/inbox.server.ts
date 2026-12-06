@@ -5,6 +5,7 @@
 //  - Each conversation belongs to one store; stores only ever see their own.
 //  - Store can reply only after the customer has replied. Within 24 h of the customer's last message:
 //    free text (₹0.07 from the wallet). After that: the follow-up template only (₹1.50).
+import { hiddenConversationSql } from "./inbox-rules.server";
 import { and, desc, eq, sql } from "drizzle-orm";
 import { db, waConversations, waMessages, type Store, type WaMedia } from "~/db.server";
 import { messaging, waApproved, waReady } from "./rto.server";
@@ -114,7 +115,7 @@ export async function updateStatus(waMessageId: string | undefined, status: stri
 
 /** Loads a conversation only if it belongs to this store. */
 export async function storeConversation(storeId: number, id: number) {
-  const [c] = await db.select().from(waConversations).where(and(eq(waConversations.id, id), eq(waConversations.storeId, storeId))).limit(1);
+  const [c] = await db.select().from(waConversations).where(and(eq(waConversations.id, id), eq(waConversations.storeId, storeId), await hiddenConversationSql(storeId))).limit(1);
   return c ?? null;
 }
 
@@ -188,7 +189,7 @@ export async function sendFollowup(store: Store, convId: number, by: string): Pr
 }
 
 export async function unreadCount(storeId: number) {
-  const [r] = await db.select({ n: sql<number>`coalesce(sum(${waConversations.unread}), 0)::int` }).from(waConversations).where(eq(waConversations.storeId, storeId));
+  const [r] = await db.select({ n: sql<number>`coalesce(sum(${waConversations.unread}), 0)::int` }).from(waConversations).where(and(eq(waConversations.storeId, storeId), await hiddenConversationSql(storeId)));
   return Number(r?.n ?? 0);
 }
 

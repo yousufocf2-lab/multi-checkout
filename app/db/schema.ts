@@ -840,7 +840,7 @@ export type AiSettings = { on?: boolean; daily?: number; monthly?: number };
 export type CallHook = { token: string; provider: "superfone"; createdAt: string; lastAt?: string; count?: number };
 /** Wai replying to customers on the store's own WhatsApp number. */
 export type WaAi = { on: boolean; handoffMemberId: number | null; info: string; prepayPct?: number; products?: { id: string; title: string; image: string | null }[]; updatedAt?: string };
-export type ConvAi = { handoff?: { reason: string; note: string; at: string; memberId: number | null; soft?: boolean } | null; doneAt?: string; /** A manager stopped Wai for this customer (until they turn it back on). */ blocked?: { by: string; at: string } | null };
+export type ConvAi = { handoff?: { reason: string; note: string; at: string; memberId: number | null; soft?: boolean } | null; doneAt?: string; /** A manager stopped Wai for this customer (until they turn it back on). */ blocked?: { by: string; at: string } | null; /** A person turned Wai back on: automatic stops only count what happens after this. */ allowedAt?: string };
 export type WaMedia = { id: string; type: "image" | "video" | "audio" | "document" | "sticker"; mime?: string; filename?: string };
 /** Wai talks to everyone in every store as the Growpefy founder's "digital avatar", using his own intro. */
 export type WaiAvatar = { on: boolean; name: string; intro: string; updatedAt?: string };
@@ -1219,7 +1219,9 @@ export type OrderRoute = {
   products?: string[]; // only orders with these products are routed and counted (words of the product title); empty = every order
   pixel?: boolean; // the routed order's Purchase still goes to the original store's Meta pixel / Conversions API (default yes)
 };
-export type SpecialLogic = { storeConnect?: { groups?: StoreConnectGroup[] }; orderRoute?: OrderRoute; orderRoutes?: OrderRoute[] };
+/** Inbox and Wai rules by store: customers with a delivered order are hidden from the inbox (no Wai), or Wai stops after delivery. */
+export type InboxRules = { hideDelivered?: number[]; stopWaiDelivered?: number[] };
+export type SpecialLogic = { storeConnect?: { groups?: StoreConnectGroup[] }; orderRoute?: OrderRoute; orderRoutes?: OrderRoute[]; inboxRules?: InboxRules };
 
 /** One row (id = 1): default rate card, our business details for invoices, our PayU account for recharges. */
 export const platformSettings = pgTable("platform_settings", {

@@ -5,7 +5,8 @@ import { Form, useActionData, useLoaderData } from "@remix-run/react";
 import { asc } from "drizzle-orm";
 import { useEffect, useMemo, useState } from "react";
 import { Notice, PageHeader, SubmitButton } from "~/components/ui";
-import { db, stores, type StoreConnectGroup } from "~/db.server";
+import { db, platformSettings, stores, type StoreConnectGroup } from "~/db.server";
+import { clearInboxRulesCache, inboxRules } from "~/lib/inbox-rules.server";
 import { requireSuperAdmin } from "~/lib/auth.server";
 import { normalizePhone } from "~/lib/cod.server";
 import { DEFAULT_BLOCK_ON, MAX_GROUPS, MAX_STORES, MIN_STORES, newGroupId, PLACED_WINDOW_DAYS, resolveGroups, STATE_LABEL, type LinkedHit } from "~/lib/store-connect";
@@ -25,7 +26,7 @@ export async function loader({ request }: LoaderFunctionArgs) {
     connectGroups(true),
     getRoutes(),
   ]);
-  return json({ stores: all, groups, routes: route });
+  return json({ stores: all, groups, routes: route, inbox: await inboxRules() });
 }
 
 type TestResult = { phone: string; store: string; group: string | null; blocked: boolean; hits: (LinkedHit & { storeName: string })[] };
@@ -64,6 +65,16 @@ export async function action({ request }: ActionFunctionArgs) {
   if (intent === "route-events") {
     const r = await sendMissedRoutedEvents();
     return json({ error: null, saved: false, test: null, events: r });
+  }
+  if (intent === "inbox-rules") {
+    const ids = (k: string) => [...new Set(fd.getAll(k).map(Number).filter((n) => names.has(n)))];
+    const next = { hideDelivered: ids("hideDelivered"), stopWaiDelivered: ids("stopWaiDelivered") };
+    await db.transaction(async (tx) => {
+      const [row] = await tx.select({ s: platformSettings.specialLogic }).from(platformSettings).where(eq(platformSettings.id, 1)).for("update");
+      await tx.update(platformSettings).set({ specialLogic: { ...(row?.s ?? {}), inboxRules: next }, updatedAt: new Date() }).where(eq(platformSettings.id, 1));
+    });
+    clearInboxRulesCache();
+    return json({ error: null, saved: true, test: null });
   }
   if (intent === "routes") {
     let raw: RouteDraft[];
@@ -229,6 +240,8 @@ export default function SpecialLogic() {
         </Form>
       </section>
 
+      <InboxRulesForm stores={d.stores} rules={d.inbox} />
+
       <section className="panel space-y-4 p-5">
         <div>
           <h2 className="text-[15px] font-semibold">Old website → another store</h2>
@@ -342,5 +355,41 @@ function RouteRules({ routes, stores: all }: { routes: ResolvedRoute[]; stores: 
         <SubmitButton className="btn-primary h-9" busyText="Saving">Save routing</SubmitButton>
       </div>
     </Form>
+  );
+}
+
+function InboxRulesForm({ stores: all, rules }: { stores: { id: number; name: string }[]; rules: { hideDelivered: number[]; stopWaiDelivered: number[] } }) {
+  const Pick = ({ name, picked }: { name: string; picked: number[] }) => (
+    <div className="flex flex-wrap gap-1.5">
+      {all.map((s) => (
+        <label key={s.id} className="flex cursor-pointer items-center gap-1.5 rounded-lg border border-rule px-2.5 py-1 text-[12.5px] has-[:checked]:border-[rgb(var(--brand))] has-[:checked]:bg-[rgb(var(--brand)/0.08)]">
+          <input type="checkbox" name={name} value={s.id} defaultChecked={picked.includes(s.id)} className="h-3.5 w-3.5" />#{s.id} {s.name}
+        </label>
+      ))}
+    </div>
+  );
+  return (
+    <section className="panel space-y-4 p-5">
+      <div>
+        <h2 className="text-[15px] font-semibold">Inbox and Wai rules</h2>
+        <p className="mt-1 text-[13px] text-ink-soft">
+          On every store, Wai stops replying to a customer once one of their orders is cancelled on a confirmation call, until someone in the team turns Wai back on in that chat.
+        </p>
+      </div>
+      <Form method="post" className="space-y-4" key={JSON.stringify(rules)}>
+        <input type="hidden" name="intent" value="inbox-rules" />
+        <div className="space-y-1.5">
+          <p className="text-[13.5px] font-medium">Hide delivered customers</p>
+          <p className="text-[12.5px] text-ink-faint">A customer with even one delivered order on the store never shows in its inbox, and Wai never replies to them.</p>
+          <Pick name="hideDelivered" picked={rules.hideDelivered} />
+        </div>
+        <div className="space-y-1.5">
+          <p className="text-[13.5px] font-medium">Stop Wai after delivery</p>
+          <p className="text-[12.5px] text-ink-faint">As soon as an order is delivered, Wai stops replying to that customer. The chat stays in the inbox and the team can turn Wai back on.</p>
+          <Pick name="stopWaiDelivered" picked={rules.stopWaiDelivered} />
+        </div>
+        <SubmitButton className="btn-primary h-9" busyText="Saving">Save inbox rules</SubmitButton>
+      </Form>
+    </section>
   );
 }

@@ -3,6 +3,7 @@
 import { riskFor } from "./risk.server";
 import { OUTSOURCE_TAG } from "./order-route";
 import { and, asc, desc, eq, gte, inArray, isNull, lt, or, sql, type SQL } from "drizzle-orm";
+import { stopWaiForCancel } from "./inbox-rules.server";
 import { db, orderCallEvents, orders, stores, teamMembers, type Order, type OrderEvent, type Store } from "~/db.server";
 import { cancelOrders } from "./order-actions.server";
 
@@ -246,6 +247,8 @@ export async function recordCall(store: Store, orderId: string, me: number | nul
   });
   if (!saved.order) return { error: saved.error! };
   const o = saved.order;
+  // Cancelled on the call: Wai stops replying to this customer until someone turns it back on
+  if (act.kind === "cancelled") await stopWaiForCancel(store.id, o.customer?.phone).catch((e) => console.error("[calls] wai stop", e instanceof Error ? e.message : e));
   // A COD order cancelled on the call is cancelled for real (shipment stopped, stock back). Paid orders stay for the owner to refund.
   if (act.kind === "cancelled" && o.paymentMethod === "cod") {
     await cancelOrders(store, [o.id], { refund: false, reason: `Cancelled on call${act.reason ? `: ${act.reason}` : ""}`, by });

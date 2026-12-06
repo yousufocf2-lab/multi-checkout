@@ -1,4 +1,5 @@
 import type { ActionFunctionArgs, LoaderFunctionArgs } from "@remix-run/node";
+import { hiddenConversationSql } from "~/lib/inbox-rules.server";
 import { HANDOFF_REASONS, clearHandoff, setWaiBlocked } from "~/lib/wa-ai.server";
 import { json } from "@remix-run/node";
 import { Link, useFetcher, useLoaderData, useParams, useRevalidator, useSearchParams } from "@remix-run/react";
@@ -22,9 +23,10 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
   const q = (url.searchParams.get("q") ?? "").trim().replace(/[%_]/g, "").slice(0, 40);
   const cid = Number(url.searchParams.get("c")) || null;
   const own = ownConnected(store.waOwn);
+  const hidden = await hiddenConversationSql(store.id); // customers with a delivered order, on stores that hide them
   const [convs, m, rates] = await Promise.all([
     db.select().from(waConversations)
-      .where(and(eq(waConversations.storeId, store.id), q ? or(ilike(waConversations.phone, `%${q}%`), ilike(waConversations.name, `%${q}%`)) : undefined))
+      .where(and(eq(waConversations.storeId, store.id), hidden, q ? or(ilike(waConversations.phone, `%${q}%`), ilike(waConversations.name, `%${q}%`)) : undefined))
       .orderBy(desc(waConversations.lastMessageAt)).limit(200),
     messaging(), getWallet(store.id).then(ratesFor),
   ]);
@@ -45,7 +47,7 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
     orders: { id: string; name: string; total: number; at: string; state: string; ship: string | null }[];
   };
   if (cid) {
-    const c = await storeConversation(store.id, cid); // only this store's conversations
+    const c = await storeConversation(store.id, cid); // only this store's (visible) conversations
     if (c) {
       const [msgs, ords] = await Promise.all([
         db.select().from(waMessages).where(eq(waMessages.conversationId, c.id)).orderBy(asc(waMessages.createdAt)).limit(500),
@@ -90,7 +92,10 @@ export async function action({ request, params }: ActionFunctionArgs) {
   if (fd.get("intent") === "handoffDone") { await clearHandoff(store.id, conv); return json({ ok: true }); }
   // Managers: stop Wai for this customer for good, or let it reply again
   if (fd.get("intent") === "waiBlock" || fd.get("intent") === "waiUnblock") {
-    if (!can(viewer, "settings")) return json({ ok: false, error: "Only a manager can do this" }, { status: 403 });
+    // Anyone in the team may turn Wai back on after an automatic stop (delivered / cancelled on a call); other stops are for managers
+    const cur = fd.get("intent") === "waiUnblock" ? await storeConversation(store.id, conv) : null;
+    const ruleStop = Boolean(cur?.ai?.blocked?.by.startsWith("Rule:"));
+    if (!can(viewer, "settings") && !ruleStop) return json({ ok: false, error: "Only a manager can do this" }, { status: 403 });
     const who = viewer.role === "admin" ? (viewer.staff?.name ?? "Growpefy") : (viewer.member?.name ?? viewer.name);
     await setWaiBlocked(store.id, conv, fd.get("intent") === "waiBlock" ? who : null);
     return json({ ok: true });
@@ -327,7 +332,7 @@ function Thread({ d, onBack, onInfo, showInfo }: { d: D; onBack: () => void; onI
         <div className="flex shrink-0 flex-wrap items-center gap-3 border-b border-rule bg-paper px-4 py-2">
           <img src="/wai-96.png" alt="" className="h-5 w-5 rounded-md opacity-60" />
           <p className="min-w-0 flex-1 text-[12.5px] text-ink-soft">Wai is off for this customer · stopped by {a.blocked.by}</p>
-          {d.canBlockWai && <button type="button" disabled={busy} onClick={() => send.submit({ intent: "waiUnblock", conversation: String(a.id) }, { method: "post" })} className="btn-secondary h-8 shrink-0 px-3 text-[12.5px]">Turn Wai back on</button>}
+          {(d.canBlockWai || a.blocked.by.startsWith("Rule:")) && <button type="button" disabled={busy} onClick={() => send.submit({ intent: "waiUnblock", conversation: String(a.id) }, { method: "post" })} className="btn-secondary h-8 shrink-0 px-3 text-[12.5px]">Turn Wai back on</button>}
         </div>
       ) : d.canBlockWai ? (
         <div className="flex shrink-0 justify-end border-b border-rule px-4 py-1">

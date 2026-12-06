@@ -22,6 +22,7 @@ import { SHIP_STATUS_LABELS, type ShipStatus } from "./rto-shield";
 import { payUrlFor } from "./gateways/index.server";
 import { checkoutBaseUrl } from "./urls.server";
 import { resolvePaymentMethods } from "./payment-methods";
+import { hiddenConversationSql, waiAutoStopped } from "./inbox-rules.server";
 
 const API = "https://api.anthropic.com/v1/messages";
 const WAIT_MS = 5000; // customers often send 2-3 messages in a row: answer them together
@@ -317,7 +318,7 @@ export async function setHandoff(storeId: number, convId: number, reason: string
 
 /** A manager stops Wai for this customer for good (by = their name), or lets it reply again (by = null). */
 export async function setWaiBlocked(storeId: number, convId: number, by: string | null) {
-  const patch: ConvAi = { blocked: by ? { by: by.slice(0, 80), at: new Date().toISOString() } : null };
+  const patch: ConvAi = by ? { blocked: { by: by.slice(0, 80), at: new Date().toISOString() } } : { blocked: null, allowedAt: new Date().toISOString() };
   await db.update(waConversations).set({ ai: sql`coalesce(${waConversations.ai}, '{}'::jsonb) || ${JSON.stringify(patch)}::jsonb` }).where(and(eq(waConversations.id, convId), eq(waConversations.storeId, storeId)));
 }
 
@@ -333,7 +334,7 @@ export async function clearHandoff(storeId: number, convId: number) {
 /** Chats waiting for a person, for the store's team bar / inbox. */
 export async function handoffCount(storeId: number) {
   const [r] = await db.select({ n: sql<number>`count(*)::int` }).from(waConversations)
-    .where(and(eq(waConversations.storeId, storeId), sql`${waConversations.ai}->'handoff' is not null and ${waConversations.ai}->'handoff' <> 'null'::jsonb`));
+    .where(and(eq(waConversations.storeId, storeId), await hiddenConversationSql(storeId), sql`${waConversations.ai}->'handoff' is not null and ${waConversations.ai}->'handoff' <> 'null'::jsonb`));
   return r?.n ?? 0;
 }
 
@@ -364,6 +365,7 @@ async function replyWithAi(storeId: number, convId: number, waMessageId: string)
   const [store] = await db.select().from(stores).where(eq(stores.id, storeId)).limit(1);
   const [conv] = await db.select().from(waConversations).where(eq(waConversations.id, convId)).limit(1);
   if (!store || !conv || !waAiActive(store) || !lineOk(store, conv.line) || conv.ai?.blocked || (conv.ai?.handoff && !conv.ai.handoff.soft)) return;
+  if (await waiAutoStopped(store, conv)) return; // delivered / cancelled-on-call rules
   const recent = await db.select().from(waMessages).where(eq(waMessages.conversationId, conv.id)).orderBy(desc(waMessages.id)).limit(30);
   // Only the newest customer message triggers a reply (several quick messages → one answer)
   const lastIn = recent.find((m) => m.direction === "in");
