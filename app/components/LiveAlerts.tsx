@@ -10,7 +10,7 @@ const inr = (p: number) => "₹" + Math.round(p / 100).toLocaleString("en-IN");
 const PREF = "gp-live-notify";
 
 function prefsNow(): NotifyPrefs {
-  try { return prefsWithDefaults(JSON.parse(localStorage.getItem("gp-notify") ?? "null"), false); } catch { return prefsWithDefaults(null, false); }
+  try { return prefsWithDefaults(JSON.parse(localStorage.getItem("gp-notify2") ?? "null"), false); } catch { return prefsWithDefaults(null, false); }
 }
 
 /** Plays the chosen sound for this kind (the same sounds as the phone app). */

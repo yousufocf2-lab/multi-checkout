@@ -10,7 +10,7 @@ import { prefsWithDefaults, SOUNDS, soundUrl, type NotifyPrefs, type SoundKind }
 
 export const meta: MetaFunction = () => [{ title: "App settings · Growpefy" }];
 
-const LOCAL = "gp-notify";
+const LOCAL = "gp-notify2";
 const KINDS: { kind: SoundKind; title: string; desc: string; key: "orderSound" | "deliveredSound" | "alertSound"; emoji: string }[] = [
   { kind: "order", title: "New order", desc: "Plays when an order comes in", key: "orderSound", emoji: "🛒" },
   { kind: "delivered", title: "Delivered", desc: "Plays when an order gets delivered", key: "deliveredSound", emoji: "🎉" },
@@ -121,7 +121,7 @@ export default function AppSettings() {
                 </button>
               )}
             </div>
-            <div className="mt-3 grid gap-2 sm:grid-cols-3">
+            <div className="mt-3 grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
               {SOUNDS[k.kind].map((s) => {
                 const on = p[k.key] === s.id;
                 const now = playing === `${k.kind}:${s.id}`;

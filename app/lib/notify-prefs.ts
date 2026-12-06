@@ -3,16 +3,19 @@
 
 export const SOUNDS = {
   order: [
+    { id: "sale", label: "Sale", hint: "The classic new-sale cha-ching" },
     { id: "chime", label: "Chime", hint: "Three bright rising bells" },
     { id: "pop", label: "Pop", hint: "Quick bubbly double note" },
     { id: "bell", label: "Desk bell", hint: "Ding-ding, like a hotel desk" },
   ],
   delivered: [
+    { id: "ding", label: "Order ding", hint: "Bright happy ding" },
     { id: "coins", label: "Coins", hint: "Coins falling into a pile" },
     { id: "kaching", label: "Ka-ching", hint: "Cash register drawer" },
     { id: "celebrate", label: "Celebrate", hint: "Rising fanfare with sparkle" },
   ],
   alert: [
+    { id: "emergency", label: "Emergency", hint: "Emergency alert tone, long and loud" },
     { id: "siren", label: "Siren", hint: "Emergency wail, hard to miss" },
     { id: "alarm", label: "Alarm", hint: "Fast urgent beeps" },
     { id: "horn", label: "Two-tone", hint: "Hi-lo warning horn" },

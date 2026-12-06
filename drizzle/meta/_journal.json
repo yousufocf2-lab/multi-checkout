@@ -792,6 +792,13 @@
       "when": 1797698400000,
       "tag": "0112_push_prefs",
       "breakpoints": true
+    },
+    {
+      "idx": 113,
+      "version": "7",
+      "when": 1797784800000,
+      "tag": "0113_new_default_sounds",
+      "breakpoints": true
     }
   ]
 }

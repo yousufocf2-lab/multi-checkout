@@ -47,7 +47,7 @@ async function sendOne(token: string, p: Push, bearer: string, project: string) 
     body: JSON.stringify({ message: {
       token, notification: { title: p.title, body: p.body },
       data: { link: p.link ?? "/dashboard" },
-      android: { priority: "HIGH", notification: { channel_id: p.channel ?? "o_chime", tag: p.tag, color: "#0B5D4B", icon: "ic_stat_growpefy", notification_priority: "PRIORITY_MAX", visibility: "PUBLIC" } },
+      android: { priority: "HIGH", notification: { channel_id: p.channel ?? "o_sale", tag: p.tag, color: "#0B5D4B", icon: "ic_stat_growpefy", notification_priority: "PRIORITY_MAX", visibility: "PUBLIC" } },
     } }),
   });
   if (r.ok) return true;
