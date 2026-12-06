@@ -50,5 +50,14 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release delete android-latest --yes --cleanup-tag || true
-          gh release create android-latest Growpefy.apk --title "Growpefy Android app 1.0.${{ github.run_number }}" --notes "Install: open this on the phone, download Growpefy.apk, allow installing from this source." --latest=false
+          # Replace the APK on the existing release (or make the release the first time); retry once if GitHub is slow
+          title="Growpefy Android app 1.0.${{ github.run_number }}"
+          for i in 1 2 3; do
+            if gh release view android-latest >/dev/null 2>&1; then
+              gh release upload android-latest Growpefy.apk --clobber && gh release edit android-latest --title "$title" && exit 0
+            else
+              gh release create android-latest Growpefy.apk --title "$title" --notes "Install: open this on the phone, download Growpefy.apk, allow installing from this source." --latest=false && exit 0
+            fi
+            sleep 10
+          done
+          exit 1
