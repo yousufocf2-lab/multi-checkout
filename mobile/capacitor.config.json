@@ -5,10 +5,22 @@
   "server": {
     "url": "https://growpefy.com/dashboard",
     "androidScheme": "https",
-    "allowNavigation": ["growpefy.com", "*.growpefy.com"]
+    "allowNavigation": [
+      "growpefy.com",
+      "*.growpefy.com"
+    ]
   },
-  "android": { "backgroundColor": "#0B5D4B" },
+  "android": {
+    "backgroundColor": "#0B5D4B",
+    "appendUserAgent": "GrowpefyApp"
+  },
   "plugins": {
-    "PushNotifications": { "presentationOptions": ["badge", "sound", "alert"] }
+    "PushNotifications": {
+      "presentationOptions": [
+        "badge",
+        "sound",
+        "alert"
+      ]
+    }
   }
 }

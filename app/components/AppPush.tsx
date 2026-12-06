@@ -13,7 +13,7 @@ type PushPlugin = {
 type Cap = { isNativePlatform?: () => boolean; getPlatform?: () => string; Plugins?: { PushNotifications?: PushPlugin } };
 
 /** True inside the Growpefy app (Capacitor). */
-export const inApp = () => typeof window !== "undefined" && !!(window as unknown as { Capacitor?: Cap }).Capacitor?.isNativePlatform?.();
+export const inApp = () => typeof window !== "undefined" && (/GrowpefyApp/.test(navigator.userAgent) || !!(window as unknown as { Capacitor?: Cap }).Capacitor?.isNativePlatform?.());
 
 export function AppPush() {
   const navigate = useNavigate();

@@ -36,6 +36,7 @@ import { ReviveAlert } from "~/components/ReviveAlert";
 import { TeamBar } from "~/components/TeamBar";
 import { LiveAlerts } from "~/components/LiveAlerts";
 import { AppPush } from "~/components/AppPush";
+import { InstallAppBanner, InstallAppLink } from "~/components/InstallApp";
 import { storeCode, storeIdFromCode, storePath } from "~/lib/store-code";
 import { WaiLauncher } from "~/components/Wai";
 import { activeAvatar, openCount, openQuestions } from "~/lib/wai-avatar.server";
@@ -346,6 +347,7 @@ export default function DashboardLayout() {
       <div className="nav-separator space-y-0.5 border-t px-3 pb-2 pt-2">
         <button type="button" onClick={() => setThemeMode((m) => m === "light" ? "dark" : "light")} className="nav-link flex h-9 w-full items-center gap-2 rounded-lg px-2 text-left text-[13px] font-medium" aria-label={`Switch to ${themeMode === "light" ? "dark" : "light"} theme`}><Icon name={themeMode === "light" ? "moon" : "sun"} className="h-4 w-4" />{themeMode === "light" ? "Dark theme" : "Light theme"}</button>
         {!inSettings && settingsList.length > 0 && <NavList items={[{ label: "Settings", to: settingsHome, icon: "settings", show: true, match: () => false }]} />}
+        {!isAdmin && !inSettings && <InstallAppLink />}
         {!isAdmin && !inSettings && <NavList items={[{ label: "Help & support", to: "/dashboard/support", icon: "help", show: true, badge: support || undefined }]} />}
       </div>
       <AccountMenu stores={stores} current={storeMode ? current ?? only : null} here={here} isAdmin={isAdmin} viewer={viewer} />
@@ -400,6 +402,7 @@ export default function DashboardLayout() {
             </div>
           )}
           {!location.pathname.startsWith("/dashboard/security") && <PasskeyPrompt has={hasPasskey} />}
+          {viewer.role === "owner" && <InstallAppBanner />}
           {viewer.role === "owner" && viewer.isMember && <TeamBar />}
           {viewer.role === "owner" && <LiveAlerts />}
           {viewer.role === "owner" && <AppPush />}
