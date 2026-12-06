@@ -294,7 +294,7 @@ export default function DashboardLayout() {
     <nav className="gp-nav flex h-full flex-col text-[#e3e3e3]">
       {inSettings ? (
         <div className="px-3 pb-2 pt-3">
-          <Link to={storeMode ? (may("orders") ? "/dashboard" : storeHref("catalog")) : adminHome} className="flex h-8 items-center gap-2 rounded-lg px-2 text-[13px] font-semibold text-white hover:bg-white/[.06]">
+          <Link to={storeMode ? (may("orders") ? "/dashboard" : mainList[0]?.to ?? "/dashboard/my-pay") : adminHome} className="flex h-8 items-center gap-2 rounded-lg px-2 text-[13px] font-semibold text-white hover:bg-white/[.06]">
             <Icon name="arrow" className="h-4 w-4 rotate-180 text-[#b5b5b5]" />Settings
           </Link>
         </div>
