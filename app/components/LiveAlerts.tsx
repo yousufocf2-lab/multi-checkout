@@ -1,5 +1,5 @@
 // Live alerts on every dashboard page: a toast (and a phone/desktop notification when allowed) for every new order,
-// and a confetti blast for every delivery. Polls /api/live every 20s.
+// and a confetti blast for every delivery. Polls /api/feed every 20s.
 import { useEffect, useRef, useState } from "react";
 
 type Ev = { key: string; kind: "order" | "delivered"; at: string; store: string; name: string; customer: string; amount: number; items: string; mine: boolean };
@@ -75,7 +75,7 @@ export function LiveAlerts() {
     const tick = async () => {
       try {
         const first = since.current === 0;
-        const r = await fetch(`/api/live?since=${first ? 0 : since.current - 60_000}`, { headers: { Accept: "application/json" } });
+        const r = await fetch(`/api/feed?since=${first ? 0 : since.current - 60_000}`, { headers: { Accept: "application/json" } });
         if (!r.ok) return;
         const d = (await r.json()) as { now: number; items: Ev[] };
         since.current = d.now;
