@@ -50,7 +50,7 @@ export async function action({ request }: ActionFunctionArgs) {
     const from = Number(fd.get("from")), to = Number(fd.get("to"));
     if (!names.has(from) || !names.has(to) || from === to) return json({ error: "Pick two different stores to copy the website.", saved: false, test: null }, { status: 400 });
     try {
-      const r = await copyWebsite(from, to);
+      const r = await copyWebsite(from, to, { productsOnly: fd.get("productsOnly") === "on" });
       return json({ error: null, saved: false, test: null, copied: `Copied ${names.get(from)} → ${names.get(to)}: ${r.products} products${r.skippedProducts ? ` (${r.skippedProducts} already there, left as they are)` : ""}, ${r.categories} categories, ${r.reviews} reviews, ${r.pages} pages, ${r.menus} menus${r.design ? ", design" : ""}, checkout and payment settings.` });
     } catch (e) { return json({ error: e instanceof Error ? e.message : "Couldn't copy", saved: false, test: null }, { status: 400 }); }
   }
@@ -243,6 +243,7 @@ export default function SpecialLogic() {
           <label className="block"><span className="label">onto (old store)</span>
             <select name="to" className="input h-9 w-52"><option value="">Choose store</option>{d.stores.map((s) => <option key={s.id} value={s.id}>{s.name} (#{s.id})</option>)}</select>
           </label>
+          <label className="flex h-9 items-center gap-2 text-[13px]"><input type="checkbox" name="productsOnly" /> Products only</label>
           <SubmitButton className="btn-secondary h-9" busyText="Copying">Copy website</SubmitButton>
         </Form>
         <Form method="post" className="flex flex-wrap items-end gap-2 border-t border-rule pt-3">

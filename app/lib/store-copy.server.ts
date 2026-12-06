@@ -18,7 +18,8 @@ const LOOK_FIELDS = [
 
 export type CopyResult = { products: number; skippedProducts: number; categories: number; reviews: number; pages: number; menus: number; design: boolean };
 
-export async function copyWebsite(fromId: number, toId: number): Promise<CopyResult> {
+/** productsOnly: products, categories and their reviews only (the target keeps its own design, pages, menus and settings). */
+export async function copyWebsite(fromId: number, toId: number, opts: { productsOnly?: boolean } = {}): Promise<CopyResult> {
   if (fromId === toId) throw new Error("Pick two different stores");
   const [from] = await db.select().from(stores).where(eq(stores.id, fromId)).limit(1);
   const [to] = await db.select().from(stores).where(eq(stores.id, toId)).limit(1);
@@ -77,6 +78,11 @@ export async function copyWebsite(fromId: number, toId: number): Promise<CopyRes
         await tx.insert(productReviews).values({ ...rest, storeId: toId, productId: itemMap.get(productId)! });
         out.reviews++;
       }
+    }
+
+    if (opts.productsOnly) {
+      console.log(`[store-copy] ${fromId} → ${toId} (products only): ${JSON.stringify(out)}`);
+      return out;
     }
 
     // 4. Pages and menus (only handles the target doesn't have)
