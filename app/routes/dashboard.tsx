@@ -310,7 +310,7 @@ export default function DashboardLayout() {
         <div className="px-3 pb-2">
           <div className="store-switcher flex items-center gap-2.5 rounded-lg px-2 py-2">
             <Avatar store={focus} />
-            <span className="min-w-0"><span className="block truncate text-[13px] font-medium text-white">{focus.name}</span><span className="block truncate text-[11px] text-[#8a8a8a]">{focus.domain}</span></span>
+            <span className="min-w-0"><span className="block truncate text-[13px] font-medium text-white"><span className="mr-1 text-[#8a8a8a]">#{focus.id}</span>{focus.name}</span><span className="block truncate text-[11px] text-[#8a8a8a]">{focus.domain}</span></span>
           </div>
         </div>
       )}
@@ -625,7 +625,7 @@ function AccountMenu({ stores, current, here, isAdmin, viewer }: { stores: Store
                 {list.map((s) => (
                   <Link key={s.id} to={to(s.id)} preventScrollReset className="flex items-center gap-2 rounded-md px-2 py-1.5 text-[13px] hover:bg-[#f1f1f1]">
                     <Avatar store={s} />
-                    <span className="min-w-0 flex-1"><span className="block truncate font-medium">{s.name}</span><span className="block truncate text-[11px] text-[#8a8a8a]">{s.domain}</span></span>
+                    <span className="min-w-0 flex-1"><span className="block truncate font-medium"><span className="mr-1 text-[#8a8a8a]">#{s.id}</span>{s.name}</span><span className="block truncate text-[11px] text-[#8a8a8a]">{s.domain}</span></span>
                     {current?.id === s.id && <Icon name="check" className="h-4 w-4" />}
                   </Link>
                 ))}
