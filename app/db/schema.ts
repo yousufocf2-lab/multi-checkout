@@ -899,7 +899,7 @@ export const paymentEvents = pgTable(
 );
 
 export type TrackingInfo = {
-  outsource?: { from: number }; // order routing: placed on another store's checkout (super admin only, never shown)
+  outsource?: { from: number; noPixel?: boolean }; // order routing: placed on another store's checkout (super admin only, never shown); noPixel = no Meta events for it
   fbp?: string;
   fbc?: string;
   gclid?: string; // Google Ads click IDs (gbraid / wbraid on iOS)
@@ -1214,8 +1214,12 @@ export type StoreConnectGroup = {
   sameStore: boolean; // also count the customer's orders on the store they are buying from
 };
 /** Order routing (super admin): every Nth order of one store goes to another store as a COD order. */
-export type OrderRoute = { on: boolean; from: number; to: number; every: number; count: number; routed: number; onlyMeta: boolean };
-export type SpecialLogic = { storeConnect?: { groups?: StoreConnectGroup[] }; orderRoute?: OrderRoute };
+export type OrderRoute = {
+  id?: string; on: boolean; from: number; to: number; every: number; count: number; routed: number; onlyMeta: boolean;
+  products?: string[]; // only orders with these products are routed and counted (words of the product title); empty = every order
+  pixel?: boolean; // the routed order's Purchase still goes to the original store's Meta pixel / Conversions API (default yes)
+};
+export type SpecialLogic = { storeConnect?: { groups?: StoreConnectGroup[] }; orderRoute?: OrderRoute; orderRoutes?: OrderRoute[] };
 
 /** One row (id = 1): default rate card, our business details for invoices, our PayU account for recharges. */
 export const platformSettings = pgTable("platform_settings", {

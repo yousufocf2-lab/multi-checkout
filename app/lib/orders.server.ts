@@ -106,7 +106,7 @@ export async function trackPurchase(store: Store, order: Order) {
   // Meta pixel / Conversions API gets the Purchase (its ads keep learning). Nothing goes to the receiving store or Google.
   const from = order.tracking?.outsource?.from;
   if (from) {
-    if (order.capiSentAt) return;
+    if (order.capiSentAt || order.tracking?.outsource?.noPixel) return; // the routing rule says: no Meta events for it
     const [src] = await db.select().from(stores).where(eq(stores.id, from)).limit(1);
     if (!src) return;
     try {

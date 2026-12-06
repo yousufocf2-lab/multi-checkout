@@ -13,7 +13,7 @@ export async function runMetaDelivered() {
   let sent = 0;
   for (const o of rows) {
     const from = o.tracking?.outsource?.from ?? o.storeId;
-    const s = byId.get(from);
+    const s = o.tracking?.outsource?.noPixel ? undefined : byId.get(from);
     if (!s) continue;
     try {
       if (await sendCapiDelivered(s, o)) sent++;
@@ -23,7 +23,7 @@ export async function runMetaDelivered() {
     }
   }
   // Delivered orders of stores that don't send the event: mark them so they aren't looked at again
-  const skip = rows.filter((o) => !byId.has(o.tracking?.outsource?.from ?? o.storeId)).map((o) => o.id);
+  const skip = rows.filter((o) => o.tracking?.outsource?.noPixel || !byId.has(o.tracking?.outsource?.from ?? o.storeId)).map((o) => o.id);
   if (skip.length) await db.update(orders).set({ metaDeliveredAt: new Date(0) }).where(inArray(orders.id, skip));
   if (sent) console.log(`[meta-delivered] sent ${sent}`);
 }

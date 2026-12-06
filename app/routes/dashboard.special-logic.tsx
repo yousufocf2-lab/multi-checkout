@@ -10,8 +10,9 @@ import { requireSuperAdmin } from "~/lib/auth.server";
 import { normalizePhone } from "~/lib/cod.server";
 import { DEFAULT_BLOCK_ON, MAX_GROUPS, MAX_STORES, MIN_STORES, newGroupId, PLACED_WINDOW_DAYS, resolveGroups, STATE_LABEL, type LinkedHit } from "~/lib/store-connect";
 import { connectGroups, linkedOrders, saveConnectGroups } from "~/lib/store-connect.server";
-import { getRoute, saveRoute, sendMissedRoutedEvents } from "~/lib/order-route.server";
+import { getRoutes, MAX_ROUTES, routeProducts, saveRoutes, sendMissedRoutedEvents, type ResolvedRoute } from "~/lib/order-route.server";
 import { OUTSOURCE_TAG, ROUTE_MAX, ROUTE_MIN } from "~/lib/order-route";
+const MAX_ROUTES_UI = 10;
 import { copyWebsite } from "~/lib/store-copy.server";
 import { eq } from "drizzle-orm";
 
@@ -22,9 +23,9 @@ export async function loader({ request }: LoaderFunctionArgs) {
   const [all, groups, route] = await Promise.all([
     db.select({ id: stores.id, name: stores.name, logoUrl: stores.logoUrl, ordersTo: stores.ordersTo, ordersToTag: stores.ordersToTag }).from(stores).orderBy(asc(stores.name)),
     connectGroups(true),
-    getRoute(),
+    getRoutes(),
   ]);
-  return json({ stores: all, groups, route });
+  return json({ stores: all, groups, routes: route });
 }
 
 type TestResult = { phone: string; store: string; group: string | null; blocked: boolean; hits: (LinkedHit & { storeName: string })[] };
@@ -64,12 +65,23 @@ export async function action({ request }: ActionFunctionArgs) {
     const r = await sendMissedRoutedEvents();
     return json({ error: null, saved: false, test: null, events: r });
   }
-  if (intent === "route") {
-    const from = Number(fd.get("from")), to = Number(fd.get("to")), every = Number(fd.get("every"));
-    const on = fd.get("on") === "on";
-    if (on && (!names.has(from) || !names.has(to) || from === to)) return json({ error: "Pick two different stores for order routing.", saved: false, test: null }, { status: 400 });
-    if (on && !(every >= ROUTE_MIN && every <= ROUTE_MAX)) return json({ error: `"Every" must be between ${ROUTE_MIN} and ${ROUTE_MAX}.`, saved: false, test: null }, { status: 400 });
-    await saveRoute({ on, from, to, every, onlyMeta: fd.get("onlyMeta") === "on" }, fd.get("reset") === "on");
+  if (intent === "routes") {
+    let raw: RouteDraft[];
+    try { raw = JSON.parse(String(fd.get("routes") ?? "[]")); } catch { return json({ error: "Couldn't read the routing rules. Reload and try again.", saved: false, test: null }, { status: 400 }); }
+    if (!Array.isArray(raw) || raw.length > MAX_ROUTES) return json({ error: `Up to ${MAX_ROUTES} routing rules.`, saved: false, test: null }, { status: 400 });
+    const seen = new Set<number>();
+    for (const r of raw) {
+      if (!r.on) continue;
+      const from = Number(r.from), to = Number(r.to), every = Number(r.every);
+      if (!names.has(from) || !names.has(to) || from === to) return json({ error: "Each rule that is on needs two different stores.", saved: false, test: null }, { status: 400 });
+      if (!(every >= ROUTE_MIN && every <= ROUTE_MAX)) return json({ error: `"Every" must be between ${ROUTE_MIN} and ${ROUTE_MAX}.`, saved: false, test: null }, { status: 400 });
+      if (seen.has(from)) return json({ error: `${names.get(from)} is in two rules that are on. A store can send its orders by one rule only.`, saved: false, test: null }, { status: 400 });
+      seen.add(from);
+    }
+    await saveRoutes(raw.map((r) => ({
+      id: String(r.id || ""), on: Boolean(r.on), from: Number(r.from) || 0, to: Number(r.to) || 0, every: Number(r.every) || 3,
+      onlyMeta: Boolean(r.onlyMeta), products: routeProducts(r.products), pixel: Boolean(r.pixel), reset: Boolean(r.reset),
+    })));
     return json({ error: null, saved: true, test: null });
   }
 
@@ -200,31 +212,10 @@ export default function SpecialLogic() {
         <p className="text-[13px] text-ink-soft">
           Every Nth order on one store is placed on another store, as a COD order. Prepaid orders always stay on their own store: if the Nth order is prepaid,
           the next COD order goes instead. The customer sees the normal checkout and thank-you page of the store they bought from. Routed orders get the tag
-          “{OUTSOURCE_TAG}” on the receiving store and never name the other store. The Purchase event goes only to the original store's Meta pixel and
-          Conversions API (its ads keep learning); the receiving store and Google get nothing.
+          “{OUTSOURCE_TAG}” on the receiving store and never name the other store. With “Purchase to original store's pixel” on, the Purchase goes only to the
+          original store's Meta pixel and Conversions API (its ads keep learning); off, no Meta event is sent for the routed order. The receiving store and Google never get it.
         </p>
-        <Form method="post" className="space-y-3" key={JSON.stringify(d.route)}>
-          <input type="hidden" name="intent" value="route" />
-          <label className="flex items-center gap-2 text-[13.5px] font-medium"><input type="checkbox" name="on" defaultChecked={d.route.on} /> On</label>
-          <label className="flex items-start gap-2 text-[13.5px]"><input type="checkbox" name="onlyMeta" defaultChecked={d.route.onlyMeta} className="mt-0.5" />
-            <span><b className="font-medium">Only orders from Meta ads</b><span className="block text-[12.5px] text-ink-soft">Visitors who came from a Facebook / Instagram ad. People who come to the website directly (or from Google, WhatsApp…) are never routed and don't count.</span></span></label>
-          <div className="flex flex-wrap items-end gap-2">
-            <label className="block"><span className="label">Orders from</span>
-              <select name="from" defaultValue={d.route.from || ""} className="input h-9 w-52"><option value="">Choose store</option>{d.stores.map((s) => <option key={s.id} value={s.id}>{s.name} (#{s.id})</option>)}</select>
-            </label>
-            <label className="block"><span className="label">Every</span>
-              <input name="every" type="number" min={ROUTE_MIN} max={ROUTE_MAX} defaultValue={d.route.every} className="input h-9 w-20" />
-            </label>
-            <label className="block"><span className="label">th order goes to</span>
-              <select name="to" defaultValue={d.route.to || ""} className="input h-9 w-52"><option value="">Choose store</option>{d.stores.map((s) => <option key={s.id} value={s.id}>{s.name} (#{s.id})</option>)}</select>
-            </label>
-          </div>
-          <p className="text-[12.5px] text-ink-faint">
-            Counted since the last routed order{d.route.onlyMeta ? " (Meta ad orders)" : ""}: {d.route.count} of {d.route.every - 1}{d.route.count >= d.route.every - 1 ? " · the next COD order is routed" : ""} · Routed so far: {d.route.routed}
-          </p>
-          <label className="flex items-center gap-2 text-[13px] text-ink-soft"><input type="checkbox" name="reset" /> Start counting again from 0</label>
-          <SubmitButton className="btn-primary h-9" busyText="Saving">Save routing</SubmitButton>
-        </Form>
+        <RouteRules routes={d.routes} stores={d.stores} />
         <Form method="post" className="flex flex-wrap items-center gap-3 border-t border-rule pt-3">
           <input type="hidden" name="intent" value="route-events" />
           <SubmitButton className="btn-secondary h-9" busyText="Sending">Send missed Purchase events</SubmitButton>
@@ -296,5 +287,59 @@ export default function SpecialLogic() {
         )}
       </section>
     </div>
+  );
+}
+
+type RouteDraft = { id: string; on: boolean; from: number | ""; to: number | ""; every: number; onlyMeta: boolean; products: string; pixel: boolean; reset?: boolean };
+
+function RouteRules({ routes, stores: all }: { routes: ResolvedRoute[]; stores: { id: number; name: string }[] }) {
+  const init = (): RouteDraft[] => routes.map((r) => ({ id: r.id, on: r.on, from: r.from || "", to: r.to || "", every: r.every, onlyMeta: r.onlyMeta, products: r.products.join(", "), pixel: r.pixel }));
+  const [list, setList] = useState<RouteDraft[]>(init);
+  useEffect(() => setList(init()), [JSON.stringify(routes)]); // eslint-disable-line react-hooks/exhaustive-deps
+  const set = (i: number, patch: Partial<RouteDraft>) => setList((l) => l.map((r, j) => (j === i ? { ...r, ...patch } : r)));
+  const add = () => setList((l) => [...l, { id: `r${Date.now().toString(36)}`, on: true, from: "", to: "", every: 2, onlyMeta: true, products: "", pixel: false }]);
+  const opts = all.map((s) => <option key={s.id} value={s.id}>{s.name} (#{s.id})</option>);
+  return (
+    <Form method="post" className="space-y-3">
+      <input type="hidden" name="intent" value="routes" />
+      <input type="hidden" name="routes" value={JSON.stringify(list)} />
+      {list.length === 0 && <p className="text-[13px] text-ink-soft">No routing rules yet.</p>}
+      {list.map((r, i) => {
+        const live = routes.find((x) => x.id === r.id);
+        return (
+          <div key={r.id} className="space-y-2.5 rounded-xl border border-rule p-3.5">
+            <div className="flex flex-wrap items-center gap-x-5 gap-y-2">
+              <label className="flex items-center gap-2 text-[13.5px] font-medium"><input type="checkbox" checked={r.on} onChange={(e) => set(i, { on: e.target.checked })} /> On</label>
+              <label className="flex items-center gap-2 text-[13px]"><input type="checkbox" checked={r.onlyMeta} onChange={(e) => set(i, { onlyMeta: e.target.checked })} /> Only orders from Meta ads</label>
+              <label className="flex items-center gap-2 text-[13px]"><input type="checkbox" checked={r.pixel} onChange={(e) => set(i, { pixel: e.target.checked })} /> Purchase to original store's pixel</label>
+              <button type="button" onClick={() => setList((l) => l.filter((_, j) => j !== i))} className="ml-auto text-[12.5px] font-medium text-[#b42318] hover:underline">Remove rule</button>
+            </div>
+            <div className="flex flex-wrap items-end gap-2">
+              <label className="block"><span className="label">Orders from</span>
+                <select value={r.from} onChange={(e) => set(i, { from: Number(e.target.value) || "" })} className="input h-9 w-52"><option value="">Choose store</option>{opts}</select>
+              </label>
+              <label className="block"><span className="label">Every</span>
+                <input type="number" min={ROUTE_MIN} max={ROUTE_MAX} value={r.every} onChange={(e) => set(i, { every: Number(e.target.value) })} className="input h-9 w-20" />
+              </label>
+              <label className="block"><span className="label">th order goes to</span>
+                <select value={r.to} onChange={(e) => set(i, { to: Number(e.target.value) || "" })} className="input h-9 w-52"><option value="">Choose store</option>{opts}</select>
+              </label>
+            </div>
+            <label className="block"><span className="label">Only these products (blank = every product)</span>
+              <input value={r.products} onChange={(e) => set(i, { products: e.target.value })} placeholder="e.g. CiberModa Smartwatch" className="input h-9 w-full max-w-md" />
+              <span className="mt-1 block text-[12px] text-ink-faint">Words from the product name, separate products with commas. Orders without them are never routed and don't count.</span>
+            </label>
+            <div className="flex flex-wrap items-center gap-4 text-[12.5px] text-ink-faint">
+              {live && <span>Counted since the last routed order: {live.count} of {live.every - 1}{live.count >= live.every - 1 ? " · the next matching COD order is routed" : ""} · Routed so far: {live.routed}</span>}
+              {live && <label className="flex items-center gap-2 text-ink-soft"><input type="checkbox" checked={Boolean(r.reset)} onChange={(e) => set(i, { reset: e.target.checked })} /> Start counting again from 0</label>}
+            </div>
+          </div>
+        );
+      })}
+      <div className="flex flex-wrap gap-2">
+        {list.length < MAX_ROUTES_UI && <button type="button" onClick={add} className="btn-secondary h-9">Add routing rule</button>}
+        <SubmitButton className="btn-primary h-9" busyText="Saving">Save routing</SubmitButton>
+      </div>
+    </Form>
   );
 }

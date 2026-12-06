@@ -383,7 +383,9 @@ export async function action({ request, params }: ActionFunctionArgs) {
   const sendAll = store.ordersTo && store.ordersTo !== store.id && method === "cod" && !proxyOrigin && !restInfo && !digitalOnly
     ? (await db.select().from(stores).where(eq(stores.id, store.ordersTo)).limit(1))[0] ?? null : null;
   const routedTag = sendAll ? (store.ordersToTag?.trim() || "Old Store") : OUTSOURCE_TAG;
-  const routedTo = sendAll ?? (!proxyOrigin && !restInfo && !digitalOnly && store.businessType !== "restaurant" ? await routeTarget(store, method, fromMetaAd(session.tracking)) : null);
+  const routed = sendAll ? null : !proxyOrigin && !restInfo && !digitalOnly && store.businessType !== "restaurant"
+    ? await routeTarget(store, method, fromMetaAd(session.tracking), lines.map((l) => l.title)) : null;
+  const routedTo = sendAll ?? routed?.store ?? null;
 
   const [order] = await db
     .insert(orders)
@@ -405,7 +407,7 @@ export async function action({ request, params }: ActionFunctionArgs) {
         ip: clientIp(request) ?? session.tracking?.ip,
         ua: request.headers.get("user-agent")?.slice(0, 500) ?? session.tracking?.ua,
         ...(() => { const g = geoFromHeaders(request) ?? session.tracking?.geo; return g ? { geo: g } : {}; })(),
-        ...(routedTo ? { outsource: { from: store.id } } : {}),
+        ...(routedTo ? { outsource: { from: store.id, ...(routed && !routed.pixel ? { noPixel: true } : {}) } } : {}),
       }, store.smartCheckout ? "premium_checkout" : "native"),
       ...(routedTo || otpSkipped ? { manualTags: [...(routedTo ? [routedTag] : []), ...(otpSkipped ? [OTP_SKIPPED_TAG] : [])] } : {}),
     })
