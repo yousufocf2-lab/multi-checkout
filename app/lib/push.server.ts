@@ -3,7 +3,7 @@
 // A watcher sends a push for every new order (owner + team members of that store) and every delivery
 // (owner, and the team member who confirmed that order).
 import { createSign } from "node:crypto";
-import { and, eq, gt, inArray, isNotNull, isNull, sql } from "drizzle-orm";
+import { and, eq, gt, inArray, isNotNull, isNull, lte } from "drizzle-orm";
 import { db, orders, pushTokens, stores, teamMembers } from "~/db.server";
 
 type Account = { project_id: string; client_email: string; private_key: string };
@@ -94,7 +94,7 @@ async function tick(since: Date, until: Date) {
   const cols = { id: orders.id, storeId: orders.storeId, name: orders.shopifyOrderName, customer: orders.customer, total: orders.total, items: orders.items,
     paymentMethod: orders.paymentMethod, assignedTo: orders.assignedTo, callBy: orders.callBy };
   const [placed, delivered] = await Promise.all([
-    db.select(cols).from(orders).where(and(gt(orders.createdAt, since), sql`${orders.createdAt} <= ${until}`, inArray(orders.status, ["paid", "cod_placed"]))).limit(200),
+    db.select(cols).from(orders).where(and(gt(orders.createdAt, since), lte(orders.createdAt, until), inArray(orders.status, ["paid", "cod_placed"]))).limit(200),
     // Newly delivered: marked as noticed first, so each one is announced once (even across restarts)
     db.update(orders).set({ deliveredNoticedAt: new Date() }).where(and(isNotNull(orders.deliveredAt), isNull(orders.deliveredNoticedAt)))
       .returning(cols),
