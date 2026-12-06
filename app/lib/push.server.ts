@@ -1,0 +1,151 @@
+// Push notifications to the Growpefy phone app (Firebase Cloud Messaging, HTTP v1).
+// Needs FIREBASE_SERVICE_ACCOUNT (the service account JSON) in the environment; without it nothing is sent.
+// A watcher sends a push for every new order (owner + team members of that store) and every delivery
+// (owner, and the team member who confirmed that order).
+import { createSign } from "node:crypto";
+import { and, eq, gt, inArray, isNotNull, isNull, sql } from "drizzle-orm";
+import { db, orders, pushTokens, stores, teamMembers } from "~/db.server";
+
+type Account = { project_id: string; client_email: string; private_key: string };
+let account: Account | null | undefined;
+function serviceAccount(): Account | null {
+  if (account !== undefined) return account;
+  try {
+    const raw = process.env.FIREBASE_SERVICE_ACCOUNT?.trim();
+    const a = raw ? (JSON.parse(raw.startsWith("{") ? raw : Buffer.from(raw, "base64").toString("utf8")) as Account) : null;
+    account = a?.private_key && a.client_email && a.project_id ? a : null;
+  } catch { account = null; console.error("[push] FIREBASE_SERVICE_ACCOUNT is not valid JSON"); }
+  return account;
+}
+export const pushReady = () => !!serviceAccount();
+
+let access: { token: string; until: number } | null = null;
+async function accessToken() {
+  const a = serviceAccount();
+  if (!a) return null;
+  if (access && access.until > Date.now() + 60_000) return access.token;
+  const b64 = (o: unknown) => Buffer.from(JSON.stringify(o)).toString("base64url");
+  const now = Math.floor(Date.now() / 1000);
+  const body = `${b64({ alg: "RS256", typ: "JWT" })}.${b64({ iss: a.client_email, scope: "https://www.googleapis.com/auth/firebase.messaging", aud: "https://oauth2.googleapis.com/token", iat: now, exp: now + 3600 })}`;
+  const sig = createSign("RSA-SHA256").update(body).sign(a.private_key, "base64url");
+  const r = await fetch("https://oauth2.googleapis.com/token", {
+    method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({ grant_type: "urn:ietf:params:oauth:grant-type:jwt-bearer", assertion: `${body}.${sig}` }),
+  });
+  const j = (await r.json().catch(() => ({}))) as { access_token?: string; expires_in?: number; error?: string };
+  if (!j.access_token) { console.error("[push] token:", r.status, j.error ?? ""); return null; }
+  access = { token: j.access_token, until: Date.now() + (j.expires_in ?? 3600) * 1000 };
+  return access.token;
+}
+
+export type Push = { title: string; body: string; link?: string; channel?: "orders" | "deliveries" | "alerts"; tag?: string };
+
+async function sendOne(token: string, p: Push, bearer: string, project: string) {
+  const r = await fetch(`https://fcm.googleapis.com/v1/projects/${project}/messages:send`, {
+    method: "POST", headers: { Authorization: `Bearer ${bearer}`, "Content-Type": "application/json" },
+    body: JSON.stringify({ message: {
+      token, notification: { title: p.title, body: p.body },
+      data: { link: p.link ?? "/dashboard" },
+      android: { priority: "HIGH", notification: { channel_id: p.channel ?? "orders", sound: "default", tag: p.tag, color: "#0B5D4B", icon: "ic_stat_growpefy" } },
+    } }),
+  });
+  if (r.ok) return true;
+  const t = await r.text().catch(() => "");
+  if (r.status === 404 || /UNREGISTERED|INVALID_ARGUMENT.*registration/i.test(t)) await db.delete(pushTokens).where(eq(pushTokens.token, token));
+  else console.error("[push] send:", r.status, t.slice(0, 160));
+  return false;
+}
+
+/** Sends one push to these app installs. */
+export async function pushTo(tokens: string[], p: Push) {
+  const a = serviceAccount();
+  if (!a || !tokens.length) return 0;
+  const bearer = await accessToken();
+  if (!bearer) return 0;
+  let n = 0;
+  for (const t of [...new Set(tokens)]) if (await sendOne(t, p, bearer, a.project_id).catch(() => false)) n++;
+  return n;
+}
+
+/** Push to a member (their installs) or, with memberId null, to the owner's own installs. */
+export async function pushToPeople(userId: number, memberId: number | null, p: Push) {
+  const rows = await db.select({ token: pushTokens.token }).from(pushTokens)
+    .where(and(eq(pushTokens.userId, userId), memberId == null ? isNull(pushTokens.memberId) : eq(pushTokens.memberId, memberId)));
+  return pushTo(rows.map((r) => r.token), p);
+}
+
+export async function savePushToken(token: string, userId: number, memberId: number | null, platform: string) {
+  if (!/^[\w:-]{20,4096}$/.test(token)) return false;
+  await db.insert(pushTokens).values({ token, userId, memberId, platform: platform.slice(0, 20) || "android" })
+    .onConflictDoUpdate({ target: pushTokens.token, set: { userId, memberId, platform: platform.slice(0, 20) || "android", seenAt: new Date() } });
+  return true;
+}
+export async function dropPushToken(token: string) {
+  await db.delete(pushTokens).where(eq(pushTokens.token, token));
+}
+
+// ---------- watcher: new orders and deliveries ----------
+const inr = (p: number) => "₹" + Math.round(p / 100).toLocaleString("en-IN");
+const who = (c: { firstName?: string | null; lastName?: string | null; city?: string | null } | null) =>
+  [[c?.firstName, c?.lastName].filter(Boolean).join(" ") || "Customer", c?.city].filter(Boolean).join(", ");
+const what = (items: { title: string; quantity?: number }[]) => items.map((l) => l.title.split("|")[0].trim()).join(", ").slice(0, 90);
+
+async function tick(since: Date, until: Date) {
+  const cols = { id: orders.id, storeId: orders.storeId, name: orders.shopifyOrderName, customer: orders.customer, total: orders.total, items: orders.items,
+    paymentMethod: orders.paymentMethod, assignedTo: orders.assignedTo, callBy: orders.callBy };
+  const [placed, delivered] = await Promise.all([
+    db.select(cols).from(orders).where(and(gt(orders.createdAt, since), sql`${orders.createdAt} <= ${until}`, inArray(orders.status, ["paid", "cod_placed"]))).limit(200),
+    // Newly delivered: marked as noticed first, so each one is announced once (even across restarts)
+    db.update(orders).set({ deliveredNoticedAt: new Date() }).where(and(isNotNull(orders.deliveredAt), isNull(orders.deliveredNoticedAt)))
+      .returning(cols),
+  ]);
+  if (!pushReady()) return;
+  if (!placed.length && !delivered.length) return;
+  if (delivered.length > 50) { console.log(`[push] ${delivered.length} deliveries noticed at once: not announced`); return; }
+  const storeIds = [...new Set([...placed, ...delivered].map((o) => o.storeId))];
+  const st = await db.select({ id: stores.id, name: stores.name, ownerId: stores.ownerId }).from(stores).where(inArray(stores.id, storeIds));
+  const owners = [...new Set(st.map((s) => s.ownerId).filter((x): x is number => x != null))];
+  if (!owners.length) return;
+  const tokens = await db.select().from(pushTokens).where(inArray(pushTokens.userId, owners));
+  if (!tokens.length) return;
+  const memberIds = [...new Set(tokens.map((t) => t.memberId).filter((x): x is number => x != null))];
+  const members = memberIds.length ? await db.select({ id: teamMembers.id, name: teamMembers.name, storeIds: teamMembers.storeIds, active: teamMembers.active }).from(teamMembers).where(inArray(teamMembers.id, memberIds)) : [];
+  const memberOf = new Map(members.map((m) => [m.id, m]));
+  const storeOf = new Map(st.map((s) => [s.id, s]));
+
+  for (const o of placed) {
+    const s = storeOf.get(o.storeId);
+    if (!s?.ownerId) continue;
+    const to = tokens.filter((t) => t.userId === s.ownerId && (t.memberId == null || (memberOf.get(t.memberId)?.active && (!memberOf.get(t.memberId)!.storeIds || memberOf.get(t.memberId)!.storeIds!.includes(s.id)))));
+    const name = o.name ?? `#${o.id.slice(-6).toUpperCase()}`;
+    const p = (member: boolean): Push => ({ title: `🛒 New order ${name} · ${inr(o.total)}`, body: `${who(o.customer)} · ${o.paymentMethod === "cod" ? "COD" : "Prepaid"} · ${s.name}\n${what(o.items)}`,
+      link: member ? "/dashboard/calls" : `/dashboard/orders/${o.id}`, channel: "orders", tag: `o${o.id}` });
+    await pushTo(to.filter((t) => t.memberId == null).map((t) => t.token), p(false));
+    await pushTo(to.filter((t) => t.memberId != null).map((t) => t.token), p(true));
+  }
+  for (const o of delivered) {
+    const s = storeOf.get(o.storeId);
+    if (!s?.ownerId) continue;
+    const name = o.name ?? `#${o.id.slice(-6).toUpperCase()}`;
+    const owner = tokens.filter((t) => t.userId === s.ownerId && t.memberId == null).map((t) => t.token);
+    const caller = tokens.filter((t) => t.userId === s.ownerId && t.memberId != null && (t.memberId === o.assignedTo || (o.callBy && memberOf.get(t.memberId)?.name.toLowerCase() === o.callBy.toLowerCase()))).map((t) => t.token);
+    await pushTo(owner, { title: `🎉 Delivered ${name} · ${inr(o.total)}`, body: `${who(o.customer)} · ${s.name}\n${what(o.items)}`, link: `/dashboard/orders/${o.id}`, channel: "deliveries", tag: `d${o.id}` });
+    await pushTo(caller, { title: `🎉 Your order got delivered! ${name}`, body: `${who(o.customer)} · ${inr(o.total)}. Your incentive just grew.`, link: "/dashboard/my-pay", channel: "deliveries", tag: `d${o.id}` });
+  }
+}
+
+declare global {
+  // eslint-disable-next-line no-var
+  var __pushWatcher: ReturnType<typeof setInterval> | undefined;
+}
+export function startPushWatcher() {
+  if (globalThis.__pushWatcher || !process.env.DATABASE_URL) return;
+  let since = new Date(Date.now() - 30_000);
+  let busy = false;
+  globalThis.__pushWatcher = setInterval(() => {
+    if (busy) return;
+    busy = true;
+    const until = new Date(Date.now() - 5_000); // a few seconds back so rows still being written aren't missed
+    tick(since, until).then(() => { since = until; }).catch((e) => console.error("[push] watcher:", e instanceof Error ? e.message : e)).finally(() => { busy = false; });
+  }, 20_000);
+}

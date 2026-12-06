@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "946009601928",
+    "project_id": "growpefy-ac77e",
+    "storage_bucket": "growpefy-ac77e.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:946009601928:android:b5f6ad48fa2dbd6ec72c3d",
+        "android_client_info": {
+          "package_name": "com.growpefy.app"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyAL2mwaZY0Ps9XZ1aoJMevIO-LBBetSo9M"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

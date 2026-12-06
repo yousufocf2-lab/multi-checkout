@@ -1011,6 +1011,7 @@ export const orders = pgTable(
     ndrAt: timestamp("ndr_at", { withTimezone: true }),
     reattemptAt: timestamp("reattempt_at", { withTimezone: true }),
     deliveredAt: timestamp("delivered_at", { withTimezone: true }),
+    deliveredNoticedAt: timestamp("delivered_noticed_at", { withTimezone: true }), // when Growpefy first saw it delivered (alerts / pushes)
     ofdAssignedTo: integer("ofd_assigned_to"),
     ofdCallStatus: text("ofd_call_status").$type<"ready" | "follow_up" | "denied">(),
     waAlerts: jsonb("wa_alerts").$type<WaAlertState>().notNull().default({}), // WhatsApp order alerts sent from the store's own number
@@ -2058,3 +2059,13 @@ export const teamDays = pgTable("team_days", {
   firstSeen: timestamp("first_seen", { withTimezone: true }).notNull().defaultNow(),
   lateMins: integer("late_mins").notNull().default(0),
 }, (t) => [primaryKey({ columns: [t.memberId, t.day] })]);
+
+/** Phone app installs that get push notifications (Firebase Cloud Messaging token). memberId null = the owner. */
+export const pushTokens = pgTable("push_tokens", {
+  token: text("token").primaryKey(),
+  userId: integer("user_id").notNull(),
+  memberId: integer("member_id"),
+  platform: text("platform").notNull().default("android"),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  seenAt: timestamp("seen_at", { withTimezone: true }).notNull().defaultNow(),
+}, (t) => [index("push_tokens_user_idx").on(t.userId)]);

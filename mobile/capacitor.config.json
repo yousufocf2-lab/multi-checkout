@@ -1,0 +1,14 @@
+{
+  "appId": "com.growpefy.app",
+  "appName": "Growpefy",
+  "webDir": "www",
+  "server": {
+    "url": "https://growpefy.com/dashboard",
+    "androidScheme": "https",
+    "allowNavigation": ["growpefy.com", "*.growpefy.com"]
+  },
+  "android": { "backgroundColor": "#0B5D4B" },
+  "plugins": {
+    "PushNotifications": { "presentationOptions": ["badge", "sound", "alert"] }
+  }
+}

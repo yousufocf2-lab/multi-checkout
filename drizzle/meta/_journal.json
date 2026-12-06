@@ -778,6 +778,13 @@
       "when": 1797525600000,
       "tag": "0110_join_shift_leave_paid",
       "breakpoints": true
+    },
+    {
+      "idx": 111,
+      "version": "7",
+      "when": 1797612000000,
+      "tag": "0111_push_tokens",
+      "breakpoints": true
     }
   ]
 }

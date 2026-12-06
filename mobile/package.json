@@ -1,0 +1,13 @@
+{
+  "name": "growpefy-app",
+  "private": true,
+  "version": "1.0.0",
+  "description": "Growpefy Android app: the Growpefy dashboard with push notifications",
+  "scripts": { "sync": "cap sync android" },
+  "dependencies": {
+    "@capacitor/android": "^7.0.0",
+    "@capacitor/core": "^7.0.0",
+    "@capacitor/push-notifications": "^7.0.0"
+  },
+  "devDependencies": { "@capacitor/cli": "^7.0.0" }
+}

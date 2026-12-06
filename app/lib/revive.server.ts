@@ -1,6 +1,7 @@
 // "Changed their mind": an order was cancelled on a confirmation call, then the customer writes on WhatsApp that they
 // want it after all. Wai spots that and sends the order back to the caller who cancelled it (a red alert). The caller
 // sees only that customer's chat, can reply, and can bring the order back (only orders Wai sent to them).
+import { pushToPeople } from "./push.server";
 import { and, desc, eq, gt, gte, isNull, or, sql } from "drizzle-orm";
 import { catalogVariants, db, orders, stores, waConversations, waMessages, type Order, type OrderEvent, type OrderRevive, type Store } from "~/db.server";
 import type { Viewer } from "~/lib/auth.server";
@@ -54,6 +55,11 @@ export async function checkRevive(store: Store, conv: { id: number; phone: strin
     const [done] = await db.update(orders).set({ revive, timeline: sql`${orders.timeline} || ${JSON.stringify([ev])}::jsonb`, updatedAt: new Date() })
       .where(and(eq(orders.id, o.id), isNull(orders.revive))).returning({ id: orders.id });
     if (done) console.log(`[revive] store ${store.id} order ${o.shopifyOrderName ?? o.id} → caller ${o.assignedTo ?? "owner"}`);
+    if (done && store.ownerId) void pushToPeople(store.ownerId, o.assignedTo ?? null, {
+      title: `🚨 Customer wants order ${o.shopifyOrderName ?? ""} back`.replace("  ", " "),
+      body: `${[o.customer?.firstName, o.customer?.lastName].filter(Boolean).join(" ") || "Customer"}: "${revive.message.slice(0, 120)}"`,
+      link: `${storePath(store.id)}/revive/${o.id}`, channel: "alerts", tag: `r${o.id}`,
+    }).catch(() => 0);
     return Boolean(done);
   } catch (e) {
     console.error("[revive]", e instanceof Error ? e.message : e);

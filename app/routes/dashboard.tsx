@@ -35,6 +35,7 @@ import { FollowUpAlert } from "~/components/FollowUpAlert";
 import { ReviveAlert } from "~/components/ReviveAlert";
 import { TeamBar } from "~/components/TeamBar";
 import { LiveAlerts } from "~/components/LiveAlerts";
+import { AppPush } from "~/components/AppPush";
 import { storeCode, storeIdFromCode, storePath } from "~/lib/store-code";
 import { WaiLauncher } from "~/components/Wai";
 import { activeAvatar, openCount, openQuestions } from "~/lib/wai-avatar.server";
@@ -401,6 +402,7 @@ export default function DashboardLayout() {
           {!location.pathname.startsWith("/dashboard/security") && <PasskeyPrompt has={hasPasskey} />}
           {viewer.role === "owner" && viewer.isMember && <TeamBar />}
           {viewer.role === "owner" && <LiveAlerts />}
+          {viewer.role === "owner" && <AppPush />}
           <Outlet />
         </div>
       </main>

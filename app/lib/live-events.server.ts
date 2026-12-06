@@ -22,13 +22,13 @@ export async function liveEvents(viewer: Viewer, since: Date): Promise<LiveEvent
   const ids = own.map((s) => s.id);
   const nameOf = new Map(own.map((s) => [s.id, s.name]));
   const cols = { id: orders.id, storeId: orders.storeId, name: orders.shopifyOrderName, customer: orders.customer, total: orders.total, items: orders.items,
-    createdAt: orders.createdAt, deliveredAt: orders.deliveredAt, assignedTo: orders.assignedTo, callBy: orders.callBy };
+    createdAt: orders.createdAt, deliveredAt: orders.deliveredNoticedAt, assignedTo: orders.assignedTo, callBy: orders.callBy };
   const mineSql = mem ? or(eq(orders.assignedTo, mem.id), sql`lower(${orders.callBy}) = ${mem.name.toLowerCase()}`) : undefined;
   const [placed, delivered] = await Promise.all([
     db.select(cols).from(orders).where(and(inArray(orders.storeId, ids), gt(orders.createdAt, floor), inArray(orders.status, ["paid", "cod_placed"])))
       .orderBy(desc(orders.createdAt)).limit(20),
-    db.select(cols).from(orders).where(and(inArray(orders.storeId, ids), isNotNull(orders.deliveredAt), gt(orders.deliveredAt, floor), mineSql))
-      .orderBy(desc(orders.deliveredAt)).limit(20),
+    db.select(cols).from(orders).where(and(inArray(orders.storeId, ids), isNotNull(orders.deliveredNoticedAt), gt(orders.deliveredNoticedAt, floor), mineSql))
+      .orderBy(desc(orders.deliveredNoticedAt)).limit(20),
   ]);
   const ev = (o: (typeof placed)[number], kind: LiveEvent["kind"]): LiveEvent => ({
     key: `${kind}:${o.id}`, kind, at: (kind === "order" ? o.createdAt : o.deliveredAt!).toISOString(), store: nameOf.get(o.storeId) ?? "",
