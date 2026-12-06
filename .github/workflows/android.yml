@@ -39,7 +39,8 @@ jobs:
           task=assembleDebug; out=debug/app-debug.apk
           if [ -f app/release.jks ]; then task=assembleRelease; out=release/app-release.apk; fi
           # Gradle's error goes into an annotation too, so it shows without signing in
-          if ! ./gradlew --no-daemon $task > ../../gradle.log 2>&1; then
+          # A download from Maven can fail now and then: one more try before giving up
+          if ! ./gradlew --no-daemon $task > ../../gradle.log 2>&1 && ! (sleep 20; ./gradlew --no-daemon $task > ../../gradle.log 2>&1); then
             tail -60 ../../gradle.log
             msg=$(grep -A12 "What went wrong" ../../gradle.log | head -14 | tr '\n' ' ' | cut -c1-900)
             echo "::error title=Gradle::${msg:-$(tail -5 ../../gradle.log | tr '\n' ' ')}"
