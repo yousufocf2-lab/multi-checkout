@@ -8,6 +8,8 @@ import android.os.Build;
 import android.os.Bundle;
 import android.webkit.WebView;
 import androidx.activity.OnBackPressedCallback;
+import androidx.core.view.WindowCompat;
+import androidx.core.view.WindowInsetsControllerCompat;
 import com.getcapacitor.BridgeActivity;
 
 public class MainActivity extends BridgeActivity {
@@ -15,7 +17,13 @@ public class MainActivity extends BridgeActivity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         createChannels();
+        // The app sits below the status bar (time, battery, signal stay visible), green bar with white icons
+        WindowCompat.setDecorFitsSystemWindows(getWindow(), true);
         getWindow().setStatusBarColor(0xFF0B5D4B);
+        getWindow().setNavigationBarColor(0xFFFFFFFF);
+        WindowInsetsControllerCompat bars = WindowCompat.getInsetsController(getWindow(), getWindow().getDecorView());
+        bars.setAppearanceLightStatusBars(false);
+        bars.setAppearanceLightNavigationBars(true);
 
         // Back button: go back in the dashboard; leave the app only from the first page
         getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {

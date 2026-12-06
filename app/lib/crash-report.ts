@@ -3,7 +3,14 @@
 export function reportCrash(error: unknown) {
   try {
     const m = /\/c\/([\w-]{6,64})|\/order\/([\w-]{4,64})/.exec(location.pathname);
-    if (!m) return;
+    if (!m) {
+      // Dashboard / store admin pages: send it to the server log so it can be fixed
+      if (!/^\/(dashboard|store)/.test(location.pathname)) return;
+      const e = error as Error;
+      const body = JSON.stringify({ m: String(e?.message ?? error).slice(0, 300), stack: String(e?.stack ?? "").slice(0, 1200), path: location.pathname + location.search, ua: navigator.userAgent.slice(0, 200) });
+      void fetch("/api/client-error", { method: "POST", body, keepalive: true, headers: { "Content-Type": "application/json" } });
+      return;
+    }
     const e = error as Error;
     const body = JSON.stringify({ s: m[1] ?? "", o: m[2] ?? null, e: "js_error", d: { boundary: true, m: String(e?.message ?? error).slice(0, 300), stack: String(e?.stack ?? "").slice(0, 900), path: location.pathname, ua: navigator.userAgent.slice(0, 200), online: navigator.onLine, vis: document.visibilityState } });
     const base = import.meta.env.BASE_URL.startsWith("http") ? import.meta.env.BASE_URL : location.origin + "/";

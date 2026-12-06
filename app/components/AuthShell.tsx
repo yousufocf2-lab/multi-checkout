@@ -39,7 +39,7 @@ export function AuthShell({ title, subtitle, children, footer }: { title: string
       <section className="flex min-h-screen flex-col px-5 py-8 sm:px-8">
         <div className="flex items-center justify-between lg:justify-end">
           <Link to="/" aria-label="Growpefy home" className="lg:hidden"><BrandLockup className="h-8" /></Link>
-          <Link to="/" className="text-[13px] text-ink-soft transition hover:text-ink">← Back to website</Link>
+          <Link to="/" className="hide-in-app text-[13px] text-ink-soft transition hover:text-ink">← Back to website</Link>
         </div>
         <div className="flex flex-1 items-center justify-center py-8">
           <div className="w-full max-w-[400px]">

@@ -36,6 +36,9 @@ export function Layout({ children }: { children: React.ReactNode }) {
         <meta name="theme-color" content="#ffffff" />
         <Meta />
         <Links />
+        {/* Inside the Growpefy phone app: mark the page so website-only links hide (no flash) */}
+        <script dangerouslySetInnerHTML={{ __html: "if(/GrowpefyApp/.test(navigator.userAgent))document.documentElement.classList.add('in-app')" }} />
+        <style>{".in-app .hide-in-app{display:none!important}"}</style>
       </head>
       <body className="min-h-screen bg-paper font-sans text-ink antialiased">
         {children}
@@ -89,7 +92,7 @@ export function ErrorBoundary() {
       <p className="num text-sm font-medium text-ink-faint">Error {status}</p>
       <h1 className="mt-1 text-2xl font-semibold">{title}</h1>
       <p className="mt-2 text-ink-soft">{message}</p>
-      <a href="/" className="btn-secondary mt-6 self-start">Go to home</a>
+      <a href={typeof location !== "undefined" && /^\/(dashboard|store|account)/.test(location.pathname) ? "/dashboard" : "/"} className="btn-secondary mt-6 self-start">Go to home</a>
     </main>
   );
 }

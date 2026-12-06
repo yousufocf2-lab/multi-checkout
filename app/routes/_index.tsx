@@ -24,6 +24,8 @@ export const meta: MetaFunction<typeof loader> = ({ data }) => [
 
 /** Platform domain → website. A store's checkout domain → that store's storefront. */
 export async function loader({ request }: LoaderFunctionArgs) {
+  // The Growpefy phone app never shows the marketing site: straight to the dashboard (or login)
+  if (/GrowpefyApp/.test(request.headers.get("user-agent") ?? "")) throw redirect("/dashboard");
   if (!isAppHost(request)) {
     const host = requestHost(request);
     const slug = slugFromHost(host);
