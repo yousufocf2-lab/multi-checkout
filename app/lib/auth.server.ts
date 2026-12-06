@@ -25,6 +25,9 @@ export const IDLE_MS = Number(process.env.SESSION_IDLE_MINUTES) > 0 ? Number(pro
 const isIdle = (seen: number | undefined) => IDLE_MS > 0 && (!seen || Date.now() - seen > IDLE_MS);
 
 let storage: ReturnType<typeof createCookieSessionStorage<SessionData>> | null = null;
+/** The phone app keeps its login for 30 days (renewed on use), like other apps; browsers keep a session cookie. */
+const keepFor = (request: Request) => (/GrowpefyApp/.test(request.headers.get("user-agent") ?? "") ? { maxAge: 30 * 86400 } : undefined);
+
 function getStorage() {
   storage ??= createCookieSessionStorage<SessionData>({
     cookie: {
@@ -314,7 +317,7 @@ export async function startSession(request: Request, who: LoginResult, next = "/
   s.set("at", Date.now()); // when this login started (e.g. a dismissed reminder comes back on the next login)
   // KYC no longer blocks the dashboard (it is asked when going live, adding payment keys or recharging the wallet)
   const safeNext = next.startsWith("/dashboard") || next.startsWith("/store/") || next.startsWith("/onboarding") ? next : "/dashboard";
-  return redirect(safeNext, { headers: { "Set-Cookie": await st.commitSession(s) } });
+  return redirect(safeNext, { headers: { "Set-Cookie": await st.commitSession(s, keepFor(request)) } });
 }
 
 /** Identifies the current login (changes every time someone logs in). */
@@ -335,5 +338,5 @@ export async function touchSession(request: Request) {
   const s = await st.getSession(request.headers.get("Cookie"));
   if (!(s.get("admin") || s.get("uid") || s.get("tid")) || isIdle(s.get("seen"))) return null;
   s.set("seen", Date.now());
-  return st.commitSession(s);
+  return st.commitSession(s, keepFor(request));
 }

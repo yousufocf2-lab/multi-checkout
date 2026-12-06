@@ -4,7 +4,7 @@
 import type { MetaFunction } from "@remix-run/node";
 import { useEffect, useRef, useState } from "react";
 import { Icon } from "~/components/Icons";
-import { inApp } from "~/components/AppPush";
+import { appLock, inApp } from "~/components/AppPush";
 import { APK_URL, appVersion } from "~/components/InstallApp";
 import { prefsWithDefaults, SOUNDS, soundUrl, type NotifyPrefs, type SoundKind } from "~/lib/notify-prefs";
 
@@ -176,6 +176,7 @@ export default function AppSettings() {
         )}
       </section>
 
+      {app && <LockBox />}
       {app && <VersionBox />}
 
       {app && (
@@ -204,6 +205,27 @@ function VersionBox() {
         <p className="text-[12.5px] text-ink-soft">This phone: {mine ? `1.0.${mine}` : "an early test version"}{latest === undefined ? " · checking…" : old ? ` · new: ${latest!.name}` : latest ? " · up to date ✓" : ""}</p>
       </div>
       {old && <a href={APK_URL} className="btn-primary h-9 px-3 text-[13px]">Update the app</a>}
+    </section>
+  );
+}
+
+function LockBox() {
+  const [st, setSt] = useState<{ available: boolean; enabled: boolean } | null | undefined>(undefined);
+  const [err, setErr] = useState<string | null>(null);
+  useEffect(() => { const l = appLock(); if (!l) { setSt(null); return; } void l.status().then(setSt).catch(() => setSt(null)); }, []);
+  const flip = async (v: boolean) => { setErr(null); try { setSt(await appLock()!.set({ enabled: v })); } catch (e) { setErr(e instanceof Error ? e.message : "Couldn't change it"); } };
+  return (
+    <section className="panel p-4">
+      <div className="flex items-center gap-3">
+        <div className="flex-1">
+          <h2 className="text-[15px] font-semibold">Fingerprint lock</h2>
+          <p className="text-[12px] text-ink-faint">
+            {st === undefined ? "Checking…" : st === null ? "Update the app to use this." : !st.available ? "Set up a fingerprint or screen lock on this phone first." : "Opening the app asks for your fingerprint, face or screen lock. You stay logged in."}
+          </p>
+          {err && <p className="text-[12px] text-bad">{err}</p>}
+        </div>
+        {st && st.available && <Toggle label="Fingerprint lock" on={st.enabled} onChange={(v) => void flip(v)} />}
+      </div>
     </section>
   );
 }

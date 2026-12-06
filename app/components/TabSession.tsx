@@ -14,6 +14,7 @@ export function markTabLoggedIn() {
 export function TabSession() {
   useEffect(() => {
     if (typeof BroadcastChannel === "undefined") return;
+    if (/GrowpefyApp/.test(navigator.userAgent)) return; // the phone app keeps its login when closed
     let ch: BroadcastChannel;
     try { ch = new BroadcastChannel(CHANNEL); } catch { return; }
     ch.onmessage = (e) => { if (e.data === "anyone?") ch.postMessage("here"); };

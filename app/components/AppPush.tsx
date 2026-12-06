@@ -52,3 +52,11 @@ export function AppPush() {
   }, []); // once per page load (not on every navigation)
   return null;
 }
+
+type LockPlugin = { status: () => Promise<{ available: boolean; enabled: boolean }>; set: (o: { enabled: boolean }) => Promise<{ available: boolean; enabled: boolean }> };
+/** The app's fingerprint lock (native), or null outside the app / in older app versions. */
+export function appLock(): LockPlugin | null {
+  const cap = typeof window !== "undefined" ? (window as unknown as { Capacitor?: Cap & { registerPlugin?: (n: string) => unknown; isPluginAvailable?: (n: string) => boolean } }).Capacitor : undefined;
+  if (!cap?.isNativePlatform?.() || cap.isPluginAvailable?.("AppLock") === false) return null;
+  return ((cap.Plugins as Record<string, unknown> | undefined)?.AppLock ?? cap.registerPlugin?.("AppLock") ?? null) as LockPlugin | null;
+}

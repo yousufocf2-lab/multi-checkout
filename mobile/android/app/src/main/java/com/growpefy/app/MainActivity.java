@@ -2,6 +2,16 @@ package com.growpefy.app;
 
 import android.app.Notification;
 import android.content.Intent;
+import android.view.Gravity;
+import android.view.View;
+import android.webkit.CookieManager;
+import android.widget.Button;
+import android.widget.FrameLayout;
+import android.widget.ImageView;
+import android.widget.LinearLayout;
+import android.widget.TextView;
+import androidx.biometric.BiometricPrompt;
+import androidx.core.content.ContextCompat;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.media.AudioAttributes;
@@ -15,8 +25,13 @@ import androidx.core.view.WindowInsetsControllerCompat;
 import com.getcapacitor.BridgeActivity;
 
 public class MainActivity extends BridgeActivity {
+    private long pausedAt = 0;
+    private boolean locked = false;
+    private View lockView;
+
     @Override
     protected void onCreate(Bundle savedInstanceState) {
+        registerPlugin(AppLockPlugin.class);
         super.onCreate(savedInstanceState);
         createChannels();
         WebView wv = getBridge() != null ? getBridge().getWebView() : null;
@@ -27,6 +42,7 @@ public class MainActivity extends BridgeActivity {
             wv.getSettings().setUserAgentString(wv.getSettings().getUserAgentString().replace("GrowpefyApp", "GrowpefyApp/" + BuildConfig.VERSION_CODE));
         }
         handleLogin(getIntent());
+        if (AppLockPlugin.enabled(this) && AppLockPlugin.available(this)) lock();
         // The app sits below the status bar (time, battery, signal stay visible), green bar with white icons
         WindowCompat.setDecorFitsSystemWindows(getWindow(), true);
         getWindow().setStatusBarColor(0xFF0B5D4B);
@@ -46,6 +62,70 @@ public class MainActivity extends BridgeActivity {
             }
         });
     }
+
+    @Override
+    public void onPause() {
+        super.onPause();
+        pausedAt = System.currentTimeMillis();
+        CookieManager.getInstance().flush(); // keep the login when the app is closed
+    }
+
+    @Override
+    public void onResume() {
+        super.onResume();
+        // Back after more than a minute away: ask for the fingerprint again
+        if (!locked && pausedAt > 0 && System.currentTimeMillis() - pausedAt > 60_000 && AppLockPlugin.enabled(this) && AppLockPlugin.available(this)) lock();
+        else if (locked) prompt();
+    }
+
+    /** Covers the app until the fingerprint / face / screen lock is confirmed. */
+    private void lock() {
+        locked = true;
+        if (lockView == null) {
+            LinearLayout box = new LinearLayout(this);
+            box.setOrientation(LinearLayout.VERTICAL);
+            box.setGravity(Gravity.CENTER);
+            box.setBackgroundColor(0xFF0B5D4B);
+            box.setClickable(true);
+            ImageView logo = new ImageView(this);
+            logo.setImageResource(R.mipmap.ic_launcher_round);
+            box.addView(logo, new LinearLayout.LayoutParams(dp(84), dp(84)));
+            TextView t = new TextView(this);
+            t.setText("Growpefy is locked");
+            t.setTextColor(0xFFFFFFFF);
+            t.setTextSize(20);
+            t.setPadding(0, dp(18), 0, dp(6));
+            box.addView(t);
+            Button b = new Button(this);
+            b.setText("Unlock");
+            b.setOnClickListener(v -> prompt());
+            box.addView(b);
+            lockView = box;
+            addContentView(lockView, new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+        }
+        lockView.setVisibility(View.VISIBLE);
+        lockView.bringToFront();
+        prompt();
+    }
+
+    private void unlock() {
+        locked = false;
+        if (lockView != null) lockView.setVisibility(View.GONE);
+    }
+
+    private boolean prompting = false;
+    private void prompt() {
+        if (prompting) return;
+        prompting = true;
+        BiometricPrompt p = new BiometricPrompt(this, ContextCompat.getMainExecutor(this), new BiometricPrompt.AuthenticationCallback() {
+            @Override public void onAuthenticationSucceeded(BiometricPrompt.AuthenticationResult result) { prompting = false; unlock(); }
+            @Override public void onAuthenticationError(int code, CharSequence msg) { prompting = false; }
+            @Override public void onAuthenticationFailed() { }
+        });
+        p.authenticate(AppLockPlugin.info("Unlock Growpefy", "Use your fingerprint, face or screen lock"));
+    }
+
+    private int dp(int v) { return Math.round(v * getResources().getDisplayMetrics().density); }
 
     @Override
     protected void onNewIntent(Intent intent) {
