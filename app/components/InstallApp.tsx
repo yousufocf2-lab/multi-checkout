@@ -69,3 +69,33 @@ export function InstallAppBanner() {
     </div>
   );
 }
+
+/** The app's own version (from its user agent: "GrowpefyApp/<code>"); 0 for the first builds that didn't send it. */
+export function appVersion() {
+  if (typeof navigator === "undefined") return null;
+  const m = /GrowpefyApp(?:\/(\d+))?/.exec(navigator.userAgent);
+  return m ? Number(m[1] ?? 0) : null;
+}
+
+/** Inside the app: a bar when a newer app is out. */
+export function AppUpdateBar() {
+  const [latest, setLatest] = useState<{ code: number; name: string } | null>(null);
+  const [mine, setMine] = useState<number | null>(null);
+  useEffect(() => {
+    const v = appVersion();
+    setMine(v);
+    if (v == null) return;
+    void fetch("/api/app-version").then((r) => r.json()).then((d: { latest: { code: number; name: string } | null }) => setLatest(d.latest)).catch(() => {});
+  }, []);
+  if (mine == null || !latest || latest.code <= mine) return null;
+  return (
+    <div className="mb-4 flex items-center gap-3 rounded-2xl bg-[#fff6dc] p-3 ring-1 ring-[#f0d68a]">
+      <span className="text-[22px]">⬆️</span>
+      <div className="min-w-0 flex-1">
+        <p className="text-[13.5px] font-bold text-[#5c4300]">A new version of the app is ready</p>
+        <p className="text-[12px] text-[#7a5c10]">Version {latest.name}. Download it and tap Install.</p>
+      </div>
+      <a href={APK_URL} className="rounded-lg bg-pine px-3 py-1.5 text-[12.5px] font-bold text-white">Update</a>
+    </div>
+  );
+}

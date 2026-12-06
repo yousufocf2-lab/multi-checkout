@@ -6,7 +6,7 @@ import { AuthShell } from "~/components/AuthShell";
 import { Notice, PasswordInput, SubmitButton, TextField } from "~/components/ui";
 import { SocialLogin } from "~/components/SocialLogin";
 import { socialProviders } from "~/lib/social-login.server";
-import { getViewer, login, signupOpen, startSession } from "~/lib/auth.server";
+import { findOwner, getViewer, login, signupOpen, startSession } from "~/lib/auth.server";
 import { requireAppHost } from "~/lib/host.server";
 
 export const meta: MetaFunction = () => [{ title: "Log in · Growpefy" }, { name: "robots", content: "noindex" }];
@@ -25,7 +25,11 @@ export async function action({ request }: ActionFunctionArgs) {
   const password = String(fd.get("password") ?? "");
   if (!email || !password) return json({ email, error: "Enter your email and password." }, { status: 400 });
   const who = await login(email, password);
-  if (!who) return json({ email, error: "That email and password don't match an account." }, { status: 401 });
+  if (!who) {
+    const u = email.includes("@") ? await findOwner("email", email.toLowerCase()) : null;
+    if (u && !u.passwordHash) return json({ email, error: "This account was made with Google, so it has no password yet. Use “Continue with Google”, or tap “Forgot password” to set one: after that both work." }, { status: 401 });
+    return json({ email, error: "That email and password don't match an account." }, { status: 401 });
+  }
   return startSession(request, who, next);
 }
 

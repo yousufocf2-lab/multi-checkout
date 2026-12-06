@@ -5,7 +5,7 @@ import type { MetaFunction } from "@remix-run/node";
 import { useEffect, useRef, useState } from "react";
 import { Icon } from "~/components/Icons";
 import { inApp } from "~/components/AppPush";
-import { APK_URL } from "~/components/InstallApp";
+import { APK_URL, appVersion } from "~/components/InstallApp";
 import { prefsWithDefaults, SOUNDS, soundUrl, type NotifyPrefs, type SoundKind } from "~/lib/notify-prefs";
 
 export const meta: MetaFunction = () => [{ title: "App settings · Growpefy" }];
@@ -176,6 +176,8 @@ export default function AppSettings() {
         )}
       </section>
 
+      {app && <VersionBox />}
+
       {app && (
         <section className="panel p-4 text-[12.5px] text-ink-soft">
           <h2 className="text-[15px] font-semibold text-ink">If a notification comes late or without sound</h2>
@@ -187,5 +189,21 @@ export default function AppSettings() {
         </section>
       )}
     </div>
+  );
+}
+
+function VersionBox() {
+  const [mine] = useState(() => appVersion() ?? 0);
+  const [latest, setLatest] = useState<{ code: number; name: string } | null | undefined>(undefined);
+  useEffect(() => { void fetch("/api/app-version").then((r) => r.json()).then((d) => setLatest(d.latest)).catch(() => setLatest(null)); }, []);
+  const old = latest && latest.code > mine;
+  return (
+    <section className="panel flex flex-wrap items-center gap-3 p-4">
+      <div className="flex-1">
+        <h2 className="text-[15px] font-semibold">App version</h2>
+        <p className="text-[12.5px] text-ink-soft">This phone: {mine ? `1.0.${mine}` : "an early test version"}{latest === undefined ? " · checking…" : old ? ` · new: ${latest!.name}` : latest ? " · up to date ✓" : ""}</p>
+      </div>
+      {old && <a href={APK_URL} className="btn-primary h-9 px-3 text-[13px]">Update the app</a>}
+    </section>
   );
 }

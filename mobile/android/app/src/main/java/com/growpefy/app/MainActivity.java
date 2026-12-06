@@ -1,6 +1,7 @@
 package com.growpefy.app;
 
 import android.app.Notification;
+import android.content.Intent;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.media.AudioAttributes;
@@ -18,8 +19,14 @@ public class MainActivity extends BridgeActivity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         createChannels();
-        // Sounds on the App settings page play without an extra tap
-        if (getBridge() != null && getBridge().getWebView() != null) getBridge().getWebView().getSettings().setMediaPlaybackRequiresUserGesture(false);
+        WebView wv = getBridge() != null ? getBridge().getWebView() : null;
+        if (wv != null) {
+            // Sounds on the App settings page play without an extra tap
+            wv.getSettings().setMediaPlaybackRequiresUserGesture(false);
+            // The website reads the app version from here (to offer an update)
+            wv.getSettings().setUserAgentString(wv.getSettings().getUserAgentString().replace("GrowpefyApp", "GrowpefyApp/" + BuildConfig.VERSION_CODE));
+        }
+        handleLogin(getIntent());
         // The app sits below the status bar (time, battery, signal stay visible), green bar with white icons
         WindowCompat.setDecorFitsSystemWindows(getWindow(), true);
         getWindow().setStatusBarColor(0xFF0B5D4B);
@@ -38,6 +45,23 @@ public class MainActivity extends BridgeActivity {
                 else moveTaskToBack(true);
             }
         });
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        handleLogin(intent);
+    }
+
+    /** growpefy://login?code=... from the browser after Google login: finish the login inside the app. */
+    private void handleLogin(Intent intent) {
+        if (intent == null || intent.getData() == null) return;
+        Uri d = intent.getData();
+        if (!"growpefy".equals(d.getScheme()) || !"login".equals(d.getHost())) return;
+        String code = d.getQueryParameter("code");
+        WebView web = getBridge() != null ? getBridge().getWebView() : null;
+        if (code == null || web == null) return;
+        web.post(() -> web.loadUrl("https://growpefy.com/auth/app-login?code=" + Uri.encode(code)));
     }
 
     /** One channel per sound (Android fixes a channel's sound), plus "quiet" for quiet hours.
