@@ -1,14 +1,14 @@
 // Inside the Growpefy phone app only: asks for notification permission, registers the push token with the server,
 // and opens the right page when a notification is tapped.
 import { useNavigate } from "@remix-run/react";
-import { useEffect } from "react";
+import { useEffect, useRef } from "react";
 
 type Listener = { remove: () => void };
 type PushPlugin = {
   checkPermissions: () => Promise<{ receive: string }>;
   requestPermissions: () => Promise<{ receive: string }>;
   register: () => Promise<void>;
-  addListener: (ev: string, cb: (x: { value?: string; notification?: { data?: { link?: string } } }) => void) => Promise<Listener>;
+  addListener: (ev: string, cb: (x: { value?: string; notification?: { data?: { link?: string } } }) => void) => Promise<Listener> | Listener;
 };
 type Cap = { isNativePlatform?: () => boolean; getPlatform?: () => string; Plugins?: { PushNotifications?: PushPlugin } };
 
@@ -17,20 +17,23 @@ export const inApp = () => typeof window !== "undefined" && (/GrowpefyApp/.test(
 
 export function AppPush() {
   const navigate = useNavigate();
+  const go = useRef(navigate);
+  go.current = navigate;
   useEffect(() => {
     const cap = (window as unknown as { Capacitor?: Cap }).Capacitor;
     const push = cap?.isNativePlatform?.() ? cap.Plugins?.PushNotifications : undefined;
     if (!push) return;
-    const subs: Promise<Listener>[] = [];
-    subs.push(push.addListener("registration", (t) => {
+    const subs: Promise<Listener | undefined>[] = [];
+    const add = (ev: string, cb: Parameters<PushPlugin["addListener"]>[1]) => subs.push(new Promise<Listener>((ok) => ok(push.addListener(ev, cb))).catch(() => undefined));
+    add("registration", (t) => {
       if (!t.value) return;
       try { localStorage.setItem("gp-push-token", t.value); } catch { /* ignore */ }
       void fetch("/api/push-token", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ token: t.value, platform: cap?.getPlatform?.() ?? "android" }) });
-    }));
-    subs.push(push.addListener("pushNotificationActionPerformed", (a) => {
+    });
+    add("pushNotificationActionPerformed", (a) => {
       const link = a.notification?.data?.link;
-      if (link && link.startsWith("/")) navigate(link);
-    }));
+      if (link && link.startsWith("/")) go.current(link);
+    });
     // Logging out in the app: this phone stops getting the account's notifications
     const onSubmit = (e: Event) => {
       const f = e.target as HTMLFormElement;
@@ -45,7 +48,7 @@ export function AppPush() {
       if (p.receive === "prompt" || p.receive === "prompt-with-rationale") p = await push.requestPermissions();
       if (p.receive === "granted") await push.register();
     })().catch(() => {});
-    return () => { document.removeEventListener("submit", onSubmit, true); subs.forEach((s) => void s.then((l) => l.remove())); };
-  }, [navigate]);
+    return () => { document.removeEventListener("submit", onSubmit, true); subs.forEach((s) => void s.then((l) => { try { l?.remove?.(); } catch { /* ignore */ } })); };
+  }, []); // once per page load (not on every navigation)
   return null;
 }

@@ -20,6 +20,7 @@ public class MainActivity extends BridgeActivity {
         // The app sits below the status bar (time, battery, signal stay visible), green bar with white icons
         WindowCompat.setDecorFitsSystemWindows(getWindow(), true);
         getWindow().setStatusBarColor(0xFF0B5D4B);
+        getWindow().getDecorView().setBackgroundColor(0xFF0B5D4B); // the strip behind the status bar
         getWindow().setNavigationBarColor(0xFFFFFFFF);
         WindowInsetsControllerCompat bars = WindowCompat.getInsetsController(getWindow(), getWindow().getDecorView());
         bars.setAppearanceLightStatusBars(false);

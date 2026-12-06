@@ -12,7 +12,8 @@
   },
   "android": {
     "backgroundColor": "#0B5D4B",
-    "appendUserAgent": "GrowpefyApp"
+    "appendUserAgent": "GrowpefyApp",
+    "adjustMarginsForEdgeToEdge": "force"
   },
   "plugins": {
     "PushNotifications": {
