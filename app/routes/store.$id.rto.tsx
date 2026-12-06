@@ -52,7 +52,7 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
   return json({
     storeId: store.id, isAdmin: viewer.role === "admin", codEnabled: store.codEnabled,
     shield: { unlocked: courier, on: courier && resolveShield(store.rtoShield).enabled },
-    cod: { cooldownOn: store.codCooldownEnabled, cooldown, blockAfterPrepaid: store.codBlockAfterPrepaid },
+    cod: { cooldownOn: store.codCooldownEnabled, cooldown, blockAfterPrepaid: store.codBlockAfterPrepaid, reorderCancel: store.reorderCancel },
     smart: store.smartCheckout,
     otp: { on: store.otpEnabled, prepaid: store.otpPrepaid, cod: store.otpCod, timing: store.otpTiming === "start" ? "start" as const : "end" as const, ready: otpReady(m), price: rates.otp },
     usage,
@@ -81,7 +81,7 @@ export async function action({ request, params }: ActionFunctionArgs) {
     const hours = Math.round(value * (unit === "months" ? 730 : unit === "days" ? 24 : 1));
     const cooldownOn = on("cooldownOn");
     if (cooldownOn && (hours < 1 || hours > MAX_COOLDOWN_HOURS)) return res(null, "Choose a wait time between 1 hour and 12 months");
-    await db.update(stores).set({ codCooldownEnabled: cooldownOn, codCooldownHours: cooldownOn ? hours : store.codCooldownHours, codBlockAfterPrepaid: on("blockAfterPrepaid") }).where(eq(stores.id, store.id));
+    await db.update(stores).set({ codCooldownEnabled: cooldownOn, codCooldownHours: cooldownOn ? hours : store.codCooldownHours, codBlockAfterPrepaid: on("blockAfterPrepaid"), reorderCancel: on("reorderCancel") }).where(eq(stores.id, store.id));
     return res("COD rules saved");
   }
   if (intent === "otp") {
@@ -290,10 +290,11 @@ function Save({ intent, label, msg }: { intent: string; label: string; msg: Msg 
 function CodForm({ d, msg }: { d: D; msg: Msg }) {
   const [on, setOn] = useState(d.cod.cooldownOn);
   const [after, setAfter] = useState(d.cod.blockAfterPrepaid);
-  const active = on || after;
+  const [reorder, setReorder] = useState(d.cod.reorderCancel);
+  const active = on || after || reorder;
   return (
     <Form method="post" id="cod" className="panel scroll-mt-6 space-y-4 p-5">
-      <Head icon="clock" title="COD rules" text="Stop the same customer from piling up Cash on Delivery orders." on={active} setOn={(v) => { setOn(v); if (!v) setAfter(false); }} name="_codMaster" />
+      <Head icon="clock" title="COD rules" text="Stop the same customer from piling up Cash on Delivery orders." on={active} setOn={(v) => { setOn(v); if (!v) { setAfter(false); setReorder(false); } }} name="_codMaster" />
       <div className={`space-y-2 transition ${active ? "" : "opacity-60"}`}>
         <div className={`rounded-xl border px-4 py-3 transition ${on ? "border-brand/40 bg-pine-tint/40" : "border-rule"}`}>
           <div className="flex flex-wrap items-center gap-3">
@@ -311,6 +312,7 @@ function CodForm({ d, msg }: { d: D; msg: Msg }) {
           </div>
         </div>
         <Row name="blockAfterPrepaid" checked={after} onChange={setAfter} title="Online-only after a prepaid order" text="Once a number completes a prepaid order, COD is hidden for it." />
+        <Row name="reorderCancel" checked={reorder} onChange={setReorder} title="Cancel the older order on a new order" text="When a number places a new order, its older COD order that hasn't shipped yet is cancelled (reason: Duplicate order)." />
       </div>
       <Save intent="cod" label="Save COD rules" msg={msg} />
     </Form>

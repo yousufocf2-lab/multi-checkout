@@ -23,6 +23,7 @@ import { payUrlFor } from "./gateways/index.server";
 import { checkoutBaseUrl } from "./urls.server";
 import { resolvePaymentMethods } from "./payment-methods";
 import { hiddenConversationSql, waiAutoStopped } from "./inbox-rules.server";
+import { checkRevive } from "./revive.server";
 
 const API = "https://api.anthropic.com/v1/messages";
 const WAIT_MS = 5000; // customers often send 2-3 messages in a row: answer them together
@@ -91,6 +92,26 @@ const TOOLS = [
     },
   },
 ] as const;
+
+/** Wai's mood line → the tag on the customer's order. */
+export const MOOD_TAGS = { angry: "Angry", average: "Average", calm: "Calm" } as const;
+type Mood = keyof typeof MOOD_TAGS;
+/** Takes Wai's "MOOD: …" line off the reply. */
+export function takeMood(raw: string): { text: string; mood: Mood | null } {
+  let mood: Mood | null = null;
+  const text = raw.replace(/^\s*\**\s*mood\s*[:\-]\s*\**\s*(calm|average|angry)\b.*$/gim, (_m, v: string) => { mood = v.toLowerCase() as Mood; return ""; }).trim();
+  return { text, mood };
+}
+/** Puts the mood tag (Angry / Average / Calm) on the customer's newest order in this store, replacing the old one. */
+async function flagMood(storeId: number, phone: string, mood: Mood) {
+  const p = phone.slice(-10);
+  const [o] = await db.select({ id: orders.id, tags: orders.manualTags }).from(orders)
+    .where(and(eq(orders.storeId, storeId), sql`(${orders.customer}->>'phone') in (${p}, ${"91" + p}, ${"+91" + p})`)).orderBy(desc(orders.createdAt)).limit(1);
+  if (!o) return;
+  const all = Object.values(MOOD_TAGS) as string[];
+  const tags = [...(o.tags ?? []).filter((t) => !all.includes(t)), MOOD_TAGS[mood]];
+  if (JSON.stringify(tags) !== JSON.stringify(o.tags)) await db.update(orders).set({ manualTags: tags }).where(eq(orders.id, o.id));
+}
 
 const strip = (html: string) => html.replace(/<(br|\/p|\/li|\/h\d)>/gi, "\n").replace(/<[^>]+>/g, " ").replace(/&nbsp;/g, " ").replace(/&amp;/g, "&").replace(/[ \t]+/g, " ").replace(/\n\s*\n+/g, "\n").trim();
 const rs = (p: number | null | undefined) => (p == null ? null : `₹${Math.round(p / 100).toLocaleString("en-IN")}`);
@@ -220,7 +241,11 @@ async function ordersFor(store: Store, phone: string) {
       total: rs(o.total), payment: o.status === "cod_placed" && o.shipStatus === "delivered" ? "Cash on delivery (paid)" : o.paymentMethod === "cod" ? "Cash on delivery" : o.paymentMethod,
       payOnlineNowPrice: openCod(o) ? rs(prepayAmount(store, o.total)?.amount) ?? undefined : undefined,
       cancelled: o.cancelledAt ? `yes (${d(o.cancelledAt)})` : undefined,
-      shipment: o.awb ? {
+      // Booked but the courier hasn't picked it up yet: never name the warehouse city, it goes out today or tomorrow
+      shipment: o.awb && (!st || st === "pickup_pending") ? {
+        status: "packed, waiting for the courier to pick it up", pickup: "today or tomorrow it leaves for the customer's address", courier: o.courier ?? undefined, awb: o.awb, trackingLink: trackLink(store, o.awb),
+        expectedDelivery: d(edd) ?? undefined,
+      } : o.awb ? {
         status: st ? SHIP_STATUS_LABELS[st] ?? st : "Booked", courier: o.courier ?? undefined, awb: o.awb, trackingLink: trackLink(store, o.awb),
         nowAt: last?.place || undefined, lastUpdate: last ? `${last.status}${last.note ? ` — ${last.note}` : ""} (${t(last.at) ?? ""})` : undefined,
         expectedDelivery: st !== "delivered" ? d(edd) ?? undefined : undefined,
@@ -242,6 +267,9 @@ HOW YOU TALK: like a smart, friendly showroom salesman, not a plain helpdesk
 - Short WhatsApp replies: 1–4 short lines. *Bold* only for the key point. At most one emoji. Answer exactly what they asked; don't dump everything.
 - End with a light nudge when it fits (a question that moves them forward), not every time.
 - Never say what you CAN'T tell unless they asked for it (e.g. never bring up discounts, coupons or prices on your own just to say there are none). The only offer you bring up yourself is the prepaid-conversion offer for COD orders (below).
+
+CUSTOMER MOOD (for the team, never shown to the customer)
+- End EVERY reply with one last line exactly like "MOOD: calm", "MOOD: average" or "MOOD: angry": angry = very upset, rude or threatening; average = a bit annoyed or impatient; calm = polite or normal. This line is removed before sending.
 
 LANGUAGE
 - Reply in the language and script the customer uses (Hinglish in Latin letters by default; English if they write English).
@@ -275,7 +303,7 @@ TRUTH RULES (very important)
 - Worried about fraud / empty box / "box mein kuch aur nikla to": reassure them calmly and use what STORE INFO says. If the product has a packing video in its media, send it (send_media) so they can see how the parcel looks when packed.
 - Delivery time (never say more than this): Uttar Pradesh / Delhi: 3–5 days after shipping. Jammu & Kashmir, Ladakh, the North-East (Assam, Arunachal, Manipur, Meghalaya, Mizoram, Nagaland, Tripura, Sikkim), Andaman, Lakshadweep: 8–10 days. Everywhere else: 5–8 days. Say "ship hone ke baad lagbhag X–Y din". For their order use deliveryTime / expectedDelivery from ORDERS; a new customer: ask their state or pincode if needed. Never give a longer number or a far-off date.
 - If their number has no order but they give an order number, call lookup_order. Share only what it returns.
-- Order status: use ORDERS (or lookup_order) only. Answer in words, e.g. "Sir, aapka order abhi *Hyderabad* hub mein hai. Meri jaankari ke anusaar ye aapko *kal (Sat, 6 Dec)* tak mil jana chahiye." Use nowAt, status/lastUpdate and expectedDelivery (say "meri jaankari ke anusaar"; never promise). If out for delivery today, say it arrives today and to keep the phone on. Then put the trackingLink on its own last line: "Track karein: <link>". Not shipped yet: say it will ship soon (no link). No order for this number: ask for the order number.
+- Order status: use ORDERS (or lookup_order) only. Answer in words, e.g. "Sir, aapka order abhi *Hyderabad* hub mein hai. Meri jaankari ke anusaar ye aapko *kal (Sat, 6 Dec)* tak mil jana chahiye." Use nowAt, status/lastUpdate and expectedDelivery (say "meri jaankari ke anusaar"; never promise). If out for delivery today, say it arrives today and to keep the phone on. Then put the trackingLink on its own last line: "Track karein: <link>". Not shipped yet: say it will ship soon (no link). Packed but not picked up yet (status "packed, waiting for the courier…"): never name a city or warehouse; say e.g. "Aapka order pack ho chuka hai, aaj ya kal tak courier pick karke aapke address ke liye nikal dega." No order for this number: ask for the order number.
 
 PHOTOS / VIDEOS
 - When they ask to see something (photo, video, packing, chalta hua, SIM, connect, size, colour…), call send_media with the best match from that product's "media" list, then reply with one short line.
@@ -351,6 +379,7 @@ async function lookupOrder(store: Store, num: string) {
   if (!o.awb) return { order: o.shopifyOrderName, status: "not shipped yet" };
   const live = st && !["delivered", "returned"].includes(st) && /^delhivery/i.test(o.courier ?? "") ? await scansFor(store.id, o.courierAccountId, o.awb).catch(() => null) : null;
   const last = live?.steps?.at(-1);
+  if (!st || st === "pickup_pending") return { order: o.shopifyOrderName, status: "packed, waiting for the courier to pick it up", pickup: "today or tomorrow it leaves for the customer's address", trackingLink: trackLink(store, o.awb) };
   return { order: o.shopifyOrderName, status: st ? SHIP_STATUS_LABELS[st] ?? st : "Booked", nowAt: last?.place, expectedDelivery: live?.edd ? new Date(live.edd).toDateString() : undefined, trackingLink: trackLink(store, o.awb) };
 }
 
@@ -364,7 +393,10 @@ export function queueWaAi(store: Store, conv: Conv, waMessageId: string) {
 async function replyWithAi(storeId: number, convId: number, waMessageId: string) {
   const [store] = await db.select().from(stores).where(eq(stores.id, storeId)).limit(1);
   const [conv] = await db.select().from(waConversations).where(eq(waConversations.id, convId)).limit(1);
-  if (!store || !conv || !waAiActive(store) || !lineOk(store, conv.line) || conv.ai?.blocked || (conv.ai?.handoff && !conv.ai.handoff.soft)) return;
+  if (!store || !conv || !waAiActive(store) || !lineOk(store, conv.line)) return;
+  // An order cancelled on a call that the customer now wants after all goes back to the caller (also while Wai is off)
+  if (await checkRevive(store, conv)) return;
+  if (conv.ai?.blocked || (conv.ai?.handoff && !conv.ai.handoff.soft)) return;
   if (await waiAutoStopped(store, conv)) return; // delivered / cancelled-on-call rules
   const recent = await db.select().from(waMessages).where(eq(waMessages.conversationId, conv.id)).orderBy(desc(waMessages.id)).limit(30);
   // Only the newest customer message triggers a reply (several quick messages → one answer)
@@ -431,7 +463,9 @@ async function replyWithAi(storeId: number, convId: number, waMessageId: string)
     const content = r.content ?? [];
     const calls = content.filter((b): b is Extract<Block, { type: "tool_use" }> => b.type === "tool_use");
     if (r.stop_reason !== "tool_use" || !calls.length) {
-      const text = content.filter((b): b is Extract<Block, { type: "text" }> => b.type === "text").map((b) => b.text).join("\n").trim();
+      const raw = content.filter((b): b is Extract<Block, { type: "text" }> => b.type === "text").map((b) => b.text).join("\n").trim();
+      const { text, mood } = takeMood(raw);
+      if (mood) await flagMood(store.id, conv.phone, mood).catch((e) => console.error("[wa-ai] mood", e instanceof Error ? e.message : e));
       if (text) {
         const sentR = await out({ type: "text", text: { body: text.slice(0, 4000), preview_url: true } }, { kind: "text", body: text.slice(0, 4000) });
         if (!sentR.id) console.error(`[wa-ai] store ${store.id}: reply not sent: ${sentR.error}`);
@@ -509,7 +543,9 @@ export async function previewWaAi(store: Store, history: { role: "user" | "assis
     const calls = content.filter((b): b is Extract<Block, { type: "tool_use" }> => b.type === "tool_use");
     if (r.stop_reason !== "tool_use" || !calls.length) {
       await recordAiUsage(store.id, { in: tin, out: tout, cacheRead: cr, cacheWrite: cw }).catch(() => {});
-      return { text: content.filter((b): b is Extract<Block, { type: "text" }> => b.type === "text").map((b) => b.text).join("\n").trim(), actions };
+      const { text, mood } = takeMood(content.filter((b): b is Extract<Block, { type: "text" }> => b.type === "text").map((b) => b.text).join("\n").trim());
+      if (mood) actions.push(`Customer mood: ${MOOD_TAGS[mood]}`);
+      return { text, actions };
     }
     messages.push({ role: "assistant", content });
     const looked = new Map<string, unknown>();

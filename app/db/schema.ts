@@ -288,6 +288,8 @@ export const stores = pgTable("stores", {
   confirmAutoCancel: boolean("confirm_auto_cancel").notNull().default(false), // cancel COD orders in Shopify when the customer taps Cancel
   // RTO Shield: COD / order blocks from shipment history (unlocks when a courier is connected)
   rtoShield: jsonb("rto_shield").$type<Partial<RtoShieldSettings>>().notNull().default({}),
+  // RTO Suite: a new order cancels the same number's older COD order that hasn't shipped
+  reorderCancel: boolean("reorder_cancel").notNull().default(false),
   // Checkout upsell ("You may also like")
   upsellEnabled: boolean("upsell_enabled").notNull().default(true),
   upsellProducts: jsonb("upsell_products").$type<ProductRef[]>().notNull().default([]),
@@ -1054,6 +1056,8 @@ export const orders = pgTable(
     refunded: integer("refunded").notNull().default(0), // paise
     refundStatus: text("refund_status"), // partial | full | pending
     manualTags: jsonb("manual_tags").$type<string[]>().notNull().default([]),
+    // Cancelled on a call, then the customer wanted it after all: Wai sent it back to the caller
+    revive: jsonb("revive").$type<OrderRevive>(),
     amountPaid: integer("amount_paid"),
     payuMihpayid: text("payu_mihpayid"),
     payuRaw: jsonb("payu_raw").$type<Record<string, string>>(),
@@ -1220,6 +1224,7 @@ export type OrderRoute = {
   pixel?: boolean; // the routed order's Purchase still goes to the original store's Meta pixel / Conversions API (default yes)
 };
 /** Inbox and Wai rules by store: customers with a delivered order are hidden from the inbox (no Wai), or Wai stops after delivery. */
+export type OrderRevive = { at: string; status: "open" | "restored" | "closed"; memberId: number | null; convId: number; message: string; doneAt?: string; doneBy?: string };
 export type InboxRules = { hideDelivered?: number[]; stopWaiDelivered?: number[] };
 export type SpecialLogic = { storeConnect?: { groups?: StoreConnectGroup[] }; orderRoute?: OrderRoute; orderRoutes?: OrderRoute[]; inboxRules?: InboxRules };
 

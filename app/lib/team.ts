@@ -85,7 +85,7 @@ const STORE_SECTION: Record<string, string> = {
   products: "open",
   promotions: "offers", "to-ship": "orders", profit: "ads",
   catalog: "products", collections: "products", inventory: "products", media: "products", themes: "online_store", editor: "online_store",
-  pages: "online_store", website: "settings", integrations: "developer", drafts: "orders", calls: "confirm|abandoned_calls|ofd_calls",
+  pages: "online_store", website: "settings", integrations: "developer", drafts: "orders", calls: "confirm|abandoned_calls|ofd_calls", revive: "confirm|orders",
   live: "analytics", "team-report": "team|analytics", shopify: "settings", files: "products", menus: "online_store",
 };
 
@@ -109,6 +109,7 @@ function needFor(scope: Scope, path: string): Need {
   if (p === "/dashboard/stores" || p.startsWith("/dashboard/support")) return "open";
   if (p === "/dashboard/stores/new" || p.startsWith("/dashboard/store-doc")) return "settings";
   if (p.startsWith("/dashboard/orders")) return "orders";
+  if (p === "/dashboard/calls") return "confirm|abandoned_calls|ofd_calls"; // Order confirmation, all stores
   if (p === "/dashboard/ads" || p === "/dashboard/compare") return "ads";
   if (p.startsWith("/dashboard/wallet/")) return "billing";
   if (store) return store[2] ? STORE_SECTION[store[2]] ?? null : "open";
