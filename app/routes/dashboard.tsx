@@ -36,6 +36,7 @@ import { ReviveAlert } from "~/components/ReviveAlert";
 import { TeamBar } from "~/components/TeamBar";
 import { LiveAlerts } from "~/components/LiveAlerts";
 import { AppPush } from "~/components/AppPush";
+import { PullToRefresh } from "~/components/PullToRefresh";
 import { AppUpdateBar, InstallAppBanner, InstallAppLink } from "~/components/InstallApp";
 import { storeCode, storeIdFromCode, storePath } from "~/lib/store-code";
 import { WaiLauncher } from "~/components/Wai";
@@ -408,6 +409,7 @@ export default function DashboardLayout() {
           {viewer.role === "owner" && viewer.isMember && <TeamBar />}
           {viewer.role === "owner" && <LiveAlerts />}
           {viewer.role === "owner" && <AppPush />}
+          <PullToRefresh />
           <Outlet />
         </div>
       </main>

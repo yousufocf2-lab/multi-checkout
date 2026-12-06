@@ -73,9 +73,8 @@ public class MainActivity extends BridgeActivity {
     @Override
     public void onResume() {
         super.onResume();
-        // Back after more than a minute away: ask for the fingerprint again
-        if (!locked && pausedAt > 0 && System.currentTimeMillis() - pausedAt > 60_000 && AppLockPlugin.enabled(this) && AppLockPlugin.available(this)) lock();
-        else if (locked) prompt();
+        // The lock (only if turned on in App settings) asks only when the app starts, never on coming back
+        if (locked) prompt();
     }
 
     /** Covers the app until the fingerprint / face / screen lock is confirmed. */

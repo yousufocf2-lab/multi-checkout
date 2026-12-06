@@ -79,6 +79,7 @@ export function LiveAlerts() {
         const fresh = d.items.filter((e) => !seen.current.has(e.key));
         fresh.forEach((e) => seen.current.add(e.key));
         if (first || stop || !fresh.length) return; // nothing old on page load
+        window.dispatchEvent(new Event("gp:new-order")); // Home / Orders refresh themselves
         const pr = prefsNow();
         const shown = fresh.filter((e) => e.kind === "order" ? pr.orders : pr.deliveries === "all" || (pr.deliveries === "mine" && e.mine)).slice(-4);
         if (!shown.length) return;

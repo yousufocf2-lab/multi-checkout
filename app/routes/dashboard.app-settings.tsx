@@ -220,7 +220,7 @@ function LockBox() {
         <div className="flex-1">
           <h2 className="text-[15px] font-semibold">Fingerprint lock</h2>
           <p className="text-[12px] text-ink-faint">
-            {st === undefined ? "Checking…" : st === null ? "Update the app to use this." : !st.available ? "Set up a fingerprint or screen lock on this phone first." : "Opening the app asks for your fingerprint, face or screen lock. You stay logged in."}
+            {st === undefined ? "Checking…" : st === null ? "Update the app to use this." : !st.available ? "Set up a fingerprint or screen lock on this phone first." : "Off: the app just opens, logged in. On: it asks for your fingerprint once each time the app starts (not when you switch back to it)."}
           </p>
           {err && <p className="text-[12px] text-bad">{err}</p>}
         </div>

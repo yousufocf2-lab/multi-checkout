@@ -26,7 +26,7 @@ public class AppLockPlugin extends Plugin {
     }
 
     static SharedPreferences prefs(Context c) { return c.getSharedPreferences("applock", Context.MODE_PRIVATE); }
-    static boolean enabled(Context c) { return prefs(c).getBoolean("on", false); }
+    static boolean enabled(Context c) { return prefs(c).getBoolean("on2", false); }
     static boolean available(Context c) { return BiometricManager.from(c).canAuthenticate(AUTH) == BiometricManager.BIOMETRIC_SUCCESS; }
 
     @PluginMethod
@@ -42,7 +42,7 @@ public class AppLockPlugin extends Plugin {
     public void set(PluginCall call) {
         boolean on = Boolean.TRUE.equals(call.getBoolean("enabled", false));
         if (!on) {
-            prefs(getContext()).edit().putBoolean("on", false).apply();
+            prefs(getContext()).edit().putBoolean("on2", false).apply();
             status(call);
             return;
         }
@@ -50,7 +50,7 @@ public class AppLockPlugin extends Plugin {
         getActivity().runOnUiThread(() -> {
             BiometricPrompt p = new BiometricPrompt(getActivity(), ContextCompat.getMainExecutor(getContext()), new BiometricPrompt.AuthenticationCallback() {
                 @Override public void onAuthenticationSucceeded(BiometricPrompt.AuthenticationResult result) {
-                    prefs(getContext()).edit().putBoolean("on", true).apply();
+                    prefs(getContext()).edit().putBoolean("on2", true).apply();
                     status(call);
                 }
                 @Override public void onAuthenticationError(int code, CharSequence msg) { call.reject(String.valueOf(msg)); }

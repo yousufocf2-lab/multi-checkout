@@ -1,5 +1,4 @@
 // Face ID / fingerprint (passkey) buttons for the login page, the dashboard prompt and Login & security.
-import { appLock } from "~/components/AppPush";
 import { browserSupportsWebAuthn, platformAuthenticatorIsAvailable, startAuthentication, startRegistration } from "@simplewebauthn/browser";
 import { useEffect, useState } from "react";
 import { Spinner } from "~/components/ui";
@@ -94,7 +93,7 @@ export function PasskeyPrompt({ has }: { has: boolean }) {
   const [done, setDone] = useState(false);
   useEffect(() => { try { setHidden(Boolean(localStorage.getItem(DISMISS))); } catch { setHidden(false); } }, []);
   const { add, busy, error } = useAddPasskey(() => { setDone(true); try { localStorage.setItem(DISMISS, "done"); } catch { /* ignore */ } });
-  if (/GrowpefyApp/.test(typeof navigator !== "undefined" ? navigator.userAgent : "")) return <AppLockPrompt />;
+  if (/GrowpefyApp/.test(typeof navigator !== "undefined" ? navigator.userAgent : "")) return null; // the app stays logged in; its lock is optional (App settings)
   if (has || hidden || !can.platform) return null;
   const close = () => { setHidden(true); try { localStorage.setItem(DISMISS, String(Date.now())); } catch { /* ignore */ } };
   return (
@@ -113,28 +112,5 @@ export function FingerprintIcon({ className = "h-5 w-5" }: { className?: string 
       <path d="M12 11v3a8 8 0 0 1-1.5 4.7" /><path d="M8.5 12a3.5 3.5 0 0 1 7 0v1.5a12 12 0 0 1-.9 4.6" /><path d="M5.3 15.8A10 10 0 0 1 5 13v-1a7 7 0 0 1 12.6-4.2" />
       <path d="M19 11.6V13a15.7 15.7 0 0 1-.6 4.3" /><path d="M3.6 9A9.9 9.9 0 0 1 12 2a9.9 9.9 0 0 1 6.3 2.3" />
     </svg>
-  );
-}
-
-const LOCK_DISMISS = "gp_applock_prompt_v1";
-/** In the phone app: invite to turn on the fingerprint lock (open the app with a fingerprint, no password). */
-function AppLockPrompt() {
-  const [st, setSt] = useState<{ available: boolean; enabled: boolean } | null>(null);
-  const [hidden, setHidden] = useState(true);
-  const [err, setErr] = useState<string | null>(null);
-  useEffect(() => {
-    try { setHidden(Boolean(localStorage.getItem(LOCK_DISMISS))); } catch { setHidden(false); }
-    void appLock()?.status().then(setSt).catch(() => {});
-  }, []);
-  if (!st || !st.available || st.enabled || hidden) return null;
-  const close = () => { setHidden(true); try { localStorage.setItem(LOCK_DISMISS, String(Date.now())); } catch { /* ignore */ } };
-  const on = async () => { setErr(null); try { setSt(await appLock()!.set({ enabled: true })); } catch (e) { setErr(e instanceof Error ? e.message : "Couldn't turn it on"); } };
-  return (
-    <div className="mb-4 flex flex-wrap items-center gap-3 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm">
-      <span className="text-pine"><FingerprintIcon /></span>
-      <p className="min-w-0 flex-1 text-ink">Open the app with your <b>fingerprint</b>: you stay logged in, and nobody else can open it.{err && <span className="block text-xs text-bad">{err}</span>}</p>
-      <button type="button" onClick={() => void on()} className="btn-primary h-9 px-4 text-sm">Turn on</button>
-      <button type="button" onClick={close} className="text-xs font-medium text-ink-soft hover:text-ink">Not now</button>
-    </div>
   );
 }
