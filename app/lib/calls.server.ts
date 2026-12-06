@@ -60,16 +60,23 @@ export async function assignCalls(store: Store) {
   const rows = await db.select({ id: orders.id, assignedTo: orders.assignedTo, callStatus: orders.callStatus, items: orders.items }).from(orders)
     .where(and(eq(orders.storeId, store.id), inArray(orders.status, ["paid", "cod_placed"]), gte(orders.createdAt, new Date(Date.now() - WINDOW_DAYS * 86400_000))))
     .orderBy(asc(orders.createdAt)).limit(1000);
+  const limitedIds = new Set(team.filter((m) => m.products.length).map((m) => m.id));
+  const drop: string[] = [];
   const waiting = rows.flatMap((o) => {
     const pool = limited ? eligibleFor(o.items, team) : team;
-    if (!pool.length) return [];
+    if (!pool.length) {
+      // Nobody may call it (only product-limited callers, and it isn't their product): take it off their list until called
+      if (o.assignedTo != null && limitedIds.has(o.assignedTo) && (o.callStatus == null || o.callStatus === "follow_up")) drop.push(o.id);
+      return [];
+    }
     // An order already confirmed on a call stays with whoever confirmed it (e.g. the abandoned-checkout caller who placed it)
     const free = o.assignedTo == null || (!ids.includes(o.assignedTo) && o.callStatus !== "confirmed");
     // Product limits: an order nobody has acted on yet (not called, or in follow-up) moves to the right caller
     const wrong = limited && o.assignedTo != null && !pool.some((m) => m.id === o.assignedTo) && (o.callStatus == null || o.callStatus === "follow_up");
     return free || wrong ? [{ id: o.id, pool }] : [];
   });
-  if (!waiting.length) return 0;
+  if (drop.length) await db.update(orders).set({ assignedTo: null, assignedAt: null }).where(and(eq(orders.storeId, store.id), inArray(orders.id, drop)));
+  if (!waiting.length) return drop.length;
   let rr = store.callRr ?? 0;
   for (const o of waiting) {
     const m = o.pool[rr % o.pool.length];
