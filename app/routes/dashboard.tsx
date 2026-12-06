@@ -33,6 +33,7 @@ import { DemoBar, type NextDemo } from "~/components/DemoBar";
 import { FlipAlert } from "~/components/FlipAlert";
 import { FollowUpAlert } from "~/components/FollowUpAlert";
 import { ReviveAlert } from "~/components/ReviveAlert";
+import { TeamBar } from "~/components/TeamBar";
 import { storeCode, storeIdFromCode, storePath } from "~/lib/store-code";
 import { WaiLauncher } from "~/components/Wai";
 import { activeAvatar, openCount, openQuestions } from "~/lib/wai-avatar.server";
@@ -116,6 +117,7 @@ export async function loader({ request }: LoaderFunctionArgs) {
       person: team?.name ?? (admin ? "Super admin" : viewer.name),
       perms: team ? team.perms : null, // null = everything (super admin / store owner)
       isTeam: Boolean(team),
+      isMember: viewer.role === "owner" && Boolean(viewer.member),
       pay: myPay,
     },
     idleMs: IDLE_MS,
@@ -223,6 +225,8 @@ export default function DashboardLayout() {
     { label: "Messages & OTP", to: storeHref("message-usage"), icon: "chat", match: /\/message-usage$|next=message-usage\b/, show: may("billing") },
     { label: "Railway Usage", to: storeHref("railway-usage"), icon: "layers", match: /\/railway-usage$|next=railway-usage\b/, show: Boolean(focus?.usageBilling) && may("billing") },
     { label: "Team & access", to: "/dashboard/team", icon: "users", show: !isAdmin && may("team") },
+    { label: "Team attendance", to: "/dashboard/attendance", icon: "clock", show: !isAdmin && may("team") },
+    { label: viewer.isMember ? "My pay" : "Team pay", to: "/dashboard/my-pay", icon: "wallet", show: !isAdmin && (viewer.isMember || may("team")) },
     { label: "Team & access", to: `/dashboard/team?owner=${focus?.ownerId ?? ""}`, icon: "users", match: (p, q) => p === "/dashboard/team" && q.includes(`owner=${focus?.ownerId}`), show: isAdmin && Boolean(focus?.ownerId) && may("stores") },
     { label: "Payments", to: storeHref("payments"), icon: "rupee", match: /\/payments$|next=payments/, show: may("settings") },
     { label: "Checkout experience", to: storeHref("checkout"), icon: "cart", match: /\/(checkout|design|payment-rules)$|next=(checkout|design|payment-rules)\b/, show: may("settings") },
@@ -394,6 +398,7 @@ export default function DashboardLayout() {
             </div>
           )}
           {!location.pathname.startsWith("/dashboard/security") && <PasskeyPrompt has={hasPasskey} />}
+          {viewer.role === "owner" && viewer.isMember && <TeamBar />}
           <Outlet />
         </div>
       </main>

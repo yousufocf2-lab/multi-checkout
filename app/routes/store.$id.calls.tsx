@@ -10,7 +10,7 @@ import { Icon } from "~/components/Icons";
 import { EmptyState } from "~/components/ui";
 import { db, orders } from "~/db.server";
 import { can, isPrincipal, requireStore, requireViewer, type Viewer } from "~/lib/auth.server";
-import { callersFor, reassign, recordCall, type CallTab } from "~/lib/calls.server";
+import { callersFor, moveOpenOrders, reassign, recordCall, type CallTab } from "~/lib/calls.server";
 import { ordersPayload, providerFor } from "~/lib/calls-orders.server";
 import { resolveRange } from "~/lib/dates";
 import { RangePicker } from "~/components/Overview";
@@ -251,6 +251,11 @@ export async function action({ request, params }: ActionFunctionArgs) {
     if (!o) return json({ ok: null, error: "This order is assigned to someone else." });
     const r = await updateOrderNotes(o, { staff: String(fd.get("staffNote") ?? ""), customer: String(fd.get("customerNote") ?? "") }, by);
     return json({ ok: r.ok, error: null });
+  }
+  if (intent === "move-open") {
+    if (me != null) return json({ ok: null, error: "Only the owner or a manager can move orders." });
+    const r = await moveOpenOrders(store, Number(fd.get("from")), Number(fd.get("to")));
+    return json("error" in r ? { ok: null, error: r.error } : { ok: r.ok, error: null });
   }
   if (intent === "reassign") {
     if (me != null) return json({ ok: null, error: "Only the owner or a manager can reassign orders." });

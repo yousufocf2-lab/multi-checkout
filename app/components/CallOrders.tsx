@@ -110,6 +110,7 @@ export function OrdersPage({ d }: { d: D }) {
     <div className="mx-auto w-full max-w-6xl space-y-5 pb-8">
       <style>{CSS}</style>
       <ModeSwitch mode="orders" modes={d.modes} alerts={d.alerts} />
+      {d.manager && d.board.team.length > 0 && <CallerPicker d={d} onDone={setToast} />}
       {/* Owner / managers only: the calling team never sees these */}
       {d.manager && <section aria-label="Calling activity" className="grid grid-cols-2 gap-3">
         <QueueMetric label="Call attempts" value={d.activity.attempts} note="Each copy of a customer's number counts as one attempt" />
@@ -615,3 +616,37 @@ export const CSS = `
 .cl-pop { animation: cl-pop .2s ease-out both }
 @media (prefers-reduced-motion: reduce) { .cl-in, .cl-pop, .cl-next, .cl-prev { animation: none } }
 `;
+
+/** Owner / manager: look at one caller's board, or everyone's, and move a caller's open orders to someone else. */
+function CallerPicker({ d, onDone }: { d: D; onDone: (r: Res) => void }) {
+  const [params, setParams] = useSearchParams();
+  const move = useFetcher<Res>();
+  const [to, setTo] = useState("");
+  useEffect(() => { if (move.state === "idle" && move.data) onDone(move.data); }, [move.state, move.data]); // eslint-disable-line react-hooks/exhaustive-deps
+  const caller = d.caller ?? null;
+  const pick = (v: string) => { const p = new URLSearchParams(params); if (v) p.set("caller", v); else p.delete("caller"); p.delete("page"); setParams(p); };
+  const who = d.board.team.find((t) => t.id === caller);
+  return (
+    <section aria-label="Caller" className="panel flex flex-wrap items-center gap-3 rounded-xl px-4 py-3">
+      <label className="flex items-center gap-2 text-[13px] font-medium">Caller
+        <select value={caller ?? ""} onChange={(e) => pick(e.target.value)} className="input h-9 w-auto min-w-[180px]">
+          <option value="">All callers</option>
+          {d.board.team.map((t) => <option key={t.id} value={t.id}>{t.name}{t.waiting ? ` · ${t.waiting} waiting` : ""}</option>)}
+        </select>
+      </label>
+      {who ? <span className="text-[12.5px] text-ink-soft">Showing {who.name}'s orders and numbers, as they see them.</span> : <span className="text-[12.5px] text-ink-soft">Showing every caller's orders.</span>}
+      {who && (
+        <move.Form method="post" className="ml-auto flex flex-wrap items-center gap-2" onSubmit={(e) => { if (!to || !confirm(`Move all of ${who.name}'s open orders (to call and follow-up) to ${d.board.team.find((t) => String(t.id) === to)?.name}?`)) e.preventDefault(); }}>
+          <input type="hidden" name="intent" value="move-open" />
+          <input type="hidden" name="from" value={who.id} />
+          <span className="text-[13px]">Move {who.name}'s open orders to</span>
+          <select name="to" value={to} onChange={(e) => setTo(e.target.value)} className="input h-9 w-auto">
+            <option value="">Choose</option>
+            {d.board.team.filter((t) => t.id !== who.id).map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}
+          </select>
+          <button type="submit" disabled={!to || move.state !== "idle"} className="btn-secondary h-9">{move.state !== "idle" ? "Moving…" : "Move"}</button>
+        </move.Form>
+      )}
+    </section>
+  );
+}

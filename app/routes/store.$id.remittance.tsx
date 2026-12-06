@@ -110,11 +110,12 @@ export async function action({ request, params }: ActionFunctionArgs) {
   }
   if (intent === "rule-add") {
     const m = await member(); const from = day("from");
-    const type = String(fd.get("type")) as "per_delivered" | "per_unit" | "profit_pct";
+    const type = String(fd.get("type")) as "per_delivered" | "per_unit" | "profit_pct" | "batch_profit_pct";
     if (!m) return bad("Team member not found.");
-    if (!["per_delivered", "per_unit", "profit_pct"].includes(type)) return bad("Pick how the incentive is paid.");
+    if (!["per_delivered", "per_unit", "profit_pct", "batch_profit_pct"].includes(type)) return bad("Pick how the incentive is paid.");
     const raw = Number(String(fd.get("amount") ?? "").replace(/[,₹%\s]/g, ""));
-    if (!Number.isFinite(raw) || raw <= 0 || (type === "profit_pct" && raw > 100)) return bad(type === "profit_pct" ? "Enter a % between 0 and 100." : "Enter the amount.");
+    const pct = type === "profit_pct" || type === "batch_profit_pct";
+    if (!Number.isFinite(raw) || raw <= 0 || (pct && raw > 100)) return bad(pct ? "Enter a % between 0 and 100." : "Enter the amount.");
     const product = String(fd.get("product") ?? "");
     if (type === "per_unit" && !product) return bad("Pick the product.");
     await db.insert(incentiveRules).values({
@@ -520,7 +521,7 @@ function TeamPay({ d }: { d: LD }) {
   );
 }
 
-const RULE = { per_delivered: "₹ per delivered order", per_unit: "₹ per delivered unit of a product", profit_pct: "% of profit (sale − product cost − shipping)" } as const;
+const RULE = { per_delivered: "₹ per delivered order", per_unit: "₹ per delivered unit of a product", profit_pct: "% of profit (sale − product cost − shipping)", batch_profit_pct: "% of their monthly batch profit (all costs)" } as const;
 function MemberPay({ m, d }: { m: LD["pnl"]["team"][number]; d: LD }) {
   const sal = useFetcher<{ ok: string | null; error: string | null }>();
   const left = useFetcher<{ ok: string | null; error: string | null }>();
@@ -567,7 +568,7 @@ function MemberPay({ m, d }: { m: LD["pnl"]["team"][number]; d: LD }) {
           <ul className="space-y-1">
             {m.rules.map((r) => (
               <li key={r.id} className="flex flex-wrap items-center gap-2 text-[12.5px]">
-                <span className="font-medium">{r.type === "profit_pct" ? `${r.amount / 100}% of profit` : `₹${r.amount / 100} ${r.type === "per_unit" ? `per unit${r.product ? ` of ${r.product}` : ""}` : "per delivered order"}`}</span>
+                <span className="font-medium">{r.type === "batch_profit_pct" ? `${r.amount / 100}% of batch profit` : r.type === "profit_pct" ? `${r.amount / 100}% of profit` : `₹${r.amount / 100} ${r.type === "per_unit" ? `per unit${r.product ? ` of ${r.product}` : ""}` : "per delivered order"}`}</span>
                 <span className="text-ink-faint">{r.scope === "all" ? "all store orders" : "orders they confirmed"} · from {dmy(r.from)}{r.to ? ` to ${dmy(r.to)}` : ""}</span>
                 {!r.to && <button type="button" onClick={() => act.submit({ intent: "rule-end", id: String(r.id), to: d.today }, { method: "post" })} className="text-[12px] text-[#005bd3] hover:underline">End today</button>}
                 <button type="button" onClick={() => { if (confirm("Remove this rule? Past incentive from it won't be counted.")) act.submit({ intent: "rule-delete", id: String(r.id) }, { method: "post" }); }} className="text-[12px] text-ink-faint hover:text-[#b42318]">Remove</button>
@@ -585,7 +586,7 @@ function MemberPay({ m, d }: { m: LD["pnl"]["team"][number]; d: LD }) {
               <select name="product" value={prod} onChange={(e) => setProd(e.target.value)} className="input h-9 w-56">{d.products.map((p) => <option key={p.id} value={`gp:${p.id}`}>{p.title}</option>)}</select>
               <input type="hidden" name="productLabel" value={d.products.find((p) => `gp:${p.id}` === prod)?.title ?? ""} /></label>
           )}
-          <label className="text-[11px]"><span className="block text-ink-soft">{type === "profit_pct" ? "%" : "₹"}</span><input name="amount" inputMode="decimal" required className="input h-9 w-20" /></label>
+          <label className="text-[11px]"><span className="block text-ink-soft">{type === "profit_pct" || type === "batch_profit_pct" ? "%" : "₹"}</span><input name="amount" inputMode="decimal" required className="input h-9 w-20" /></label>
           <label className="text-[11px]"><span className="block text-ink-soft">On</span>
             <select name="scope" className="input h-9 w-44"><option value="theirs">Orders they confirmed</option><option value="all">All store orders</option></select></label>
           <label className="text-[11px]"><span className="block text-ink-soft">From</span><input name="from" type="date" defaultValue={`${d.today.slice(0, 8)}01`} className="input h-9 w-36" /></label>

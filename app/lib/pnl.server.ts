@@ -44,8 +44,8 @@ export function packSets(store: Store): PackSet[] {
   const items: PackItem[] = store.pnl?.packing?.length ? store.pnl.packing : store.pnl?.packingPaise ? [{ name: "Packing", costPaise: store.pnl.packingPaise, mode: "every" }] : [];
   return items.length ? [{ id: "standard", name: "Standard", versions: [{ from: "2000-01-01", items }] }] : [];
 }
-const setFor = (sets: PackSet[], itemIds: number[]) => sets.find((p) => p.products?.some((id) => itemIds.includes(id))) ?? sets.find((p) => !p.products?.length) ?? null;
-const versionOn = (p: PackSet | null, day: string) => {
+export const setFor = (sets: PackSet[], itemIds: number[]) => sets.find((p) => p.products?.some((id) => itemIds.includes(id))) ?? sets.find((p) => !p.products?.length) ?? null;
+export const versionOn = (p: PackSet | null, day: string) => {
   let v: PackSet["versions"][number] | null = null;
   for (const x of [...(p?.versions ?? [])].sort((a, b) => a.from.localeCompare(b.from))) if (x.from <= day) v = x;
   return v;
@@ -56,7 +56,7 @@ const versionOn = (p: PackSet | null, day: string) => {
  * the past): sale fees, OTP, WhatsApp (messages + Wai), server usage. The subscription is spread over the days
  * (the store's own monthly price if set, else its plan's).
  */
-async function growpefyCosts(store: Store, from: Date, to: Date, days: number) {
+export async function growpefyCosts(store: Store, from: Date, to: Date, days: number) {
   const [w] = await db.select({ id: wallets.id }).from(wallets).where(eq(wallets.storeId, store.id)).limit(1);
   const rows = w ? await db.select({ type: walletTransactions.type, paise: sql<number>`sum(${walletTransactions.amountPaise})::bigint` }).from(walletTransactions)
     .where(and(eq(walletTransactions.walletId, w.id), gte(walletTransactions.createdAt, from), lt(walletTransactions.createdAt, to))).groupBy(walletTransactions.type) : [];

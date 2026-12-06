@@ -23,15 +23,17 @@ export async function ordersPayload(store: Store, me: number | null, manager: bo
   const query = (sp.get("q") ?? "").trim().slice(0, 100);
   if (!sp.get("range")) sp.set("range", "today");
   const range = resolveRange(sp, rangeFloor ?? store.createdAt.toISOString().slice(0, 10));
-  const board = await callBoard(store, me, tab === "team" ? "to_call" : tab, range.since, range.until, query, tab === "team" ? 1 : Number(sp.get("page") ?? 1));
+  // Owner / manager can look at one caller's board (their list and numbers)
+  const caller = manager ? Number(sp.get("caller")) || null : null;
+  const board = await callBoard(store, caller ?? me, tab === "team" ? "to_call" : tab, range.since, range.until, query, tab === "team" ? 1 : Number(sp.get("page") ?? 1));
   const showSkips = manager && sp.get("activity") === "skips";
-  const activity = await callActivity(store.id, manager ? null : me, range.since, range.until, showSkips, board.orders.map((o) => o.id));
+  const activity = await callActivity(store.id, manager ? caller : me, range.since, range.until, showSkips, board.orders.map((o) => o.id));
   const attempts = await attemptCounts(store.id, board.orders.map((o) => o.id));
   const providerLabel = providerFor(store.id)?.label ?? null;
   const member = Number(sp.get("member")) || null;
   const rule = shipRuleOf(store);
   return {
-    base: storePath(store.id), tab, me, manager, rule, range, query, activity: manager ? activity : { ...activity, warnings: 0 }, showSkips, providerLabel,
+    base: storePath(store.id), tab, me, manager, caller, rule, range, query, activity: manager ? activity : { ...activity, warnings: 0 }, showSkips, providerLabel,
     board: tab === "team" ? { ...board, orders: [] } : {
       ...board,
       orders: board.orders.map((o) => ({ ...o, attempts: attempts[o.id] ?? 0, storeName: null as string | null, storeProvider: providerLabel })),

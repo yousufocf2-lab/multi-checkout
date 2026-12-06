@@ -4,6 +4,7 @@ import { riskFor } from "./risk.server";
 import { OUTSOURCE_TAG } from "./order-route";
 import { and, asc, desc, eq, gte, inArray, isNull, lt, or, sql, type SQL } from "drizzle-orm";
 import { stopWaiForCancel } from "./inbox-rules.server";
+import { onLeave } from "./team-time.server";
 import { db, orderCallEvents, orders, stores, teamMembers, type Order, type OrderEvent, type Store } from "~/db.server";
 import { cancelOrders } from "./order-actions.server";
 
@@ -30,8 +31,10 @@ export async function callersFor(store: Pick<Store, "id" | "ownerId">) {
   if (!store.ownerId) return [];
   const rows = await db.select({ id: teamMembers.id, name: teamMembers.name, perms: teamMembers.perms, storeIds: teamMembers.storeIds, expiresAt: teamMembers.expiresAt, callProducts: teamMembers.callProducts })
     .from(teamMembers).where(and(eq(teamMembers.scope, "owner"), eq(teamMembers.ownerId, store.ownerId), eq(teamMembers.active, true))).orderBy(asc(teamMembers.id));
-  return rows.filter((m) => m.perms.includes(CALL_PERM) && (!m.storeIds || m.storeIds.includes(store.id)) && (!m.expiresAt || m.expiresAt > new Date()))
-    .map((m) => ({ id: m.id, name: m.name, products: parseCallProducts(m.callProducts) }));
+  const callers = rows.filter((m) => m.perms.includes(CALL_PERM) && (!m.storeIds || m.storeIds.includes(store.id)) && (!m.expiresAt || m.expiresAt > new Date()));
+  // Approved full-day leave today: no new orders (a break doesn't stop them)
+  const away = await onLeave(callers.map((m) => m.id)).catch(() => new Set<number>());
+  return callers.filter((m) => !away.has(m.id)).map((m) => ({ id: m.id, name: m.name, products: parseCallProducts(m.callProducts) }));
 }
 
 type Caller = Awaited<ReturnType<typeof callersFor>>[number];
@@ -264,6 +267,19 @@ export async function reassign(store: Store, orderId: string, memberId: number) 
   if (!team.some((t) => t.id === memberId)) return { error: "Choose someone from the calling team." };
   await db.update(orders).set({ assignedTo: memberId, assignedAt: new Date() }).where(and(eq(orders.id, orderId), eq(orders.storeId, store.id)));
   return { ok: "Order reassigned." };
+}
+
+/** Owner / manager: every order of one caller that nobody has acted on yet (to call, follow-up) goes to another caller. */
+export async function moveOpenOrders(store: Store, fromId: number, toId: number) {
+  const team = await callersFor(store);
+  if (!team.some((t) => t.id === toId)) return { error: "Choose someone from the calling team to move the orders to." };
+  if (!fromId || fromId === toId) return { error: "Choose two different callers." };
+  const moved = await db.update(orders).set({ assignedTo: toId, assignedAt: new Date() }).where(and(
+    eq(orders.storeId, store.id), eq(orders.assignedTo, fromId), inArray(orders.status, ["paid", "cod_placed"]),
+    or(isNull(orders.callStatus), eq(orders.callStatus, "follow_up")), isNull(orders.awb), isNull(orders.courierRef),
+  )).returning({ id: orders.id });
+  const to = team.find((t) => t.id === toId)!.name;
+  return { ok: moved.length ? `Moved ${moved.length} order${moved.length === 1 ? "" : "s"} to ${to}.` : "No open orders to move." };
 }
 
 /** Runs with the auto-ship timer: new orders reach callers within minutes even if nobody has the page open. */

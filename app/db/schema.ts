@@ -1612,7 +1612,7 @@ export const incentiveRules = pgTable("incentive_rules", {
   id: serial("id").primaryKey(),
   storeId: integer("store_id").notNull().references(() => stores.id, { onDelete: "cascade" }),
   memberId: integer("member_id").notNull().references(() => teamMembers.id, { onDelete: "cascade" }),
-  type: text("type").$type<"per_delivered" | "per_unit" | "profit_pct">().notNull(),
+  type: text("type").$type<"per_delivered" | "per_unit" | "profit_pct" | "batch_profit_pct">().notNull(), // batch_profit_pct: % of the profit of the orders they confirmed in a month (all costs)
   amount: integer("amount").notNull(),
   productRef: text("product_ref"),
   productLabel: text("product_label"),
@@ -2011,3 +2011,39 @@ export const ofdTickets = pgTable("ofd_tickets", {
   solvedAt: timestamp("solved_at", { withTimezone: true }),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
 }, (t) => [index("ofd_tickets_store_idx").on(t.storeId, t.status, t.createdAt), index("ofd_tickets_order_idx").on(t.orderId)]);
+
+/** Team breaks: a member on a break still gets orders in turn (round robin doesn't stop). */
+export const teamBreaks = pgTable("team_breaks", {
+  id: serial("id").primaryKey(),
+  memberId: integer("member_id").notNull().references(() => teamMembers.id, { onDelete: "cascade" }),
+  ownerId: integer("owner_id").notNull(),
+  kind: text("kind").notNull().default("break"), // lunch | namaz | tea | personal | break
+  startedAt: timestamp("started_at", { withTimezone: true }).notNull().defaultNow(),
+  endedAt: timestamp("ended_at", { withTimezone: true }),
+}, (t) => [index("team_breaks_member_idx").on(t.memberId, t.startedAt)]);
+
+/** Leave requests. Approved full-day leave: the member gets no new orders on those days. */
+export const teamLeaves = pgTable("team_leaves", {
+  id: serial("id").primaryKey(),
+  memberId: integer("member_id").notNull().references(() => teamMembers.id, { onDelete: "cascade" }),
+  ownerId: integer("owner_id").notNull(),
+  fromDate: date("from_date", { mode: "string" }).notNull(),
+  toDate: date("to_date", { mode: "string" }).notNull(),
+  kind: text("kind").$type<"full" | "half">().notNull().default("full"),
+  reason: text("reason"),
+  status: text("status").$type<"pending" | "approved" | "rejected" | "cancelled">().notNull().default("pending"),
+  decidedBy: text("decided_by"),
+  decidedAt: timestamp("decided_at", { withTimezone: true }),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+}, (t) => [index("team_leaves_owner_idx").on(t.ownerId, t.status), index("team_leaves_member_idx").on(t.memberId, t.fromDate)]);
+
+/** Incentive amounts locked on payout day (25th): later changes go to the next payout as carry forward. */
+export const paySnapshots = pgTable("pay_snapshots", {
+  id: serial("id").primaryKey(),
+  memberId: integer("member_id").notNull().references(() => teamMembers.id, { onDelete: "cascade" }),
+  month: text("month").notNull(), // the batch month, YYYY-MM
+  kind: text("kind").$type<"main" | "carry">().notNull(),
+  paise: integer("paise").notNull(),
+  detail: jsonb("detail"),
+  lockedAt: timestamp("locked_at", { withTimezone: true }).notNull().defaultNow(),
+}, (t) => [uniqueIndex("pay_snapshots_uq").on(t.memberId, t.month, t.kind)]);

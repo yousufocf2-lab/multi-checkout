@@ -1,0 +1,102 @@
+// Owner / manager: who is on a break right now, break time today, leave requests to approve, leave coming up.
+import type { ActionFunctionArgs, LoaderFunctionArgs, MetaFunction } from "@remix-run/node";
+import { json } from "@remix-run/node";
+import { Form, Link, useLoaderData, useNavigation, useRevalidator } from "@remix-run/react";
+import { useEffect } from "react";
+import { requireViewer } from "~/lib/auth.server";
+import { decideLeave, teamTime } from "~/lib/team-time.server";
+
+export const meta: MetaFunction = () => [{ title: "Team attendance · Growpefy" }];
+
+async function owner(request: Request) {
+  const v = await requireViewer(request);
+  if (v.role !== "owner") throw new Response("Not found", { status: 404 });
+  return { ownerId: v.userId, by: v.member?.name ?? v.name, isOwner: !v.member };
+}
+
+export async function loader({ request }: LoaderFunctionArgs) {
+  const o = await owner(request);
+  return json({ ...(await teamTime(o.ownerId)), isOwner: o.isOwner });
+}
+
+export async function action({ request }: ActionFunctionArgs) {
+  const o = await owner(request);
+  const fd = await request.formData();
+  const id = Number(fd.get("id"));
+  if (fd.get("intent") === "approve" || fd.get("intent") === "reject") await decideLeave(o.ownerId, id, fd.get("intent") === "approve", o.by);
+  return json({ ok: true });
+}
+
+const day = (d: string) => new Date(`${d}T12:00:00+05:30`).toLocaleDateString("en-IN", { weekday: "short", day: "numeric", month: "short" });
+const KIND: Record<string, string> = { lunch: "Lunch", namaz: "Namaz", tea: "Tea", personal: "Personal", break: "Break" };
+
+export default function Attendance() {
+  const d = useLoaderData<typeof loader>();
+  const busy = useNavigation().state !== "idle";
+  const rv = useRevalidator();
+  useEffect(() => { const t = setInterval(() => rv.state === "idle" && rv.revalidate(), 30_000); return () => clearInterval(t); }, [rv]);
+  const pending = d.leaves.filter((l) => l.status === "pending");
+  const upcoming = d.leaves.filter((l) => l.status === "approved");
+  return (
+    <div className="space-y-5">
+      <div>
+        <h1 className="text-[22px] font-bold">Team attendance</h1>
+        <p className="text-[13px] text-ink-soft">Breaks don't stop orders coming to a caller in turn. On approved full-day leave a caller gets no new orders, and their open orders go to the others.</p>
+      </div>
+
+      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+        {d.members.map((m) => (
+          <div key={m.id} className={`panel flex items-center gap-3 p-4 ${m.onBreak ? "ring-2 ring-[#ffc21a]" : ""}`}>
+            <span className={`flex h-10 w-10 items-center justify-center rounded-full text-[14px] font-bold ${m.onLeave ? "bg-paper text-ink-faint" : m.onBreak ? "bg-[#fff6dc] text-[#8a6100]" : "bg-pine-tint text-pine"}`}>{m.name.slice(0, 1).toUpperCase()}</span>
+            <div className="min-w-0 flex-1">
+              <p className="truncate font-semibold">{m.name}</p>
+              <p className="text-[12.5px] text-ink-soft">
+                {m.onLeave ? `On leave today (${m.onLeave === "half" ? "half day" : "full day"})` : m.onBreak ? `On ${KIND[m.onBreak.kind] ?? "a"} break since ${new Date(m.onBreak.since).toLocaleTimeString("en-IN", { hour: "numeric", minute: "2-digit" })}` : "Working"}
+                {" · "}{m.breakMins} min break today
+              </p>
+            </div>
+            {d.isOwner && <Link to={`/dashboard/my-pay?member=${m.id}`} className="text-[12.5px] font-medium text-pine hover:underline">Pay</Link>}
+          </div>
+        ))}
+        {d.members.length === 0 && <p className="text-[13px] text-ink-soft">No team members yet.</p>}
+      </div>
+
+      <div className="panel p-5">
+        <h2 className="text-[15px] font-semibold">Leave requests {pending.length > 0 && <span className="ml-1 rounded-full bg-[#ffc21a] px-2 py-0.5 text-[12px] text-[#2b1d00]">{pending.length}</span>}</h2>
+        {pending.length === 0 ? <p className="mt-2 text-[13px] text-ink-soft">Nothing waiting.</p> : (
+          <ul className="mt-3 divide-y divide-rule">
+            {pending.map((l) => (
+              <li key={l.id} className="flex flex-wrap items-center gap-3 py-3">
+                <div className="min-w-[200px] flex-1">
+                  <p className="font-semibold">{l.member}</p>
+                  <p className="text-[13px]">{day(l.from)}{l.to !== l.from ? ` – ${day(l.to)}` : ""} · {l.kind === "half" ? "Half day" : "Full day"}</p>
+                  {l.reason && <p className="text-[12.5px] text-ink-soft">{l.reason}</p>}
+                </div>
+                <Form method="post" className="flex gap-2">
+                  <input type="hidden" name="id" value={l.id} />
+                  <button name="intent" value="approve" disabled={busy} className="btn-primary h-9">Approve</button>
+                  <button name="intent" value="reject" disabled={busy} className="btn-secondary h-9">Reject</button>
+                </Form>
+              </li>
+            ))}
+          </ul>
+        )}
+      </div>
+
+      <div className="panel p-5">
+        <h2 className="text-[15px] font-semibold">Leave coming up</h2>
+        {upcoming.length === 0 ? <p className="mt-2 text-[13px] text-ink-soft">No approved leave ahead.</p> : (
+          <ul className="mt-3 divide-y divide-rule text-[13.5px]">
+            {upcoming.map((l) => (
+              <li key={l.id} className="flex items-center gap-3 py-2.5">
+                <b className="w-32 truncate">{l.member}</b>
+                <span className="flex-1">{day(l.from)}{l.to !== l.from ? ` – ${day(l.to)}` : ""} · {l.kind === "half" ? "Half day" : "Full day"}</span>
+                <span className="text-[12px] text-ink-faint">Approved by {l.decidedBy}</span>
+              </li>
+            ))}
+          </ul>
+        )}
+      </div>
+    </div>
+  );
+}
