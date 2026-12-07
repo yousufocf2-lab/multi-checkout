@@ -149,18 +149,18 @@ export default function AppSettings() {
           <div className="flex-1"><p className="text-[14px] font-medium">New orders</p><p className="text-[12px] text-ink-faint">Every order in {member ? "the stores you work on" : "your stores"}</p></div>
           <Toggle label="New orders" on={p.orders} onChange={(v) => save({ ...p, orders: v })} />
         </div>
-        <div className="p-4">
-          <p className="text-[14px] font-medium">Deliveries</p>
-          <div className="mt-2 flex flex-wrap gap-1 rounded-lg bg-[#f1f1f1] p-0.5 text-[12.5px] sm:inline-flex">
-            {([["all", member ? "All in my stores" : "Every delivery"], ...(member ? [["mine", "Only orders I confirmed"]] : []), ["off", "Off"]] as [NotifyPrefs["deliveries"], string][]).map(([v, l]) => (
-              <button key={v} type="button" onClick={() => save({ ...p, deliveries: v })} className={`flex-1 rounded-md px-2.5 py-1 font-medium ${p.deliveries === v ? "bg-white shadow-[0_0_0_1px_rgba(0,0,0,.08)]" : "text-ink-soft"}`}>{l}</button>
-            ))}
+        {member && (
+          <div className="p-4">
+            <p className="text-[14px] font-medium">Deliveries</p>
+            <p className="text-[12px] text-ink-faint">Always on. Choose which ones:</p>
+            <div className="mt-2 flex flex-wrap gap-1 rounded-lg bg-[#f1f1f1] p-0.5 text-[12.5px] sm:inline-flex">
+              {([["all", "All in my stores"], ["mine", "Only orders I confirmed"]] as [NotifyPrefs["deliveries"], string][]).map(([v, l]) => (
+                <button key={v} type="button" onClick={() => save({ ...p, deliveries: v })} className={`flex-1 rounded-md px-2.5 py-1 font-medium ${p.deliveries === v ? "bg-white shadow-[0_0_0_1px_rgba(0,0,0,.08)]" : "text-ink-soft"}`}>{l}</button>
+              ))}
+            </div>
           </div>
-        </div>
-        <div className="flex items-center gap-3 p-4">
-          <div className="flex-1"><p className="text-[14px] font-medium">Urgent alerts</p><p className="text-[12px] text-ink-faint">A customer wants a cancelled order back</p></div>
-          <Toggle label="Urgent alerts" on={p.alerts} onChange={(v) => save({ ...p, alerts: v })} />
-        </div>
+        )}
+        <p className="p-4 text-[12px] text-ink-faint">Delivered and urgent alert notifications always come, so nothing important is missed.</p>
       </section>
 
       <section className="panel p-4">

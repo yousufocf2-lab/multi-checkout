@@ -49,8 +49,10 @@ function useLive(base: string, initial: LiveSnapshot) {
     };
     const t = setInterval(pull, POLL_MS);
     const vis = () => { if (document.visibilityState === "visible") void pull(); };
+    const now = () => void pull(); // pull to refresh: fetch now, no page reload
     document.addEventListener("visibilitychange", vis);
-    return () => { alive = false; clearInterval(t); document.removeEventListener("visibilitychange", vis); };
+    window.addEventListener("gp:refresh", now);
+    return () => { alive = false; clearInterval(t); document.removeEventListener("visibilitychange", vis); window.removeEventListener("gp:refresh", now); };
   }, [base]);
   return { data, ok };
 }

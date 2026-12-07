@@ -37,8 +37,9 @@ export function prefsWithDefaults(p: Partial<NotifyPrefs> | null | undefined, me
   return {
     orderSound: pick("order", p?.orderSound), deliveredSound: pick("delivered", p?.deliveredSound), alertSound: pick("alert", p?.alertSound),
     orders: p?.orders ?? true,
-    deliveries: p?.deliveries === "all" || p?.deliveries === "mine" || p?.deliveries === "off" ? p.deliveries : member ? "mine" : "all",
-    alerts: p?.alerts ?? true,
+    // Only new-order notifications can be turned off: deliveries and urgent alerts always come
+    deliveries: member && (p?.deliveries === "all" || p?.deliveries === "mine") ? p.deliveries : member ? "mine" : "all",
+    alerts: true,
     quiet: { on: !!p?.quiet?.on, from: hm(p?.quiet?.from, "23:00"), to: hm(p?.quiet?.to, "08:00") },
   };
 }

@@ -96,7 +96,7 @@ export async function finalizeOrder(store: Store, order: Order, patch: Partial<O
   // WhatsApp order confirmation (RTO Suite), after Shopify so it can quote the order number
   void sendOrderConfirmation(store, pushed ?? updated);
   // RTO Suite: the same number's older COD order that hasn't shipped is cancelled (if the store turned it on)
-  if (store.reorderCancel) void import("./reorder-cancel.server").then((m) => m.cancelOlderUnshipped(store, pushed ?? updated));
+  void import("./reorder-cancel.server").then((m) => m.cancelOlderUnshipped(store, pushed ?? updated)); // own store (RTO Suite) and linked stores
   // Custom integration (the store's own URL), if set
   void import("./order-webhook.server").then((m) => m.sendOrderWebhook(store, pushed ?? updated));
   return pushed;

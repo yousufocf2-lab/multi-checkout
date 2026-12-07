@@ -1,15 +1,19 @@
-// Pull down to refresh (phones), only on Home, Orders and Live view. Also refreshes those pages by itself when a
+// Pull down to refresh (phones), only on Home, Orders, Shipments, P&L and Live view. Also refreshes those pages by itself when a
 // new order comes in (the live alerts tell it) and when the app / tab comes back to the front.
 import { useLocation, useRevalidator } from "@remix-run/react";
 import { useEffect, useRef, useState } from "react";
 
-const PAGES = /^\/dashboard\/?$|^\/dashboard\/orders\/?$|^\/store\/[^/]+\/?$|^\/store\/[^/]+\/(orders|live)\/?$/;
+const PAGES = /^\/dashboard\/?$|^\/dashboard\/orders\/?$|^\/store\/[^/]+\/?$|^\/store\/[^/]+\/(orders|live|logistics|remittance)\/?$/;
 const isLive = (p: string) => /^\/store\/[^/]+\/live\/?$/.test(p);
 const LIMIT = 70; // px to pull before it refreshes
 
 /** Whether the touch started inside something that scrolls by itself and isn't at its top. */
 function innerScrolled(el: EventTarget | null) {
   let n = el as HTMLElement | null;
+  // The globe, maps and charts use dragging themselves
+  if (n?.closest?.("canvas, [data-no-pull]")) return true;
+  const svg = n?.closest?.("svg");
+  if (svg && svg.getBoundingClientRect().width > 160) return true; // a chart or map, not an icon
   while (n && n !== document.body) {
     const s = getComputedStyle(n);
     if (/(auto|scroll)/.test(s.overflowY) && n.scrollHeight > n.clientHeight && n.scrollTop > 0) return true;
@@ -28,8 +32,8 @@ export function PullToRefresh() {
   const pullRef = useRef(0);
 
   const refresh = () => {
-    if (isLive(location.pathname)) { location.reload(); return; }
     setBusy(true);
+    if (isLive(location.pathname)) { window.dispatchEvent(new Event("gp:refresh")); setTimeout(() => setBusy(false), 700); return; }
     rv.revalidate();
   };
   useEffect(() => { if (rv.state === "idle" && busy) { const t = setTimeout(() => setBusy(false), 250); return () => clearTimeout(t); } }, [rv.state, busy]);

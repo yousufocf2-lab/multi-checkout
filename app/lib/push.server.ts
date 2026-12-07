@@ -5,6 +5,7 @@
 import { createSign } from "node:crypto";
 import { and, eq, gt, inArray, isNotNull, isNull, lte } from "drizzle-orm";
 import { db, orders, pushTokens, stores, teamMembers } from "~/db.server";
+import { stateName } from "./states";
 import { channelFor, prefsWithDefaults, type SoundKind } from "./notify-prefs";
 
 type Account = { project_id: string; client_email: string; private_key: string };
@@ -114,6 +115,13 @@ export async function dropPushToken(token: string) {
 const inr = (p: number) => "₹" + Math.round(p / 100).toLocaleString("en-IN");
 const who = (c: { firstName?: string | null; lastName?: string | null; city?: string | null } | null) =>
   [[c?.firstName, c?.lastName].filter(Boolean).join(" ") || "Customer", c?.city].filter(Boolean).join(", ");
+const fullName = (c: { firstName?: string | null; lastName?: string | null } | null) => [c?.firstName, c?.lastName].filter(Boolean).join(" ") || "Customer";
+const place = (c: { city?: string | null; state?: string | null } | null) => [c?.city, c?.state ? stateName(c.state) : ""].filter(Boolean).join(", ");
+const payOf = (m: string | null) => (m === "cod" ? "COD" : "Prepaid");
+/** "34872 · Rahul Kumar · ₹1,899" (order number first, no #) */
+const head = (name: string, c: Parameters<typeof fullName>[0], total: number) => `${name.replace(/^#/, "")} · ${fullName(c)} · ${inr(total)}`;
+/** "Lucknow, Uttar Pradesh · COD · Product" */
+const line = (c: Parameters<typeof place>[0], method: string | null, items: { title: string }[]) => [place(c), payOf(method), what(items)].filter(Boolean).join(" · ");
 const what = (items: { title: string; quantity?: number }[]) => items.map((l) => l.title.split("|")[0].trim()).join(", ").slice(0, 90);
 
 const t0 = (id: string) => `/dashboard/orders/${id}`;
@@ -147,7 +155,7 @@ async function tick(since: Date, until: Date) {
     const to = tokens.filter((t) => t.userId === s.ownerId && prefsWithDefaults(t.prefs, t.memberId != null).orders
       && (t.memberId == null || (memberOf.get(t.memberId)?.active && (!memberOf.get(t.memberId)!.storeIds || memberOf.get(t.memberId)!.storeIds!.includes(s.id)))));
     const name = o.name ?? `#${o.id.slice(-6).toUpperCase()}`;
-    const p = (member: boolean) => ({ title: `🛒 New order ${name} · ${inr(o.total)}`, body: `${who(o.customer)} · ${o.paymentMethod === "cod" ? "COD" : "Prepaid"} · ${s.name}\n${what(o.items)}`,
+    const p = (member: boolean) => ({ title: head(name, o.customer, o.total), body: line(o.customer, o.paymentMethod, o.items),
       link: member ? "/dashboard/calls" : `/dashboard/orders/${o.id}`, tag: `o${o.id}` });
     await pushKind(to.filter((t) => t.memberId == null), "order", p(false));
     await pushKind(to.filter((t) => t.memberId != null), "order", p(true));
@@ -160,8 +168,8 @@ async function tick(since: Date, until: Date) {
     const inStore = (t: (typeof tokens)[number]) => t.memberId == null || (!!memberOf.get(t.memberId)?.active && (!memberOf.get(t.memberId)!.storeIds || memberOf.get(t.memberId)!.storeIds!.includes(s.id)));
     const wants = (t: (typeof tokens)[number]) => { const d = prefsWithDefaults(t.prefs, t.memberId != null).deliveries; return d === "all" ? inStore(t) : d === "mine" ? mineOf(t) : false; };
     const rows = tokens.filter((t) => t.userId === s.ownerId && wants(t));
-    await pushKind(rows.filter((t) => !mineOf(t)), "delivered", { title: `🎉 Delivered ${name} · ${inr(o.total)}`, body: `${who(o.customer)} · ${s.name}\n${what(o.items)}`, link: t0(o.id), tag: `d${o.id}` });
-    await pushKind(rows.filter(mineOf), "delivered", { title: `🎉 Your order got delivered! ${name}`, body: `${who(o.customer)} · ${inr(o.total)}. Your incentive just grew.`, link: "/dashboard/my-pay", tag: `d${o.id}` });
+    await pushKind(rows.filter((t) => !mineOf(t)), "delivered", { title: `${head(name, o.customer, o.total)} · Delivered ✅`, body: line(o.customer, o.paymentMethod, o.items), link: t0(o.id), tag: `d${o.id}` });
+    await pushKind(rows.filter(mineOf), "delivered", { title: `${head(name, o.customer, o.total)} · Delivered ✅`, body: `${line(o.customer, o.paymentMethod, o.items)}\nYour order: your incentive just grew.`, link: "/dashboard/my-pay", tag: `d${o.id}` });
   }
 }
 
