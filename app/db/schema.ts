@@ -1012,6 +1012,7 @@ export const orders = pgTable(
     reattemptAt: timestamp("reattempt_at", { withTimezone: true }),
     deliveredAt: timestamp("delivered_at", { withTimezone: true }),
     deliveredNoticedAt: timestamp("delivered_noticed_at", { withTimezone: true }), // when Growpefy first saw it delivered (alerts / pushes)
+    addrRequest: jsonb("addr_request").$type<OrderAddrRequest>(), // customer asked Wai to change the address
     deliverOn: date("deliver_on", { mode: "string" }), // future delivery: wanted on this date; ships (state's longest delivery time + 1 day) before
     ofdAssignedTo: integer("ofd_assigned_to"),
     ofdCallStatus: text("ofd_call_status").$type<"ready" | "follow_up" | "denied">(),
@@ -1228,6 +1229,9 @@ export type OrderRoute = {
   pixel?: boolean; // the routed order's Purchase still goes to the original store's Meta pixel / Conversions API (default yes)
 };
 /** Inbox and Wai rules by store: customers with a delivered order are hidden from the inbox (no Wai), or Wai stops after delivery. */
+/** The customer asked Wai to change the delivery address. memberIds: who was alerted (manager + caller). */
+export type AddressChange = { address1?: string; address2?: string; city?: string; state?: string; pincode?: string };
+export type OrderAddrRequest = { at: string; status: "open" | "done" | "closed"; memberIds: number[]; convId: number | null; text: string; change: AddressChange; doneAt?: string; doneBy?: string };
 export type OrderRevive = { at: string; status: "open" | "restored" | "closed"; memberId: number | null; convId: number; message: string; doneAt?: string; doneBy?: string };
 export type InboxRules = { hideDelivered?: number[]; stopWaiDelivered?: number[] };
 export type SpecialLogic = { storeConnect?: { groups?: StoreConnectGroup[] }; orderRoute?: OrderRoute; orderRoutes?: OrderRoute[]; inboxRules?: InboxRules };

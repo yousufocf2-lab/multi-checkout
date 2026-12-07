@@ -32,6 +32,7 @@ import { pendingConnectCount } from "~/lib/connect.server";
 import { DemoBar, type NextDemo } from "~/components/DemoBar";
 import { FlipAlert } from "~/components/FlipAlert";
 import { FollowUpAlert } from "~/components/FollowUpAlert";
+import { AddressAlert } from "~/components/AddressAlert";
 import { ReviveAlert } from "~/components/ReviveAlert";
 import { TeamBar } from "~/components/TeamBar";
 import { LiveAlerts } from "~/components/LiveAlerts";
@@ -378,6 +379,7 @@ export default function DashboardLayout() {
         {nextDemo && <DemoBar demo={nextDemo} login={login} />}
         {viewer.role === "owner" && (!viewer.perms || viewer.perms.includes("confirm") || viewer.perms.includes("ofd_calls")) && <FollowUpAlert />}
         {viewer.role === "owner" && (!viewer.perms || viewer.perms.includes("confirm") || viewer.perms.includes("orders")) && <ReviveAlert />}
+        {viewer.role === "owner" && (!viewer.perms || viewer.perms.includes("confirm") || viewer.perms.includes("orders")) && <AddressAlert />}
         <FlipAlert />
         {waHandoffs && !location.pathname.endsWith("/inbox") && (
           <Link to={`${storePath(waHandoffs.storeId)}/inbox`} className="mx-4 mt-3 flex items-center gap-2.5 rounded-xl bg-[#8e1f0b] px-4 py-2.5 text-[13px] text-white shadow-sm transition hover:opacity-95 sm:mx-7 lg:mx-8">

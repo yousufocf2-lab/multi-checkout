@@ -15,6 +15,7 @@ import { viaGrowpefy } from "./wa-alerts.server";
 import { waApproved } from "./rto.server";
 import { ownConnected, postOwn, waTo } from "./wa-own.server";
 import { deliveryWindow } from "./delivery-window";
+import { requestAddressChange } from "./address-request.server";
 import { WA_SLOTS, type WaMediaItem } from "./wa-media";
 import { chargeUsage } from "./wallet.server";
 import { productsForAi } from "./shopify.server";
@@ -74,6 +75,22 @@ const TOOLS = [
     name: "send_pay_link",
     description: "When a customer with a Cash-on-delivery order agrees to convert it to prepaid: makes the pay-now link for their Cash-on-delivery order (not shipped yet). Returns the link and the new amount; put the link in your reply. When they pay, the same order becomes paid at the lower amount.",
     input_schema: { type: "object", properties: { order: { type: "string", description: "The order number from THIS CUSTOMER'S ORDERS (optional if they have only one open COD order)" } } },
+  },
+  {
+    name: "address_change",
+    description: "The customer wants to change or add to the delivery address of their order (house number, street, landmark like 'near Gurudwara', city, pincode). Records it on the order and alerts the team, who update it. Then tell the customer the team will update the address shortly. Don't hand off for this.",
+    input_schema: {
+      type: "object",
+      properties: {
+        order: { type: "string", description: "Order number from THIS CUSTOMER'S ORDERS (optional if they have one open order)" },
+        request: { type: "string", description: "What the customer asked, in their own words" },
+        change: {
+          type: "object", description: "Only the parts to change or add, as they should appear on the parcel",
+          properties: { address1: { type: "string", description: "House, street, area (full line if they gave it)" }, address2: { type: "string", description: "Landmark, e.g. 'Near Gurudwara'" }, city: { type: "string" }, state: { type: "string" }, pincode: { type: "string" } },
+        },
+      },
+      required: ["request", "change"],
+    },
   },
   {
     name: "tell_team",
@@ -317,6 +334,9 @@ TRUTH RULES (very important)
 - If their number has no order but they give an order number, call lookup_order. Share only what it returns.
 - Order status: use ORDERS (or lookup_order) only. Answer in words, e.g. "Sir, aapka order abhi *Hyderabad* hub mein hai. Meri jaankari ke anusaar ye aapko *kal (Sat, 6 Dec)* tak mil jana chahiye." Use nowAt, status/lastUpdate and expectedDelivery (say "meri jaankari ke anusaar"; never promise). If out for delivery today, say it arrives today and to keep the phone on. Then put the trackingLink on its own last line: "Track karein: <link>". Not shipped yet: say it will ship soon (no link). Packed but not picked up yet (status "packed, waiting for the courier…"): never name a city or warehouse; say e.g. "Aapka order pack ho chuka hai, aaj ya kal tak courier pick karke aapke address ke liye nikal dega." No order for this number: ask for the order number.
 
+ADDRESS CHANGE
+- If they want to change or add to the delivery address of their order (landmark, house number, street, pincode…), call address_change with their words and only the parts to change (e.g. address2: "Near Gurudwara"). Then say: "Ji sir, maine team ko bata diya hai, aapka address jaldi update ho jayega." Don't hand off for this.
+
 PHOTOS / VIDEOS
 - When they ask to see something (photo, video, packing, chalta hua, SIM, connect, size, colour…), call send_media with the best match from that product's "media" list, then reply with one short line.
 - If no matching media exists, say the team will send it and call tell_team. Don't hand off for this.
@@ -509,6 +529,8 @@ async function replyWithAi(storeId: number, convId: number, waMessageId: string)
           res = await lookupOrder(store, String(c.input.order_number ?? ""));
         } else if (c.name === "send_pay_link") {
           res = await prepayLink(store, conv.phone, String(c.input.order ?? ""));
+        } else if (c.name === "address_change") {
+          res = await requestAddressChange(store, conv.phone, conv.id, c.input as { order?: string; request?: string; change?: Record<string, unknown> });
         } else if (c.name === "tell_team") {
           // A note for the team; Wai keeps answering (a stronger hand-off already waiting stays)
           const [cur] = await db.select({ ai: waConversations.ai }).from(waConversations).where(eq(waConversations.id, conv.id)).limit(1);
@@ -573,6 +595,11 @@ export async function previewWaAi(store: Store, history: { role: "user" | "assis
         const m = p?.media.find((x) => x.key === String(c.input.media));
         actions.push(m ? `Would send ${m.type}: ${m.name} (${p!.title.split("|")[0].trim()})` : "Wanted to send a photo/video that isn't uploaded");
         return { type: "tool_result", tool_use_id: c.id, content: JSON.stringify(m ? { ok: true } : { error: "That media isn't uploaded for this product. Tell the customer the team will send it, and call handoff." }) };
+      }
+      if (c.name === "address_change") {
+        const ch = (c.input.change ?? {}) as Record<string, string>;
+        actions.push(`Would send an address change to the manager and the caller: "${String(c.input.request ?? "")}" → ${Object.entries(ch).map(([k, v]) => `${k}: ${v}`).join(", ")}`);
+        return { type: "tool_result", tool_use_id: c.id, content: JSON.stringify({ ok: "Sent to the team. Tell the customer the address will be updated shortly." }) };
       }
       if (c.name === "tell_team") {
         actions.push(`Would leave a note for the team (keeps replying): ${String(c.input.note ?? "")}`);
