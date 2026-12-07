@@ -16,6 +16,7 @@ import { waApproved } from "./rto.server";
 import { ownConnected, postOwn, waTo } from "./wa-own.server";
 import { deliveryWindow } from "./delivery-window";
 import { requestAddressChange } from "./address-request.server";
+import { waiOwnerRules } from "./inbox-rules.server";
 import { WA_SLOTS, type WaMediaItem } from "./wa-media";
 import { chargeUsage } from "./wallet.server";
 import { productsForAi } from "./shopify.server";
@@ -279,7 +280,7 @@ async function newOrderStatus(store: Store, phone: string) {
   return { allowed: true, why: "" };
 }
 
-function systemPrompt(store: Store, info: string, products: unknown, myOrders: unknown, customerName: string, canOrder: { allowed: boolean; why: string } = { allowed: true, why: "" }) {
+function systemPrompt(store: Store, info: string, products: unknown, myOrders: unknown, customerName: string, canOrder: { allowed: boolean; why: string } = { allowed: true, why: "" }, ownerRules = "") {
   const today = new Date().toLocaleDateString("en-IN", { timeZone: "Asia/Kolkata", weekday: "long", day: "numeric", month: "long", year: "numeric" });
   const pct = Math.min(90, Math.max(0, Number(store.waAi?.prepayPct) || 0));
   const checkoutOffer = checkoutPrepaidOffer(store);
@@ -328,6 +329,8 @@ TRUTH RULES (very important)
 - If something isn't written, say you'll confirm with the team and call tell_team with the question.
 - If the store has only one product, or the customer doesn't name one, assume they mean the first product in PRODUCTS. Use short names (e.g. "CiberModa AI-Core"), not the full title with "|".
 - Never tell the purchase price / cost price / margin, supplier, or anything internal (team, RTO, ads, other stores).
+- Never agree to open-box delivery, a free return, or any special favour unless OWNER'S RULES / STORE INFO clearly allow it for that order's payment method.
+- Don't call tell_team for anything PRODUCTS, OWNER'S RULES or STORE INFO already answer (or that clearly follows from them): answer it yourself.
 - Policies (open box, returns, warranty, delivery): keep the exact conditions STORE INFO gives (e.g. "only if you request the delivery boy"); never widen them. Explain them politely and smartly, so the customer feels reassured, not refused.
 - Worried about fraud / empty box / "box mein kuch aur nikla to": reassure them calmly and use what STORE INFO says. If the product has a packing video in its media, send it (send_media) so they can see how the parcel looks when packed.
 - Delivery time (never say more than this): Uttar Pradesh / Delhi: 3–5 days after shipping. Jammu & Kashmir, Ladakh, the North-East (Assam, Arunachal, Manipur, Meghalaya, Mizoram, Nagaland, Tripura, Sikkim), Andaman, Lakshadweep: 8–10 days. Everywhere else: 5–8 days. Say "ship hone ke baad lagbhag X–Y din". For their order use deliveryTime / expectedDelivery from ORDERS; a new customer: ask their state or pincode if needed. Never give a longer number or a far-off date.
@@ -349,7 +352,10 @@ HAND OFF TO THE TEAM (call handoff, then tell the customer the team will contact
 - Same question 3 times → "repeat".
 - They send a photo, voice note or document: you can't open it. Ask them to type their question; if it looks like a product problem, hand off ("return").
 
-STORE INFO (written by the store owner; follow it, but say it in your own words):
+${ownerRules ? `OWNER'S RULES (most important: follow these exactly, they override STORE INFO; say them in the customer's language, warmly):
+${ownerRules}
+
+` : ""}STORE INFO (written by the store owner; follow it, but say it in your own words):
 ${info.trim() || "(nothing written yet)"}
 
 PRODUCTS (id, variants with price and mrp, features, specs, FAQs, description, media you can send):
@@ -471,7 +477,7 @@ async function replyWithAi(storeId: number, convId: number, waMessageId: string)
   }
 
   const [products, myOrders, canOrder] = await Promise.all([productsFor(store), ordersFor(store, conv.phone), newOrderStatus(store, conv.phone).catch(() => ({ allowed: true, why: "" }))]);
-  const system = systemPrompt(store, cfg.info, products, myOrders, conv.name, canOrder);
+  const system = systemPrompt(store, cfg.info, products, myOrders, conv.name, canOrder, await waiOwnerRules(store.id).catch(() => ""));
   // Chat so far (oldest first), merged into alternating turns
   const turns: Msg[] = [];
   for (const m of [...recent].reverse()) {
@@ -564,7 +570,7 @@ export async function previewWaAi(store: Store, history: { role: "user" | "assis
   if (!aiReady() || !process.env.ANTHROPIC_API_KEY) return { error: "Wai isn't available right now." };
   const cfg = waAiOf(store);
   const [products, myOrders, canOrder] = await Promise.all([productsFor(store), phone ? ordersFor(store, phone) : Promise.resolve([]), phone ? newOrderStatus(store, phone).catch(() => ({ allowed: true, why: "" })) : Promise.resolve({ allowed: true, why: "" })]);
-  const system = systemPrompt(store, cfg.info, products, myOrders, "", canOrder);
+  const system = systemPrompt(store, cfg.info, products, myOrders, "", canOrder, await waiOwnerRules(store.id).catch(() => ""));
   const messages: Msg[] = history.slice(-12).filter((t) => t.text.trim()).map((t) => ({ role: t.role, content: t.text.slice(0, 1500) }));
   while (messages.length && messages[0].role !== "user") messages.shift();
   if (!messages.length) return { error: "Type a message" };

@@ -76,6 +76,16 @@ export async function action({ request }: ActionFunctionArgs) {
     clearInboxRulesCache();
     return json({ error: null, saved: true, test: null });
   }
+  if (intent === "wai-rules") {
+    const next = { text: String(fd.get("text") ?? "").slice(0, 6000), storeIds: [...new Set(fd.getAll("storeIds").map(Number).filter((n) => names.has(n)))] };
+    await db.transaction(async (tx) => {
+      const [row] = await tx.select({ s: platformSettings.specialLogic }).from(platformSettings).where(eq(platformSettings.id, 1)).for("update");
+      const cur = row?.s ?? {};
+      await tx.update(platformSettings).set({ specialLogic: { ...cur, inboxRules: { ...(cur.inboxRules ?? {}), waiRules: next } }, updatedAt: new Date() }).where(eq(platformSettings.id, 1));
+    });
+    clearInboxRulesCache();
+    return json({ error: null, saved: true, test: null });
+  }
   if (intent === "routes") {
     let raw: RouteDraft[];
     try { raw = JSON.parse(String(fd.get("routes") ?? "[]")); } catch { return json({ error: "Couldn't read the routing rules. Reload and try again.", saved: false, test: null }, { status: 400 }); }
@@ -241,6 +251,7 @@ export default function SpecialLogic() {
       </section>
 
       <InboxRulesForm stores={d.stores} rules={d.inbox} />
+      <WaiRulesForm stores={d.stores} rules={d.inbox.waiRules} />
 
       <section className="panel space-y-4 p-5">
         <div>
@@ -355,6 +366,29 @@ function RouteRules({ routes, stores: all }: { routes: ResolvedRoute[]; stores: 
         <SubmitButton className="btn-primary h-9" busyText="Saving">Save routing</SubmitButton>
       </div>
     </Form>
+  );
+}
+
+function WaiRulesForm({ stores: all, rules }: { stores: { id: number; name: string }[]; rules: { text: string; storeIds: number[] } }) {
+  return (
+    <section className="panel space-y-4 p-5">
+      <div>
+        <h2 className="text-[15px] font-semibold">Wai: your rules</h2>
+        <p className="mt-1 text-[13px] text-ink-soft">What Wai must say on these stores (open box, returns, which apps work…). Wai follows these before the store's own info. Stores never see this.</p>
+      </div>
+      <Form method="post" className="space-y-3" key={JSON.stringify(rules)}>
+        <input type="hidden" name="intent" value="wai-rules" />
+        <textarea name="text" defaultValue={rules.text} rows={12} maxLength={6000} className="input text-[13px] leading-relaxed" placeholder="Open box: …" />
+        <div className="flex flex-wrap gap-1.5">
+          {all.map((s) => (
+            <label key={s.id} className="flex cursor-pointer items-center gap-1.5 rounded-lg border border-rule px-2.5 py-1 text-[12.5px] has-[:checked]:border-[rgb(var(--brand))] has-[:checked]:bg-[rgb(var(--brand)/0.08)]">
+              <input type="checkbox" name="storeIds" value={s.id} defaultChecked={rules.storeIds.includes(s.id)} className="h-3.5 w-3.5" />#{s.id} {s.name}
+            </label>
+          ))}
+        </div>
+        <SubmitButton className="btn-primary h-9" busyText="Saving">Save Wai rules</SubmitButton>
+      </Form>
+    </section>
   );
 }
 

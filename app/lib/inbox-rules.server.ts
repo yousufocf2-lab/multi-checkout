@@ -14,10 +14,16 @@ export async function inboxRules(): Promise<Required<InboxRules>> {
   const [row] = await db.select({ s: platformSettings.specialLogic }).from(platformSettings).where(eq(platformSettings.id, 1)).limit(1);
   const r = row?.s?.inboxRules ?? {};
   const ids = (v: unknown) => (Array.isArray(v) ? [...new Set(v.map(Number).filter((n) => Number.isInteger(n) && n > 0))] : []);
-  cache = { at: Date.now(), rules: { hideDelivered: ids(r.hideDelivered), stopWaiDelivered: ids(r.stopWaiDelivered) } };
+  cache = { at: Date.now(), rules: { hideDelivered: ids(r.hideDelivered), stopWaiDelivered: ids(r.stopWaiDelivered), waiRules: { text: String(r.waiRules?.text ?? "").slice(0, 6000), storeIds: ids(r.waiRules?.storeIds) } } };
   return cache.rules;
 }
 export function clearInboxRulesCache() { cache = null; }
+
+/** The super admin's own rules for Wai on this store ("" if none): they come before the store's own info. */
+export async function waiOwnerRules(storeId: number) {
+  const r = (await inboxRules()).waiRules;
+  return r.storeIds.includes(storeId) ? r.text.trim() : "";
+}
 
 /** The order's customer phone is this 10-digit number (orders keep it as typed: 10 digits, or with 91 / +91). */
 const samePhone = (phoneCol: SQL | typeof waConversations.phone) =>

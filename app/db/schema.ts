@@ -1233,7 +1233,7 @@ export type OrderRoute = {
 export type AddressChange = { address1?: string; address2?: string; city?: string; state?: string; pincode?: string };
 export type OrderAddrRequest = { at: string; status: "open" | "done" | "closed"; memberIds: number[]; convId: number | null; text: string; change: AddressChange; doneAt?: string; doneBy?: string };
 export type OrderRevive = { at: string; status: "open" | "restored" | "closed"; memberId: number | null; convId: number; message: string; doneAt?: string; doneBy?: string };
-export type InboxRules = { hideDelivered?: number[]; stopWaiDelivered?: number[] };
+export type InboxRules = { hideDelivered?: number[]; stopWaiDelivered?: number[]; waiRules?: { text: string; storeIds: number[] } };
 export type SpecialLogic = { storeConnect?: { groups?: StoreConnectGroup[] }; orderRoute?: OrderRoute; orderRoutes?: OrderRoute[]; inboxRules?: InboxRules };
 
 /** One row (id = 1): default rate card, our business details for invoices, our PayU account for recharges. */
