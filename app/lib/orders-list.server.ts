@@ -1,3 +1,4 @@
+import { setDeliverOn } from "./future-delivery.server";
 import { and, desc, eq, gte, ilike, inArray, isNotNull, lt, notInArray, not as negate, or, sql, type SQL } from "drizzle-orm";
 import { orderValueSql } from "~/lib/order-value.server";
 import { checkoutSessions, db, orders, stores, type Store } from "~/db.server";
@@ -353,6 +354,10 @@ export async function handleOrderAction(viewer: Viewer, fd: FormData) {
   if (intent === "address") {
     const r = await updateOrderAddress(store, o, readAddress(fd), by);
     return "error" in r ? json({ ok: null, error: r.error }) : json({ ok: r.ok, error: null });
+  }
+  if (intent === "deliver-on") {
+    const r = await setDeliverOn(o, String(fd.get("deliverOn") ?? ""), by);
+    return json({ ok: r.ok ?? null, error: r.error ?? null });
   }
   if (intent === "comment") {
     const text = String(fd.get("comment") ?? "").trim().replace(/\s+\n/g, "\n").slice(0, 1000);

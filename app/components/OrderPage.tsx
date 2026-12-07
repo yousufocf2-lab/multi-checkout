@@ -1,4 +1,5 @@
 // The order page: Shopify-style two columns (order on the left, customer and details on the right), one column on phones.
+import { shipDayFor } from "~/lib/delivery-window";
 import type { SerializeFrom } from "@remix-run/node";
 import { Form, Link, useFetcher, useNavigate, useNavigation } from "@remix-run/react";
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -123,6 +124,7 @@ function SideCards({ d, o }: { d: Data; o: OrderRow & Data["order"] }) {
   return (
     <>
       <NotesCard o={o} />
+      <FutureCard o={o} />
       <CustomerCard d={d} o={o} />
       <SourceCard d={d} />
       <VisitCard d={d} />
@@ -429,6 +431,42 @@ function NotesCard({ o }: { o: OrderRow }) {
     </Card>
   );
 }
+
+/** Future delivery: the date the customer wants it; the order ships by itself (state's longest delivery time + 1 day) before. */
+function FutureCard({ o }: { o: OrderRow }) {
+  const r = o as OrderRow & { deliverOn?: string | null; awb?: string | null; cancelledAt?: string | null };
+  const [edit, setEdit] = useState(false);
+  const [val, setVal] = useState(r.deliverOn ?? "");
+  const nav = useNavigation();
+  useEffect(() => { if (nav.state === "idle") setEdit(false); }, [nav.state]);
+  if (r.awb || r.cancelledAt || !["paid", "cod_placed"].includes(String(o.status))) return r.deliverOn ? (
+    <Card title="Future delivery"><p className="px-4 pb-3.5 pt-1 text-[13px]">Wanted on {nice(r.deliverOn)}</p></Card>
+  ) : null;
+  const ship = val ? shipDayFor(val, o.customer as OrderCustomer) : null;
+  return (
+    <Card title="Future delivery" right={<button type="button" onClick={() => setEdit((x) => !x)} className="rounded-md px-1.5 py-0.5 text-[12px] font-medium text-ink-soft hover:bg-black/[.05] hover:text-ink">{edit ? "Close" : r.deliverOn ? "Change" : "Set date"}</button>}>
+      <div className="px-4 pb-3.5 pt-1 text-[13px]">
+        {edit ? (<>
+          <Form method="post" className="space-y-2">
+            <input type="hidden" name="intent" value="deliver-on" /><input type="hidden" name="orderId" value={o.id} /><input type="hidden" name="storeId" value={o.storeId} />
+            <input type="date" name="deliverOn" value={val} onChange={(e) => setVal(e.target.value)} className="input h-9 w-full" />
+            {ship && <p className="text-[12px] text-ink-soft">Ships by itself on <b>{nice(ship)}</b>, so it reaches by {nice(val)}.</p>}
+            <button className="btn-primary h-8 px-3 text-[12.5px]">Save</button>
+          </Form>
+          {r.deliverOn && (
+            <Form method="post" className="mt-2">
+              <input type="hidden" name="intent" value="deliver-on" /><input type="hidden" name="orderId" value={o.id} /><input type="hidden" name="storeId" value={o.storeId} /><input type="hidden" name="deliverOn" value="" />
+              <button className="text-[12px] font-medium text-bad hover:underline">Remove the date (ship as usual)</button>
+            </Form>
+          )}
+        </>) : r.deliverOn ? (
+          <p>Customer wants it on <b>{nice(r.deliverOn)}</b>.<br /><span className="text-ink-soft">Ships by itself on {nice(shipDayFor(r.deliverOn, o.customer as OrderCustomer))}.</span></p>
+        ) : <p className="text-ink-faint">Ships as usual. Set a date if the customer wants it later.</p>}
+      </div>
+    </Card>
+  );
+}
+const nice = (d: string) => new Date(`${d}T12:00:00+05:30`).toLocaleDateString("en-IN", { day: "numeric", month: "short", timeZone: "Asia/Kolkata" });
 
 function CustomerCard({ d, o }: { d: Data; o: OrderRow }) {
   const c = o.customer as OrderCustomer;

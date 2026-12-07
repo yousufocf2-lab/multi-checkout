@@ -8,6 +8,7 @@ import { createDelhiveryShipment } from "./couriers/delhivery.server";
 import { assignShiprocketCourier, cancelShiprocketOrder, createShiprocketOrder, shiprocketOrderState } from "./couriers/shiprocket-orders.server";
 import { mapStatusText } from "./couriers/common.server";
 import { stateName } from "./states";
+import { shipDayFor } from "./delivery-window";
 import { codAmount } from "./store-fulfil.server";
 import { ruleAllows, shipRuleOf, type ShipRule } from "./ship-rule";
 import { accountForOrder } from "./logistics.server";
@@ -23,8 +24,16 @@ const BOOKS = ["delhivery", "shiprocket"]; // couriers we can send orders to
 /** Orders a courier never carries: digital downloads and restaurant orders (own riders / pickup / dine-in). */
 export const shipsNothing = (o: Pick<Order, "items" | "fulfilment">) => Boolean(o.fulfilment) || (o.items.some((l) => l.digital) && o.items.every((l) => l.digital || l.free));
 
+/** Future delivery: not before its ship day (wanted date − longest delivery time for the state − 1 day), IST. */
+export function heldForLater(o: Pick<Order, "deliverOn" | "customer">) {
+  if (!o.deliverOn) return false;
+  const today = new Date(Date.now() + 5.5 * 3600_000).toISOString().slice(0, 10);
+  return today < shipDayFor(o.deliverOn, o.customer);
+}
+
 function readyToBook(store: Store, o: Order) {
   if (shipsNothing(o)) return false;
+  if (heldForLater(o)) return false;
   if (Date.now() - o.createdAt.getTime() < WAIT_MS) return false;
   return ruleAllows(shipRuleOf(store), o);
 }
@@ -114,6 +123,8 @@ export async function runAutoShip() {
       or(isNull(orders.confirmStatus), ne(orders.confirmStatus, "cancelled"), eq(orders.callStatus, "confirmed")),
       or(isNull(orders.shipBookAt), lt(orders.shipBookAt, new Date(Date.now() - RETRY_MS))),
       lt(orders.createdAt, new Date(Date.now() - WAIT_MS)),
+      // Future-delivery orders only once their ship day can have come (longest delivery time is 10 days + 1)
+      or(isNull(orders.deliverOn), sql`${orders.deliverOn} <= (now() at time zone 'Asia/Kolkata')::date + 11`),
       cleared(shipRuleOf(store)),
     )).orderBy(asc(orders.createdAt)).limit(50);
     for (const o of list) {

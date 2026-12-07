@@ -14,6 +14,7 @@ import { logOutbound, sendGrowpefy } from "./inbox.server";
 import { viaGrowpefy } from "./wa-alerts.server";
 import { waApproved } from "./rto.server";
 import { ownConnected, postOwn, waTo } from "./wa-own.server";
+import { deliveryWindow } from "./delivery-window";
 import { WA_SLOTS, type WaMediaItem } from "./wa-media";
 import { chargeUsage } from "./wallet.server";
 import { productsForAi } from "./shopify.server";
@@ -183,22 +184,7 @@ async function prepayLink(store: Store, phone: string, num: string, dryRun = fal
   return { order: o.shopifyOrderName ?? o.id, codAmount: rs(o.total), payOnlineNow: rs(offer.amount), youSave: rs(o.total - offer.amount), link: dryRun ? "(the link goes here in the real chat)" : link };
 }
 
-/** Delivery days after shipping, by where the parcel goes (dispatch from UP / Delhi). */
-const FAR = new Set(["JK", "LA", "AS", "AR", "MN", "ML", "MZ", "NL", "TR", "SK", "AN", "LD"]);
-const NEAR = new Set(["UP", "DL"]);
-const STATE_CODE: Record<string, string> = {
-  "uttar pradesh": "UP", delhi: "DL", "new delhi": "DL", "jammu and kashmir": "JK", "jammu & kashmir": "JK", ladakh: "LA", assam: "AS",
-  "arunachal pradesh": "AR", manipur: "MN", meghalaya: "ML", mizoram: "MZ", nagaland: "NL", tripura: "TR", sikkim: "SK",
-  "andaman and nicobar islands": "AN", lakshadweep: "LD",
-};
-export function deliveryWindow(c: { state?: string | null; pincode?: string | null }) {
-  const raw = String(c.state ?? "").trim();
-  let st = raw.length <= 3 ? raw.toUpperCase() : STATE_CODE[raw.toLowerCase()] ?? "";
-  const pin = String(c.pincode ?? "");
-  if (!st && /^\d{6}$/.test(pin)) st = /^11/.test(pin) ? "DL" : /^(2[0-35-8]|24[0-7]|26[0-2])/.test(pin) ? "UP" : /^1[89]/.test(pin) ? "JK" : /^7[89]/.test(pin) ? "AS" : "";
-  const [min, max] = NEAR.has(st) ? [3, 5] : FAR.has(st) ? [8, 10] : [5, 8];
-  return { min, max, text: `${min}–${max} days after it ships` };
-}
+export { deliveryWindow } from "./delivery-window";
 
 function siteBase(store: Store) {
   return store.storefrontDomainStatus === "live" && store.storefrontDomain ? `https://${store.storefrontDomain}` : `https://growpefy.com/s/${store.slug}`;

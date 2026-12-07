@@ -1,5 +1,6 @@
 // Order confirmation: the Orders board (queue, call sheet, team). Used by a store's calling page and by the
 // All stores calling page, which shows a caller's orders from every store they work on in one list.
+import { shipDayFor } from "~/lib/delivery-window";
 import { Form, Link, useFetcher, useRevalidator, useSearchParams, type useLoaderData } from "@remix-run/react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Icon } from "~/components/Icons";
@@ -374,7 +375,7 @@ function CallRecord({ entry }: { entry: NonNullable<D["activity"]["calls"][numbe
 
 function OrderCall({ o, d, onDone, onNext }: { o: O; d: D; onDone: (r: Res, outcome: boolean) => void; onNext?: () => void }) {
   const f = useFetcher<Res>();
-  const [panel, setPanel] = useState<null | "follow" | "cancel" | "address" | "notes">(null);
+  const [panel, setPanel] = useState<null | "follow" | "cancel" | "address" | "notes" | "future">(null);
   const [note, setNote] = useState("");
   const thenNext = useRef(false);
   const outcome = useRef(false);
@@ -479,6 +480,13 @@ function OrderCall({ o, d, onDone, onNext }: { o: O; d: D; onDone: (r: Res, outc
         <p className="text-[13px] leading-snug"><Icon name="route" className="mr-1 inline h-3.5 w-3.5 text-ink-faint" />{[c.address1, c.address2, c.city, c.state, c.pincode].filter(Boolean).join(", ")}
           {o.status !== "cancelled" && <button type="button" onClick={() => setPanel(panel === "address" ? null : "address")} className="ml-1.5 text-[12px] font-medium text-[#005bd3]">Edit</button>}</p>
         <p className="text-[12.5px] text-ink-soft"><Icon name="bag" className="mr-1 inline h-3.5 w-3.5 text-ink-faint" />{items}</p>
+        {o.status !== "cancelled" && !o.shipped && (
+          <p className="text-[12.5px]">
+            <Icon name="calendar" className="mr-1 inline h-3.5 w-3.5 text-ink-faint" />
+            {o.deliverOn ? <b className="text-[#3442b8]">Future delivery: {niceDay(o.deliverOn)} · ships {niceDay(shipDayFor(o.deliverOn, o.customer))}</b> : <span className="text-ink-soft">Wants it on a later date?</span>}
+            <button type="button" onClick={() => setPanel(panel === "future" ? null : "future")} className="ml-1.5 text-[12px] font-medium text-[#005bd3]">{o.deliverOn ? "Change" : "Future delivery"}</button>
+          </p>
+        )}
         {o.status !== "cancelled" && o.call !== "cancelled" && (
           <ItemsEditor lines={o.items.map((l) => ({ variantId: l.variantId, productId: l.productId, title: l.title, variantTitle: l.variant, image: l.image, quantity: l.qty, pricePaise: l.pricePaise, comparePaise: l.comparePaise }))}
             total={o.total} subtotal={o.subtotal} shipping={o.shippingPaise} hidden={{ orderId: o.id }} compact capped={d.capped}
@@ -494,6 +502,7 @@ function OrderCall({ o, d, onDone, onNext }: { o: O; d: D; onDone: (r: Res, outc
         {o.log.length > 0 && <p className="text-[11.5px] text-ink-faint">{o.log[0].text} · {o.log[0].by} · {at(o.log[0].at)}</p>}
 
         {panel === "address" && <AddressForm o={o} f={f} onNext={onNext ? () => { thenNext.current = true; } : undefined} />}
+        {panel === "future" && <FutureForm o={o} f={f} />}
         {panel === "notes" && (
           <f.Form method="post" className="space-y-2 rounded-xl bg-[#f6f6f7] p-3">
             <input type="hidden" name="intent" value="notes" /><input type="hidden" name="orderId" value={o.id} />
@@ -536,6 +545,28 @@ function OrderCall({ o, d, onDone, onNext }: { o: O; d: D; onDone: (r: Res, outc
         </div>
       )}
     </li>
+  );
+}
+
+const niceDay = (d: string) => new Date(`${d}T12:00:00+05:30`).toLocaleDateString("en-IN", { day: "numeric", month: "short", timeZone: "Asia/Kolkata" });
+
+/** The customer wants it on a later date: the order waits and ships (state's longest delivery time + 1 day) before. */
+function FutureForm({ o, f }: { o: O; f: ReturnType<typeof useFetcher<Res>> }) {
+  const [val, setVal] = useState(o.deliverOn ?? "");
+  const ship = val ? shipDayFor(val, o.customer) : null;
+  return (
+    <div className="space-y-2 rounded-xl bg-[#eef0fe] p-3">
+      <f.Form method="post" className="flex flex-wrap items-end gap-2">
+        <input type="hidden" name="intent" value="deliver-on" /><input type="hidden" name="orderId" value={o.id} />
+        <label className="flex-1"><span className="label">Customer wants it on</span><input type="date" name="deliverOn" value={val} onChange={(e) => setVal(e.target.value)} className="input mt-1 h-9 text-[13px]" /></label>
+        <button type="submit" className="btn-primary btn h-9" disabled={f.state !== "idle" || !val}>Save</button>
+      </f.Form>
+      {ship && <p className="text-[12px] text-[#3442b8]">It ships by itself on <b>{niceDay(ship)}</b> (longest delivery time for {o.customer.state || "this state"} + 1 day), so it reaches by {niceDay(val)}.</p>}
+      {o.deliverOn && (
+        <f.Form method="post"><input type="hidden" name="intent" value="deliver-on" /><input type="hidden" name="orderId" value={o.id} /><input type="hidden" name="deliverOn" value="" />
+          <button className="text-[12px] font-medium text-bad hover:underline">Remove the date (ship as usual)</button></f.Form>
+      )}
+    </div>
   );
 }
 

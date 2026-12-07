@@ -1,6 +1,7 @@
 // Order confirmation: the calling team's queue. Each caller gets new orders in turn (round-robin), calls the customer
 // and marks the order confirmed, follow-up or cancelled; fixes the address; adds notes. Teammates' work is visible
 // as numbers and customer names, never their customers' mobile numbers.
+import { setDeliverOn } from "~/lib/future-delivery.server";
 import type { ActionFunctionArgs, LoaderFunctionArgs } from "@remix-run/node";
 import { json } from "@remix-run/node";
 import { Form, Link, useFetcher, useLoaderData, useRevalidator, useSearchParams } from "@remix-run/react";
@@ -232,6 +233,12 @@ export async function action({ request, params }: ActionFunctionArgs) {
     const o = await mine();
     if (!o) return json({ ok: null, error: "This order is assigned to someone else." });
     const r = await updateOrderAddress(store, o, { ...readAddress(fd), phone: o.customer.phone, email: o.customer.email }, by);
+    return json("error" in r ? { ok: null, error: r.error } : { ok: r.ok, error: null });
+  }
+  if (intent === "deliver-on") {
+    const o = await mine();
+    if (!o) return json({ ok: null, error: "This order is assigned to someone else." });
+    const r = await setDeliverOn(o, String(fd.get("deliverOn") ?? ""), by);
     return json("error" in r ? { ok: null, error: r.error } : { ok: r.ok, error: null });
   }
   if (intent === "product-search") {

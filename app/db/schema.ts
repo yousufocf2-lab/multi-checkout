@@ -1012,6 +1012,7 @@ export const orders = pgTable(
     reattemptAt: timestamp("reattempt_at", { withTimezone: true }),
     deliveredAt: timestamp("delivered_at", { withTimezone: true }),
     deliveredNoticedAt: timestamp("delivered_noticed_at", { withTimezone: true }), // when Growpefy first saw it delivered (alerts / pushes)
+    deliverOn: date("deliver_on", { mode: "string" }), // future delivery: wanted on this date; ships (state's longest delivery time + 1 day) before
     ofdAssignedTo: integer("ofd_assigned_to"),
     ofdCallStatus: text("ofd_call_status").$type<"ready" | "follow_up" | "denied">(),
     waAlerts: jsonb("wa_alerts").$type<WaAlertState>().notNull().default({}), // WhatsApp order alerts sent from the store's own number
