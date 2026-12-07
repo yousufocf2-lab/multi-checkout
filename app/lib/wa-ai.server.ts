@@ -6,7 +6,7 @@
 //   upset, asks for a return/refund, keeps going off-topic or repeats the same question. Wai then stays quiet in that
 //   chat until the person marks it done in the inbox. Wai also stays quiet for 2 hours after a person replies.
 // - Only inside the customer's 24-hour window (replies to their message), so Meta charges nothing for the replies.
-import { and, desc, eq, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, sql } from "drizzle-orm";
 import { catalogItems, catalogVariants, db, orders, stores, waConversations, waMessages, type ConvAi, type Store, type WaAi } from "~/db.server";
 import { aiModel, aiReady } from "./ai.server";
 import { recordAiUsage } from "./ai-usage.server";
@@ -255,7 +255,28 @@ async function ordersFor(store: Store, phone: string) {
   }));
 }
 
-function systemPrompt(store: Store, info: string, products: unknown, myOrders: unknown, customerName: string) {
+/** May this number place a new order right now? An open order (here or on a linked store) or the COD wait time
+ *  after the last order means no: then Wai never sends a product link. */
+async function newOrderStatus(store: Store, phone: string) {
+  const p = phone.replace(/\D/g, "").slice(-10);
+  if (p.length !== 10) return { allowed: true, why: "" };
+  const group = await import("./store-connect.server").then((m) => m.groupFor(store.id)).catch(() => null);
+  const ids = [...new Set([store.id, ...(group?.storeIds ?? [])])];
+  const rows = await db.select({ storeId: orders.storeId, status: orders.status, ship: orders.shipStatus, cancelledAt: orders.cancelledAt, createdAt: orders.createdAt })
+    .from(orders).where(and(inArray(orders.storeId, ids), sql`right(regexp_replace(coalesce(${orders.customer}->>'phone', ''), '\\D', '', 'g'), 10) = ${p}`))
+    .orderBy(desc(orders.createdAt)).limit(10);
+  const open = rows.find((o) => !o.cancelledAt && ["paid", "cod_placed"].includes(o.status) && !["delivered", "rto", "returned", "cancelled", "rto_transit"].includes(String(o.ship ?? "")));
+  if (open) return { allowed: false, why: open.storeId === store.id ? "they already have an order that is open (see ORDERS)" : "they already have an open order with us" };
+  const hours = Number(store.codCooldownHours) || 0;
+  const last = rows[0];
+  if (last && hours > 0 && Date.now() - last.createdAt.getTime() < hours * 3600_000) {
+    const until = new Date(last.createdAt.getTime() + hours * 3600_000).toLocaleString("en-IN", { timeZone: "Asia/Kolkata", day: "numeric", month: "short", hour: "numeric", minute: "2-digit" });
+    return { allowed: false, why: `their last order was placed recently; a new order is possible only after ${until}` };
+  }
+  return { allowed: true, why: "" };
+}
+
+function systemPrompt(store: Store, info: string, products: unknown, myOrders: unknown, customerName: string, canOrder: { allowed: boolean; why: string } = { allowed: true, why: "" }) {
   const today = new Date().toLocaleDateString("en-IN", { timeZone: "Asia/Kolkata", weekday: "long", day: "numeric", month: "long", year: "numeric" });
   const pct = Math.min(90, Math.max(0, Number(store.waAi?.prepayPct) || 0));
   const checkoutOffer = checkoutPrepaidOffer(store);
@@ -280,7 +301,12 @@ WHEN THEY HESITATE (only then, and only from what's true)
 - Only if they say something negative (price zyada hai, abhi paise nahi, sochke batata hoon, kahin aur sasta hai, bharosa nahi): sell in 1–2 lines from PRODUCTS and STORE INFO: what they get for the price (calling, SIM, camera, display, warranty…), compared to buying a phone. If a variant's mrp is higher than its price, say it's on sale price right now and the price can go up once the sale ends, so it's a good time to buy. Use price claims the owner wrote in STORE INFO (e.g. never sold this cheap before). Never invent a deadline, stock count, offer or "X people bought".
 - Don't push when they're just asking questions.
 
-NEW CUSTOMER WHO WANTS TO BUY (no order in ORDERS)
+CAN THIS CUSTOMER PLACE A NEW ORDER NOW? ${canOrder.allowed ? "YES" : `NO: ${canOrder.why}`}
+${canOrder.allowed ? "" : `- So NEVER send a product link or tell them to order from the website, whatever they ask ("online order kar sakte hain?", "dobara order karna hai", "link bhejo"): a new order would not go through and you would look wrong.
+- They already ordered. If they ask about ordering online / paying online / a discount / faster delivery and their order has payOnlineNowPrice: tell them their order is already placed, and that if they want *fast delivery* and the *extra discount* you can send a payment link: paying it turns THIS order into prepaid for *<payOnlineNowPrice>*. If they agree, call send_pay_link. Never a product link.
+- If they want another piece or another product: say the team will help with that, and call tell_team with what they want.
+`}
+NEW CUSTOMER WHO WANTS TO BUY (only when the answer above is YES)
 - Send the product's link from PRODUCTS ("Yahan se order kar sakte hain: <link>"); you don't take orders yourself. They can pick Cash on delivery or online payment there.
 - Gently invite them to pay online once, then leave it to them (if they prefer COD, say that's perfectly fine and don't repeat): prepaid orders are dispatched first${checkoutOffer ? ` and the checkout gives *${checkoutOffer}* for online payment` : ""}. Say it once, warmly; never pressure, never say COD is bad.
 ${pct ? `- Never tell a new customer about the ${pct}% pay-online offer below (that is only for orders already placed on COD).` : ""}
@@ -438,8 +464,8 @@ async function replyWithAi(storeId: number, convId: number, waMessageId: string)
     return;
   }
 
-  const [products, myOrders] = await Promise.all([productsFor(store), ordersFor(store, conv.phone)]);
-  const system = systemPrompt(store, cfg.info, products, myOrders, conv.name);
+  const [products, myOrders, canOrder] = await Promise.all([productsFor(store), ordersFor(store, conv.phone), newOrderStatus(store, conv.phone).catch(() => ({ allowed: true, why: "" }))]);
+  const system = systemPrompt(store, cfg.info, products, myOrders, conv.name, canOrder);
   // Chat so far (oldest first), merged into alternating turns
   const turns: Msg[] = [];
   for (const m of [...recent].reverse()) {
@@ -529,8 +555,8 @@ export async function saveWaAi(store: Store, input: { on: boolean; handoffMember
 export async function previewWaAi(store: Store, history: { role: "user" | "assistant"; text: string }[], phone = "") {
   if (!aiReady() || !process.env.ANTHROPIC_API_KEY) return { error: "Wai isn't available right now." };
   const cfg = waAiOf(store);
-  const [products, myOrders] = await Promise.all([productsFor(store), phone ? ordersFor(store, phone) : Promise.resolve([])]);
-  const system = systemPrompt(store, cfg.info, products, myOrders, "");
+  const [products, myOrders, canOrder] = await Promise.all([productsFor(store), phone ? ordersFor(store, phone) : Promise.resolve([]), phone ? newOrderStatus(store, phone).catch(() => ({ allowed: true, why: "" })) : Promise.resolve({ allowed: true, why: "" })]);
+  const system = systemPrompt(store, cfg.info, products, myOrders, "", canOrder);
   const messages: Msg[] = history.slice(-12).filter((t) => t.text.trim()).map((t) => ({ role: t.role, content: t.text.slice(0, 1500) }));
   while (messages.length && messages[0].role !== "user") messages.shift();
   if (!messages.length) return { error: "Type a message" };
