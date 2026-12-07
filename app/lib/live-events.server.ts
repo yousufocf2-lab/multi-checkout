@@ -4,8 +4,9 @@
 import { and, desc, eq, gt, inArray, isNotNull, or, sql } from "drizzle-orm";
 import { db, orders, stores } from "~/db.server";
 import type { Viewer } from "./auth.server";
+import { stateName } from "./states";
 
-export type LiveEvent = { key: string; kind: "order" | "delivered"; at: string; store: string; name: string; customer: string; amount: number; items: string; mine: boolean };
+export type LiveEvent = { key: string; kind: "order" | "delivered"; at: string; store: string; name: string; customer: string; amount: number; items: string; mine: boolean; place: string; pay: string };
 
 const cache = new Map<string, { at: number; v: LiveEvent[] }>();
 
@@ -22,7 +23,7 @@ export async function liveEvents(viewer: Viewer, since: Date): Promise<LiveEvent
   const ids = own.map((s) => s.id);
   const nameOf = new Map(own.map((s) => [s.id, s.name]));
   const cols = { id: orders.id, storeId: orders.storeId, name: orders.shopifyOrderName, customer: orders.customer, total: orders.total, items: orders.items,
-    createdAt: orders.createdAt, deliveredAt: orders.deliveredNoticedAt, assignedTo: orders.assignedTo, callBy: orders.callBy };
+    paymentMethod: orders.paymentMethod, createdAt: orders.createdAt, deliveredAt: orders.deliveredNoticedAt, assignedTo: orders.assignedTo, callBy: orders.callBy };
   const mineSql = mem ? or(eq(orders.assignedTo, mem.id), sql`lower(${orders.callBy}) = ${mem.name.toLowerCase()}`) : undefined;
   const [placed, delivered] = await Promise.all([
     db.select(cols).from(orders).where(and(inArray(orders.storeId, ids), gt(orders.createdAt, floor), inArray(orders.status, ["paid", "cod_placed"])))
@@ -34,6 +35,7 @@ export async function liveEvents(viewer: Viewer, since: Date): Promise<LiveEvent
     key: `${kind}:${o.id}`, kind, at: (kind === "order" ? o.createdAt : o.deliveredAt!).toISOString(), store: nameOf.get(o.storeId) ?? "",
     name: o.name ?? `#${o.id.slice(-6).toUpperCase()}`, customer: [o.customer?.firstName, o.customer?.lastName].filter(Boolean).join(" ") || "Customer",
     amount: o.total, items: o.items.map((l) => l.title.split("|")[0].trim()).join(", ").slice(0, 120),
+    place: [o.customer?.city, o.customer?.state ? stateName(o.customer.state) : ""].filter(Boolean).join(", "), pay: o.paymentMethod === "cod" ? "COD" : "Prepaid",
     mine: !!mem && (o.assignedTo === mem.id || (o.callBy ?? "").toLowerCase() === mem.name.toLowerCase()),
   });
   const v = [...placed.map((o) => ev(o, "order")), ...delivered.map((o) => ev(o, "delivered"))].sort((a, b) => a.at.localeCompare(b.at));

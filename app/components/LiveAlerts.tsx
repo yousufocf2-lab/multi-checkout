@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import { inQuiet, prefsWithDefaults, soundUrl, type NotifyPrefs } from "~/lib/notify-prefs";
 
-type Ev = { key: string; kind: "order" | "delivered"; at: string; store: string; name: string; customer: string; amount: number; items: string; mine: boolean };
+type Ev = { key: string; kind: "order" | "delivered"; at: string; store: string; name: string; customer: string; amount: number; items: string; mine: boolean; place?: string; pay?: string };
 type Toast = Ev & { id: number };
 
 const inr = (p: number) => "₹" + Math.round(p / 100).toLocaleString("en-IN");
@@ -90,8 +90,8 @@ export function LiveAlerts() {
         if (typeof Notification !== "undefined" && Notification.permission === "granted" && document.visibilityState !== "visible") {
           for (const e of shown) {
             try {
-              new Notification(e.kind === "delivered" ? `🎉 Delivered · ${e.name}` : `🛒 New order · ${e.name}`, {
-                body: `${e.customer} · ${inr(e.amount)}${e.store ? ` · ${e.store}` : ""}${e.items ? `\n${e.items}` : ""}`, tag: e.key, icon: "/favicon.ico",
+              new Notification(`${e.name.replace(/^#/, "")} · ${e.customer} · ${inr(e.amount)}${e.kind === "delivered" ? " · Delivered ✅" : ""}`, {
+                body: [e.place, e.pay, e.items].filter(Boolean).join(" · "), tag: e.key, icon: "/favicon.ico",
               });
             } catch { /* some phones need a service worker for this */ }
           }
@@ -134,9 +134,9 @@ export function LiveAlerts() {
             className={`gp-pop pointer-events-auto flex items-start gap-3 rounded-2xl p-3.5 text-left shadow-xl ring-1 ${t.kind === "delivered" ? "bg-[linear-gradient(120deg,#0b5d4b,#16a34a)] text-white ring-white/10" : "bg-white text-ink ring-black/5"}`}>
             <span className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-[18px] ${t.kind === "delivered" ? "bg-white/15" : "bg-pine-tint"}`}>{t.kind === "delivered" ? "🎉" : "🛒"}</span>
             <span className="min-w-0 flex-1">
-              <span className="block text-[13.5px] font-bold">{t.kind === "delivered" ? (t.mine ? "Your order got delivered!" : "Order delivered!") : "New order"} <span className="font-semibold opacity-80">{t.name}</span></span>
-              <span className={`block truncate text-[12.5px] ${t.kind === "delivered" ? "text-white/85" : "text-ink-soft"}`}>{t.customer} · <b className="num">{inr(t.amount)}</b>{t.store ? ` · ${t.store}` : ""}</span>
-              {t.items && <span className={`block truncate text-[12px] ${t.kind === "delivered" ? "text-white/70" : "text-ink-faint"}`}>{t.items}</span>}
+              <span className="block truncate text-[13.5px] font-bold">{t.name.replace(/^#/, "")} · {t.customer} · <span className="num">{inr(t.amount)}</span></span>
+              <span className={`block text-[11.5px] font-semibold uppercase tracking-wide ${t.kind === "delivered" ? "text-white/80" : "text-pine"}`}>{t.kind === "delivered" ? (t.mine ? "Your order got delivered" : "Delivered") : "New order"}</span>
+              <span className={`block truncate text-[12px] ${t.kind === "delivered" ? "text-white/75" : "text-ink-soft"}`}>{[t.place, t.pay, t.items].filter(Boolean).join(" · ")}</span>
             </span>
           </button>
         ))}
