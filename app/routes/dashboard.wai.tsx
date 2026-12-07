@@ -11,6 +11,15 @@ import { istToday } from "~/lib/ai-usage.server";
 import { requireSuperAdmin } from "~/lib/auth.server";
 import { INTRO_MAX, answerQuestion, answeredQuestions, avatarSettings, dismissQuestion, openQuestions, saveAvatar } from "~/lib/wai-avatar.server";
 
+// What Anthropic charges for Wai (Haiku 5.5, prompts under 100K tokens), USD per million tokens, and the rupee rate
+const PRICE = { in: 0.10, out: 0.50, cacheRead: 0.01, cacheWrite: 0.125 };
+const USD_INR = Number(process.env.USD_INR) > 0 ? Number(process.env.USD_INR) : 95;
+function apiCostPaise(u?: { tin: number; tout: number; cr: number; cw: number }) {
+  if (!u) return 0;
+  const usd = (Number(u.tin) * PRICE.in + Number(u.tout) * PRICE.out + Number(u.cr) * PRICE.cacheRead + Number(u.cw) * PRICE.cacheWrite) / 1e6;
+  return Math.round(usd * USD_INR * 100 * 100) / 100; // paise, 2 decimals
+}
+
 export async function loader({ request }: LoaderFunctionArgs) {
   await requireSuperAdmin(request);
   const today = istToday(), month = `${today.slice(0, 7)}-01`;
@@ -22,6 +31,8 @@ export async function loader({ request }: LoaderFunctionArgs) {
       today: sql<number>`coalesce(sum(${aiUsage.questions}) filter (where ${aiUsage.day} = ${today}::date), 0)::int`,
       month: sql<number>`coalesce(sum(${aiUsage.questions}), 0)::int`,
       tokens: sql<number>`coalesce(sum(${aiUsage.tokensIn} + ${aiUsage.tokensOut} + ${aiUsage.cacheRead} + ${aiUsage.cacheWrite}), 0)::bigint`,
+      tin: sql<number>`coalesce(sum(${aiUsage.tokensIn}), 0)::bigint`, tout: sql<number>`coalesce(sum(${aiUsage.tokensOut}), 0)::bigint`,
+      cr: sql<number>`coalesce(sum(${aiUsage.cacheRead}), 0)::bigint`, cw: sql<number>`coalesce(sum(${aiUsage.cacheWrite}), 0)::bigint`,
     }).from(aiUsage).where(gte(aiUsage.day, month)).groupBy(aiUsage.storeId),
   ]);
   const byStore = new Map(use.map((u) => [u.storeId, u]));
@@ -36,6 +47,7 @@ export async function loader({ request }: LoaderFunctionArgs) {
       id: r.id, name: r.name, owner: r.owner ?? "", active: r.active,
       on: r.ai?.on ?? fallback.includes(r.id), daily: r.ai?.daily ?? 0, monthly: r.ai?.monthly ?? 0,
       today: byStore.get(r.id)?.today ?? 0, month: byStore.get(r.id)?.month ?? 0, tokens: Number(byStore.get(r.id)?.tokens ?? 0),
+      costPaise: apiCostPaise(byStore.get(r.id)),
     })),
   });
 }
@@ -121,6 +133,7 @@ function Row({ s, res }: { s: S; res: Result | null }) {
         <span className="font-medium">{s.today}</span>{s.daily ? ` / ${s.daily}` : ""} today · <span className="font-medium">{s.month}</span>{s.monthly ? ` / ${s.monthly}` : ""} this month
         {(s.daily || s.monthly) ? <span className="mt-1 block h-1.5 overflow-hidden rounded-full bg-paper-sunk"><span className={`block h-full rounded-full ${bar(s.month, s.monthly) >= 90 || bar(s.today, s.daily) >= 90 ? "bg-[#d92d20]" : "bg-[#1f8f5f]"}`} style={{ width: `${Math.max(bar(s.today, s.daily), bar(s.month, s.monthly))}%` }} /></span> : null}
         {s.tokens ? <span className="block text-[11px] text-ink-faint">{(s.tokens / 1000).toFixed(0)}k tokens this month</span> : null}
+        {s.month > 0 && s.costPaise > 0 ? <span className="block text-[11px] text-ink-faint">API cost ₹{(s.costPaise / 100).toFixed(2)} · <b>₹{(s.costPaise / 100 / s.month).toFixed(3)}</b> per question</span> : null}
       </span>
       <span className="col-span-2 flex items-center justify-end gap-2 md:col-span-1">
         <button className="btn-primary h-8 px-3 text-[12.5px]" disabled={busy}>{busy ? "Saving…" : "Save"}</button>
