@@ -136,6 +136,11 @@ export async function pnl(store: Store, range: Range, opts: { all?: boolean } = 
   // Salaries day by day from each member's salary history, this store's share only
   const salaryPaise = team.book ? Math.round(team.list.reduce((a, m) => a + salaryFor(team.book!, m.id, range.since, range.until) * m.share, 0)) : 0;
   const incentivePaise = [...inc.values()].reduce((a, x) => a + x.paise, 0);
+  // Who it is: each member's pay for the range, the part on this store (split across the stores they work on) and incentive
+  const teamPay = team.book ? team.list.map((m) => {
+    const full = salaryFor(team.book!, m.id, range.since, range.until);
+    return { name: m.name, full, stores: m.stores, salary: Math.round(full * m.share), incentive: inc.get(m.id)?.paise ?? 0 };
+  }).filter((m) => m.salary || m.incentive) : [];
   // Packing: each order's packing type (by its products) and the rates on its ship date. RTO stock back at the warehouse
   // goes out again in a re-pack: the saving (new pack − re-pack) is shared across that packing type's orders.
   const sets = packSets(store);
@@ -191,7 +196,7 @@ export async function pnl(store: Store, range: Range, opts: { all?: boolean } = 
   const nameOf = new Map(team.list.map((m) => [m.id, m.name]));
   return {
     shipped: n, delivered, rto, inTransit: n - delivered - rto, days,
-    revenue, ads: adsPaise, shipping, rtoLoss, growpefy: gp, packing: pack.total, salaries: salaryPaise, incentives: incentivePaise, product: productPaise, profit: revenue - costs,
+    revenue, ads: adsPaise, shipping, rtoLoss, growpefy: gp, packing: pack.total, salaries: salaryPaise, incentives: incentivePaise, product: productPaise, profit: revenue - costs, teamPay,
     perShipped: { ads: Math.round(adsEach), salary: Math.round(salaryEach), packing: Math.round(packEach), shipping: n ? Math.round(shipping / n) : 0 },
     pack: { ...pack, sets },
     adsError: store.metaAdAccountId ? spend?.error ?? null : "Connect Meta ads to include ad spend.",
@@ -214,7 +219,9 @@ export async function codIncoming(store: Store) {
   const byDay = new Map<string, { day: string; paise: number; orders: number }>();
   for (const r of rows) {
     if (!r.at) continue;
-    const due = addDays(ist(r.at), cycle);
+    // The courier pays nothing on Sunday: what falls on Sunday comes on Monday (Friday's and Saturday's together)
+    let due = addDays(ist(r.at), cycle);
+    if (new Date(`${due}T12:00:00Z`).getUTCDay() === 0) due = addDays(due, 1);
     if (due < today) continue;
     const b = byDay.get(due) ?? { day: due, paise: 0, orders: 0 };
     b.paise += codAmount({ paymentMethod: r.method, total: r.total, advance: r.advance } as Parameters<typeof codAmount>[0]); b.orders++;

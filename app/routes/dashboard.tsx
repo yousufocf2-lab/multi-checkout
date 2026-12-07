@@ -612,8 +612,8 @@ function AccountMenu({ stores, current, here, isAdmin, viewer }: { stores: Store
   return (
     <div className="account-trigger relative border-t p-2" ref={ref}>
       {viewer.pay && (
-        <div className="mb-1.5 rounded-lg bg-white/[.06] px-2.5 py-2" title="Your pay this month, set by your manager">
-          <p className="text-[10.5px] uppercase tracking-wide text-[#8a8a8a]">My pay this month</p>
+        <div className="mb-1.5 rounded-lg bg-white/[.06] px-2.5 py-2" title="Your monthly salary, set by your manager (what you have earned so far is on the card at the top)">
+          <p className="text-[10.5px] uppercase tracking-wide text-[#8a8a8a]">Monthly salary</p>
           <p className="num text-[13px] font-semibold text-white">₹{(viewer.pay.salary / 100).toLocaleString("en-IN")}{viewer.pay.incentive > 0 && <span className="text-[#2dd496]"> + ₹{Math.round(viewer.pay.incentive / 100).toLocaleString("en-IN")} incentive</span>}</p>
         </div>
       )}

@@ -268,6 +268,30 @@ function Funnel({ d }: { d: LD }) {
   );
 }
 
+/** Team pay by person: hover (or tap) the Team pay line. */
+function TeamTip({ team }: { team: { name: string; full: number; stores: number; salary: number; incentive: number }[] }) {
+  const total = team.reduce((a, m) => a + m.salary + m.incentive, 0);
+  return (
+    <div className="pointer-events-none absolute bottom-full left-0 z-30 mb-2 hidden w-[min(380px,90vw)] rounded-xl bg-[#101828] p-3 text-[12.5px] text-white shadow-xl group-hover:block group-focus:block">
+      <p className="mb-2 font-semibold">Team pay on this store</p>
+      <table className="w-full">
+        <thead><tr className="text-[11px] text-white/60"><th className="pb-1 text-left font-medium">Name</th><th className="pb-1 text-right font-medium">Salary</th><th className="pb-1 text-right font-medium">Incentive</th><th className="pb-1 text-right font-medium">Total</th></tr></thead>
+        <tbody>
+          {team.map((m) => (
+            <tr key={m.name} className="border-t border-white/10">
+              <td className="py-1 pr-2">{m.name}{m.stores > 1 && <span className="block text-[10.5px] text-white/55">{rp(m.full)} earned · split over {m.stores} stores</span>}</td>
+              <td className="num py-1 text-right">{rp(m.salary)}</td>
+              <td className="num py-1 text-right">{m.incentive ? rp(m.incentive) : "–"}</td>
+              <td className="num py-1 text-right font-semibold">{rp(m.salary + m.incentive)}</td>
+            </tr>
+          ))}
+          <tr className="border-t border-white/25 font-semibold"><td className="pt-1.5">Total</td><td /><td /><td className="num pt-1.5 text-right">{rp(total)}</td></tr>
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
 function Breakdown({ d }: { d: LD }) {
   const p = d.pnl;
   const rows = [
@@ -276,19 +300,20 @@ function Breakdown({ d }: { d: LD }) {
     { l: "Ads", v: -p.ads, c: "#2e90fa" },
     { l: "Shipping & RTO", v: -p.shipping, c: "#f79009" },
     { l: "Packing", v: -p.packing, c: "#b54708" },
-    { l: "Team pay", v: -(p.salaries + p.incentives), c: "#7a5af8" },
+    { l: "Team pay", v: -(p.salaries + p.incentives), c: "#7a5af8", team: p.teamPay },
     { l: "Growpefy", v: -p.growpefy.total, c: "#0e9384",
       sub: [["Subscription", p.growpefy.subscription], ["Sale fees", p.growpefy.saleFees], ["WhatsApp & Wai", p.growpefy.whatsapp], ["OTP", p.growpefy.otp], ["Server (Railway)", p.growpefy.hosting]].filter(([, v]) => (v as number) > 0).map(([k, v]) => `${k} ${rp(v as number)}`).join(" · ") },
-  ] as { l: string; v: number; c: string; sub?: string }[];
+  ] as { l: string; v: number; c: string; sub?: string; team?: { name: string; full: number; stores: number; salary: number; incentive: number }[] }[];
   const max = Math.max(1, ...rows.map((r) => Math.abs(r.v)), Math.abs(p.profit));
   return (
     <section className="panel rise p-4 sm:p-5" style={{ animationDelay: "300ms" }}>
       <h2 className="mb-4 text-[15px] font-semibold">Where the money went</h2>
       <ul className="space-y-3.5">
         {rows.map((r, i) => (
-          <li key={r.l} className="bar-row">
+          <li key={r.l} className={`bar-row ${r.team?.length ? "group relative cursor-help" : ""}`} tabIndex={r.team?.length ? 0 : undefined}>
+            {r.team && r.team.length > 0 && <TeamTip team={r.team} />}
             <div className="mb-1.5 flex items-baseline justify-between gap-3 text-[13px]">
-              <span className="text-ink-soft">{r.l}{i > 0 && p.revenue > 0 && Math.abs(r.v) > 0 && <span className="ml-1.5 text-[11.5px] text-ink-faint">{Math.round((Math.abs(r.v) / p.revenue) * 100)}%</span>}</span>
+              <span className="text-ink-soft">{r.l}{r.team?.length ? <span className="ml-1 text-[11px] text-ink-faint underline decoration-dotted">who?</span> : null}{i > 0 && p.revenue > 0 && Math.abs(r.v) > 0 && <span className="ml-1.5 text-[11.5px] text-ink-faint">{Math.round((Math.abs(r.v) / p.revenue) * 100)}%</span>}</span>
               <span className={`num font-semibold ${r.v < 0 ? "text-ink-soft" : ""}`}>{r.v < 0 ? "−" : ""}{rp(Math.abs(r.v))}</span>
             </div>
             {r.sub && <p className="-mt-1 mb-1.5 text-[11.5px] text-ink-faint">{r.sub}</p>}
