@@ -10,7 +10,7 @@ import { mapStatusText } from "./couriers/common.server";
 import { stateName } from "./states";
 import { shipDayFor } from "./delivery-window";
 import { codAmount } from "./store-fulfil.server";
-import { ruleAllows, shipRuleOf, type ShipRule } from "./ship-rule";
+import { ruleAllows, shipRuleOf, shipTimeReached, type ShipRule } from "./ship-rule";
 import { accountForOrder } from "./logistics.server";
 
 const RETRY_MS = 30 * 60_000; // a failed booking is tried again after 30 minutes
@@ -34,9 +34,11 @@ export function heldForLater(o: Pick<Order, "deliverOn" | "customer">) {
 function readyToBook(store: Store, o: Order) {
   if (shipsNothing(o)) return false;
   if (heldForLater(o)) return false;
-  if (o.standInFor && o.callStatus !== "confirmed") return false; // routing stand-in: only after a caller confirms it
+  if (o.standInFor && o.callStatus !== "confirmed" && o.confirmStatus !== "confirmed") return false; // routing stand-in: only once confirmed
   if (Date.now() - o.createdAt.getTime() < WAIT_MS) return false;
-  return ruleAllows(shipRuleOf(store), o);
+  const rule = shipRuleOf(store);
+  if (!shipTimeReached(rule)) return false; // the store ships once a day at its chosen time
+  return ruleAllows(rule, o);
 }
 
 const variantNum = (id: string) => Number(id.replace(/^gp:/, ""));
@@ -183,7 +185,8 @@ export async function shipNowIfReady(storeId: number, orderId: string) {
   const [o] = await db.select().from(orders).where(and(eq(orders.id, orderId), eq(orders.storeId, store.id))).limit(1);
   if (!o || !["paid", "cod_placed"].includes(o.status) || !o.shopifyOrderId?.startsWith("gp:") || o.awb || o.courierRef) return;
   if (o.shipBookAt && o.shipBookAt.getTime() > Date.now() - RETRY_MS) return; // being booked or waiting to retry
-  if (shipsNothing(o) || !ruleAllows(shipRuleOf(store), o)) return; // confirmed orders don't wait the 10 minutes
+  if (shipsNothing(o) || heldForLater(o) || !shipTimeReached(shipRuleOf(store)) || !ruleAllows(shipRuleOf(store), o)) return; // confirmed orders don't wait the 10 minutes (but do wait for the store's shipping time)
+  if (o.standInFor && o.callStatus !== "confirmed" && o.confirmStatus !== "confirmed") return;
   const couriers = (await db.select().from(courierAccounts).where(and(eq(courierAccounts.storeId, store.id), inArray(courierAccounts.courier, BOOKS), eq(courierAccounts.status, "connected"), eq(courierAccounts.autoShip, true)))
     .orderBy(asc(courierAccounts.priority), asc(courierAccounts.createdAt)))
     .filter(bookable);

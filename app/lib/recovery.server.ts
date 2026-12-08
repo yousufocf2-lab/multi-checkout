@@ -64,6 +64,16 @@ export async function sendRecovery(store: Store, s: SessionRow, step: number) {
     if (!claimed) return false;
     const c = s.customer ?? {};
     const phone = String(c.phone);
+    // The Place order / Cancel order message (photo, product, amount), once Meta approved it
+    const rec = await import("./cart-whatsapp.server").then((x) => x.sendCartRecover(store, s)).catch(() => null);
+    if (rec) {
+      if ("error" in rec) { console.error(`[recovery] ${s.id}:`, rec.error); return false; }
+      await db.update(checkoutSessions).set({ recoverySent: step + 1, recoveryAt: new Date() }).where(eq(checkoutSessions.id, s.id));
+      const tx = await chargeUsage(store.id, "wa_recovery", `rec:${s.id}:${step + 1}`, `Abandoned cart · message ${step + 1}`);
+      await logOutbound(store.id, phone, { kind: "template", waMessageId: rec.id, chargedPaise: tx?.chargedPaise ?? 0, name: [c.firstName, c.lastName].filter(Boolean).join(" "),
+        body: `Abandoned cart · ${itemsText(s)}\n[🛒 Place order]  [❌ Cancel order]` }).catch(() => {});
+      return true;
+    }
     const res = await fetch(`https://graph.facebook.com/v21.0/${m.waPhoneNumberId}/messages`, {
       method: "POST",
       headers: { Authorization: `Bearer ${m.waToken}`, "Content-Type": "application/json" },

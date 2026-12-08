@@ -6,9 +6,8 @@
 //   upset, asks for a return/refund, keeps going off-topic or repeats the same question. Wai then stays quiet in that
 //   chat until the person marks it done in the inbox. Wai also stays quiet for 2 hours after a person replies.
 // - Only inside the customer's 24-hour window (replies to their message), so Meta charges nothing for the replies.
-import { countsForCustomer } from "./stand-in.server";
 import { and, desc, eq, inArray, sql } from "drizzle-orm";
-import { catalogItems, catalogVariants, db, orders, stores, waConversations, waMessages, type ConvAi, type Store, type WaAi } from "~/db.server";
+import { catalogItems, catalogVariants, checkoutSessions, db, orders, stores, waConversations, waMessages, type ConvAi, type Store, type WaAi } from "~/db.server";
 import { aiModel, aiReady } from "./ai.server";
 import { recordAiUsage } from "./ai-usage.server";
 import { logOutbound, sendGrowpefy } from "./inbox.server";
@@ -17,6 +16,7 @@ import { waApproved } from "./rto.server";
 import { ownConnected, postOwn, waTo } from "./wa-own.server";
 import { deliveryWindow } from "./delivery-window";
 import { requestAddressChange } from "./address-request.server";
+import { missingFields, saveCheckoutDetails } from "./cart-whatsapp.server";
 import { waiOwnerRules } from "./inbox-rules.server";
 import { WA_SLOTS, type WaMediaItem } from "./wa-media";
 import { chargeUsage } from "./wallet.server";
@@ -77,6 +77,21 @@ const TOOLS = [
     name: "send_pay_link",
     description: "When a customer with a Cash-on-delivery order agrees to convert it to prepaid: makes the pay-now link for their Cash-on-delivery order (not shipped yet). Returns the link and the new amount; put the link in your reply. When they pay, the same order becomes paid at the lower amount.",
     input_schema: { type: "object", properties: { order: { type: "string", description: "The order number from THIS CUSTOMER'S ORDERS (optional if they have only one open COD order)" } } },
+  },
+  {
+    name: "save_checkout_details",
+    description: "Only while PLACING THEIR ORDER: saves the details the customer just gave (clean values only) and places the order once nothing is missing.",
+    input_schema: {
+      type: "object",
+      properties: {
+        name: { type: "string", description: "Full name, properly capitalised, no filler words" },
+        address: { type: "string", description: "House / street / area line only (no pincode, city or landmark), no filler words" },
+        landmark: { type: "string", description: "e.g. 'Near Jhala Kasb'" },
+        pincode: { type: "string", description: "6 digits" },
+        city: { type: "string", description: "City / district" },
+        state: { type: "string", description: "State name" },
+      },
+    },
   },
   {
     name: "address_change",
@@ -224,7 +239,7 @@ function trackLink(store: Store, awb: string) {
 
 async function ordersFor(store: Store, phone: string) {
   const rows = await db.select().from(orders)
-    .where(and(eq(orders.storeId, store.id), sql`right(regexp_replace(${orders.customer}->>'phone', '\\D', '', 'g'), 10) = ${phone.slice(-10)}`, countsForCustomer()))
+    .where(and(eq(orders.storeId, store.id), sql`right(regexp_replace(${orders.customer}->>'phone', '\\D', '', 'g'), 10) = ${phone.slice(-10)}`))
     .orderBy(desc(orders.createdAt)).limit(5);
   const d = (x: Date | string | null | undefined) => (x ? new Date(x).toLocaleDateString("en-IN", { timeZone: "Asia/Kolkata", weekday: "short", day: "numeric", month: "short" }) : null);
   const t = (x: string | null | undefined) => (x ? new Date(x).toLocaleString("en-IN", { timeZone: "Asia/Kolkata", day: "numeric", month: "short", hour: "numeric", minute: "2-digit" }) : null);
@@ -268,7 +283,7 @@ async function newOrderStatus(store: Store, phone: string) {
   const group = await import("./store-connect.server").then((m) => m.groupFor(store.id)).catch(() => null);
   const ids = [...new Set([store.id, ...(group?.storeIds ?? [])])];
   const rows = await db.select({ storeId: orders.storeId, status: orders.status, ship: orders.shipStatus, cancelledAt: orders.cancelledAt, createdAt: orders.createdAt })
-    .from(orders).where(and(inArray(orders.storeId, ids), sql`right(regexp_replace(coalesce(${orders.customer}->>'phone', ''), '\\D', '', 'g'), 10) = ${p}`, countsForCustomer()))
+    .from(orders).where(and(inArray(orders.storeId, ids), sql`right(regexp_replace(coalesce(${orders.customer}->>'phone', ''), '\\D', '', 'g'), 10) = ${p}`))
     .orderBy(desc(orders.createdAt)).limit(10);
   const open = rows.find((o) => !o.cancelledAt && ["paid", "cod_placed"].includes(o.status) && !["delivered", "rto", "returned", "cancelled", "rto_transit"].includes(String(o.ship ?? "")));
   if (open) return { allowed: false, why: open.storeId === store.id ? "they already have an order that is open (see ORDERS)" : "they already have an open order with us" };
@@ -478,7 +493,20 @@ async function replyWithAi(storeId: number, convId: number, waMessageId: string)
   }
 
   const [products, myOrders, canOrder] = await Promise.all([productsFor(store), ordersFor(store, conv.phone), newOrderStatus(store, conv.phone).catch(() => ({ allowed: true, why: "" }))]);
-  const system = systemPrompt(store, cfg.info, products, myOrders, conv.name, canOrder, await waiOwnerRules(store.id).catch(() => ""));
+  let system = systemPrompt(store, cfg.info, products, myOrders, conv.name, canOrder, await waiOwnerRules(store.id).catch(() => ""));
+  // The customer tapped "Place order" on an abandoned checkout and some details are missing: collect them first
+  const collect = conv.ai?.collect;
+  if (collect && Date.now() - Date.parse(collect.at) < 48 * 3600_000) {
+    const [sess] = await db.select({ customer: checkoutSessions.customer }).from(checkoutSessions).where(eq(checkoutSessions.id, collect.sessionId)).limit(1);
+    const need = sess ? missingFields(sess.customer) : [];
+    if (need.length) system += `
+
+PLACING THEIR ORDER (most important right now)
+The customer tapped "Place order" on their unfinished checkout. To place it we still need: ${need.join(", ")}.
+- Ask for ONE missing thing at a time, in short polite Hinglish ("Kripya apna naam bataiye." / "Kripya apna poora address bataiye.").
+- When they answer, call save_checkout_details with ONLY the clean value: no filler like "bhai", "sir", "mera naam hai", "address hai", "ji". E.g. "mera naam Rakesh kumar hai bhai" → name "Rakesh Kumar"; "bhai address hai .. Katiya tola House number 15 near Jhala Kasb , 242001 , Shahjahanpur" → address "House No. 15, Katiya Tola", landmark "Near Jhala Kasb", pincode "242001", city "Shahjahanpur". Fill every field you can from one answer.
+- The tool tells you what is still missing (ask the next one) or that the order is placed (tell them the order number and amount, Cash on Delivery). Don't send product links now.`;
+  }
   // Chat so far (oldest first), merged into alternating turns
   const turns: Msg[] = [];
   for (const m of [...recent].reverse()) {
@@ -536,6 +564,9 @@ async function replyWithAi(storeId: number, convId: number, waMessageId: string)
           res = await lookupOrder(store, String(c.input.order_number ?? ""));
         } else if (c.name === "send_pay_link") {
           res = await prepayLink(store, conv.phone, String(c.input.order ?? ""));
+        } else if (c.name === "save_checkout_details") {
+          const [cur] = await db.select({ ai: waConversations.ai }).from(waConversations).where(eq(waConversations.id, conv.id)).limit(1);
+          res = cur?.ai?.collect ? await saveCheckoutDetails(store, conv.phone, cur.ai.collect.sessionId, c.input) : { error: "No order is being placed right now." };
         } else if (c.name === "address_change") {
           res = await requestAddressChange(store, conv.phone, conv.id, c.input as { order?: string; request?: string; change?: Record<string, unknown> });
         } else if (c.name === "tell_team") {
@@ -602,6 +633,10 @@ export async function previewWaAi(store: Store, history: { role: "user" | "assis
         const m = p?.media.find((x) => x.key === String(c.input.media));
         actions.push(m ? `Would send ${m.type}: ${m.name} (${p!.title.split("|")[0].trim()})` : "Wanted to send a photo/video that isn't uploaded");
         return { type: "tool_result", tool_use_id: c.id, content: JSON.stringify(m ? { ok: true } : { error: "That media isn't uploaded for this product. Tell the customer the team will send it, and call handoff." }) };
+      }
+      if (c.name === "save_checkout_details") {
+        actions.push(`Would save the customer's details: ${Object.entries(c.input).map(([k, v]) => `${k}: ${String(v)}`).join(", ")}`);
+        return { type: "tool_result", tool_use_id: c.id, content: JSON.stringify({ placed: true, order: "#TEST", amount: "₹1,899" }) };
       }
       if (c.name === "address_change") {
         const ch = (c.input.change ?? {}) as Record<string, string>;

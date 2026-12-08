@@ -49,8 +49,10 @@ export async function makeStandIn(source: Store, routed: Order) {
         items: lines, subtotal, paymentDiscount: 0, couponDiscount: 0, offerDiscount: 0, shipping: 0, total: subtotal, paymentFee: 0, tip: 0, advance: 0,
         tracking: s.tracking ?? {}, standInFor: routed.id, createdAt: at, updatedAt: at,
       }).returning();
-      // Its order number, like every order of the store (nothing else from finalizeOrder: no messages, events or fees)
-      await pushToShopify(source, o);
+      // Its order number, like every order of the store (nothing else from finalizeOrder: no Meta event or fee)
+      const named = await pushToShopify(source, o);
+      // The customer is asked on WhatsApp whether to send it (Confirm / Cancel)
+      void import("./cart-whatsapp.server").then((m) => m.sendPermissionAsk(source, named ?? o));
       console.log(`[stand-in] store ${source.id}: order ${o.id} from abandoned ${s.id} for routed ${routed.id}`);
       return;
     }
@@ -61,4 +63,4 @@ export async function makeStandIn(source: Store, routed: Order) {
 }
 
 /** Orders that count for the customer (Wai, linked-store checks, alerts): a stand-in only once a caller confirmed it. */
-export const countsForCustomer = () => sql`(${orders.standInFor} is null or ${orders.callStatus} = 'confirmed')`;
+export const countsForCustomer = () => sql`(${orders.standInFor} is null or ${orders.callStatus} = 'confirmed' or ${orders.confirmStatus} = 'confirmed')`;

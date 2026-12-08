@@ -173,7 +173,7 @@ export async function runOrderAlerts(now = new Date()) {
       const since = new Date(Math.max(new Date(cfg.since).getTime(), now.getTime() - 20 * 86400_000));
       const rows = await db.select().from(orders)
         .where(and(eq(orders.storeId, store.id), gte(orders.createdAt, since), ne(orders.status, "cancelled"), isNull(orders.cancelledAt),
-          sql`(${orders.standInFor} is null or ${orders.callStatus} = 'confirmed')`))
+          sql`(${orders.standInFor} is null or ${orders.callStatus} = 'confirmed' or ${orders.confirmStatus} = 'confirmed')`))
         .limit(2000);
       let sent = 0;
       for (const o of rows) {

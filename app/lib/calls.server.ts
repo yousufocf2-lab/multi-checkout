@@ -1,5 +1,6 @@
 // Calling team: employees who phone customers to confirm orders. New orders are shared out round-robin;
 // each caller sees full details (with the mobile number) only for their own orders, and a summary of teammates' work.
+import { recordOrderForCod } from "./cod.server";
 import { riskFor } from "./risk.server";
 import { OUTSOURCE_TAG } from "./order-route";
 import { and, asc, desc, eq, gte, inArray, isNull, lt, or, sql, type SQL } from "drizzle-orm";
@@ -251,6 +252,8 @@ export async function recordCall(store: Store, orderId: string, me: number | nul
   });
   if (!saved.order) return { error: saved.error! };
   const o = saved.order;
+  // A routing stand-in confirmed on the call is a real order from now: COD wait time and blocks start
+  if (act.kind === "confirmed" && o.standInFor) await recordOrderForCod(store.id, o.customer.phone, "cod").catch(() => {});
   // Cancelled on the call: Wai stops replying to this customer until someone turns it back on
   if (act.kind === "cancelled") await stopWaiForCancel(store.id, o.customer?.phone).catch((e) => console.error("[calls] wai stop", e instanceof Error ? e.message : e));
   // A COD order cancelled on the call is cancelled for real (shipment stopped, stock back). Paid orders stay for the owner to refund.

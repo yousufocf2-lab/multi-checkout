@@ -1,3 +1,4 @@
+import { recordOrderForCod } from "./cod.server";
 import { and, count, desc, eq, gt, inArray, isNotNull, isNull, or } from "drizzle-orm";
 import crypto from "node:crypto";
 import { blockedCustomers, checkoutOtps, db, orders, stores, walletTransactions, type MessagingSettings, type Order, type Store } from "~/db.server";
@@ -368,6 +369,7 @@ export async function sendOrderConfirmation(store: Store, order: Order) {
     if (!(order.paymentMethod === "prepaid" ? store.confirmWaPrepaid : store.confirmWaCod)) return;
     if (order.status !== "paid" && order.status !== "cod_placed") return;
     if (order.callStatus === "confirmed") return; // placed and confirmed on a call (abandoned checkout): nothing to ask
+    if (order.confirmStatus === "confirmed") return; // the customer already said yes (Place order on WhatsApp)
     const phone = order.customer.phone;
     if (!/^[6-9]\d{9}$/.test(phone)) return;
     const m = await messaging();
@@ -515,6 +517,8 @@ export async function handleWhatsappReply(msg: WaMessage) {
   }
 
   await db.update(orders).set({ confirmStatus: status, confirmAt: new Date(), updatedAt: new Date() }).where(eq(orders.id, row.id));
+  // A routing stand-in confirmed by the customer is a real order from now: COD wait time and blocks start
+  if (status === "confirmed" && row.standInFor) await recordOrderForCod(row.storeId, row.customer.phone, "cod").catch(() => {});
   // Confirmed on WhatsApp: book it now if the store ships WhatsApp-confirmed orders (the shipping rule decides)
   if (status === "confirmed") void import("./auto-ship.server").then((m) => m.shipNowIfReady(row.storeId, row.id)).catch((e) => console.error("[auto-ship] now", e));
   // Website order already booked with Delhivery: cancel that shipment too

@@ -5,7 +5,16 @@ export type ShipRule = {
   mode: "off" | "all" | "confirmed"; // off = ship by hand from Orders; all = every order; confirmed = only confirmed orders
   by: "whatsapp" | "team" | "either"; // with "confirmed": who confirms (customer on WhatsApp, the calling team, or either)
   prepaidNow: boolean; // prepaid orders ship right away, without any confirmation
+  at?: string | null; // "22:00": orders go to the courier once a day at this time (India time); empty = as soon as they're ready
 };
+
+/** Is it the store's shipping time yet today? (no time set: always) */
+export function shipTimeReached(rule: ShipRule, now = new Date()) {
+  if (!rule.at) return true;
+  const ist = new Date(now.getTime() + 5.5 * 3600_000);
+  const hm = `${String(ist.getUTCHours()).padStart(2, "0")}:${String(ist.getUTCMinutes()).padStart(2, "0")}`;
+  return hm >= rule.at;
+}
 
 /** The store's rule; stores from before rules existed keep their old behaviour (WhatsApp confirmation if it was on). */
 export function shipRuleOf(store: Pick<Store, "shipRule" | "autoShip" | "confirmEnabled" | "confirmWhatsapp" | "confirmWaCod">): ShipRule {
@@ -20,6 +29,7 @@ export function cleanShipRule(v: Partial<ShipRule>): ShipRule {
     mode: v.mode === "off" || v.mode === "confirmed" ? v.mode : "all",
     by: v.by === "team" || v.by === "either" ? v.by : "whatsapp",
     prepaidNow: Boolean(v.prepaidNow),
+    at: typeof v.at === "string" && /^([01]\d|2[0-3]):[0-5]\d$/.test(v.at) ? v.at : null,
   };
 }
 

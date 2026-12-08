@@ -107,7 +107,7 @@ export async function action({ request, params }: ActionFunctionArgs) {
     return json<R>({ ok: `Synced. ${r.linked} new shipment${r.linked === 1 ? "" : "s"} found, ${r.updated} status update${r.updated === 1 ? "" : "s"}.`, error: null });
   }
   if (intent === "shipRule") {
-    const rule = cleanShipRule({ mode: String(fd.get("mode")) as ShipRule["mode"], by: String(fd.get("by")) as ShipRule["by"], prepaidNow: fd.get("prepaidNow") === "on" });
+    const rule = cleanShipRule({ mode: String(fd.get("mode")) as ShipRule["mode"], by: String(fd.get("by")) as ShipRule["by"], prepaidNow: fd.get("prepaidNow") === "on", at: fd.get("when") === "at" ? String(fd.get("at") ?? "") : null });
     await db.update(stores).set({ shipRule: rule, autoShip: rule.mode !== "off" }).where(eq(stores.id, store.id));
     return json<R>({ ok: "Shipping rules saved.", error: null });
   }
@@ -977,7 +977,9 @@ function ShipRules({ d }: { d: D }) {
   const [mode, setMode] = useState(d.rule.mode);
   const [by, setBy] = useState(d.rule.by);
   const [prepaidNow, setPrepaidNow] = useState(d.rule.prepaidNow);
-  const dirty = mode !== d.rule.mode || by !== d.rule.by || prepaidNow !== d.rule.prepaidNow;
+  const [when, setWhen] = useState<"now" | "at">(d.rule.at ? "at" : "now");
+  const [at, setAt] = useState(d.rule.at ?? "22:00");
+  const dirty = mode !== d.rule.mode || by !== d.rule.by || prepaidNow !== d.rule.prepaidNow || (when === "at" ? at : null) !== (d.rule.at ?? null);
   const base = storePath(d.storeId);
   return (
     <section>
@@ -1012,6 +1014,15 @@ function ShipRules({ d }: { d: D }) {
             </label>
           </div>
         ) : <><input type="hidden" name="by" value={by} />{prepaidNow && <input type="hidden" name="prepaidNow" value="on" />}</>}
+        {mode !== "off" && (
+          <div className="space-y-2 rounded-xl p-3 shadow-[inset_0_0_0_1px_#e3e3e3]">
+            <p className="text-[13px] font-semibold">When they go to the courier</p>
+            <label className="flex cursor-pointer items-center gap-2 text-[12.5px]"><input type="radio" name="when" value="now" checked={when === "now"} onChange={() => setWhen("now")} className="h-3.5 w-3.5 accent-[#0B5D4B]" />As soon as they're ready (confirmed)</label>
+            <label className="flex cursor-pointer flex-wrap items-center gap-2 text-[12.5px]"><input type="radio" name="when" value="at" checked={when === "at"} onChange={() => setWhen("at")} className="h-3.5 w-3.5 accent-[#0B5D4B]" />Once a day at
+              <input type="time" name="at" value={at} onChange={(e) => { setAt(e.target.value); setWhen("at"); }} className="input h-8 w-28 text-[12.5px]" />
+              <span className="text-ink-faint">all orders ready by then are booked together (India time)</span></label>
+          </div>
+        )}
         <div className="flex flex-wrap items-center justify-between gap-3">
           <p className="flex items-center gap-1.5 text-[12px] text-ink-faint"><Icon name="shield" className="h-3.5 w-3.5" />Orders cancelled on WhatsApp or by your calling team are never shipped.</p>
           <SubmitButton intent="shipRule" className="btn-primary btn h-8" busyText="Saving" disabled={!dirty}>Save rules</SubmitButton>

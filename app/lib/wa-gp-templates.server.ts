@@ -6,7 +6,7 @@ import type { Store } from "~/db.server";
 import { ownToken } from "./wa-own.server";
 
 const GRAPH = "https://graph.facebook.com/v23.0";
-export const GP_T = { ask: "gp_order_confirm_ask", confirmed: "gp_order_confirmed", shipped: "gp_order_shipped", city: "gp_order_in_city", ofd: "gp_out_for_delivery", check: "gp_ofd_check" } as const;
+export const GP_T = { ask: "gp_order_confirm_ask", confirmed: "gp_order_confirmed", shipped: "gp_order_shipped", city: "gp_order_in_city", ofd: "gp_out_for_delivery", check: "gp_ofd_check", permission: "gp_order_permission", recover: "gp_cart_recover" } as const;
 export const GP_LANG = "en";
 const CHECK = ["Parcel mil gaya", "Delivery boy ka call aaya", "Koi call nahi aaya", "Delivery boy ne mana kiya", "Kahin aur bula raha hai"];
 const TRACK = (base: string) => ({ type: "URL", text: "Track order", url: `${base}/t/{{1}}`, example: [`${base}/t/47132810037936`] });
@@ -33,6 +33,16 @@ function defs(base: string, handle: string) {
       body("Hi {{1}}, aapka {{2}} aaj delivery ke liye nikal chuka hai 🛵\n\nOrder: {{3}}\nPayment: {{4}}\n\nKripya phone on rakhein, delivery partner aapko call karega.\n\n{{5}} team ki taraf se, shukriya!",
         ["Rahul", "CiberModa AI-Core Smartwatch", "#FP1042", "₹1,899 cash ya UPI se delivery par", "Fusion Prime"]),
       { type: "BUTTONS", buttons: [TRACK(base)] }] },
+    // An order made for a customer who stopped at checkout: ask before sending it
+    { name: GP_T.permission, components: [img,
+      body("Hi {{1}}, aap {{2}} ka order karte karte ruk gaye the. Hamare system ne aapka ye order place kar diya hai.\n\nOrder: {{3}}\nAmount: {{4}} (Cash on Delivery)\n\nPar ise aapko bhejne ke liye aapki anumati chahiye. Kya aap is order ko confirm karte hain?\n\n{{5}} team ki taraf se, shukriya!",
+        ["Rahul", "CiberModa AI-Core Smartwatch", "#FP1042", "₹1,899", "Fusion Prime"]),
+      { type: "BUTTONS", buttons: [{ type: "QUICK_REPLY", text: "Confirm order" }, { type: "QUICK_REPLY", text: "Cancel order" }] }] },
+    // Checkout left without ordering: place it with one tap
+    { name: GP_T.recover, components: [img,
+      body("Hi {{1}}, aap {{2}} order kar rahe the, par kisi karan se aapka ye order place nahi ho paaya.\n\nAmount: {{3}}\n\nKya aap abhi is order ko complete karna chahenge? Neeche Place order dabayein.\n\n{{4}} team ki taraf se, shukriya!",
+        ["Rahul", "CiberModa AI-Core Smartwatch", "₹1,899", "Fusion Prime"]),
+      { type: "BUTTONS", buttons: [{ type: "QUICK_REPLY", text: "Place order" }, { type: "QUICK_REPLY", text: "Cancel order" }] }] },
     { name: GP_T.check, components: [
       body("Hi {{1}}, kya aapko aaj aapka order {{2}} mil gaya? Neeche button dabakar batayein, taaki hum turant madad kar sakein.\n\n{{3}} team ki taraf se, shukriya!", ["Rahul", "#FP1042", "Fusion Prime"]),
       { type: "BUTTONS", buttons: CHECK.map((text) => ({ type: "QUICK_REPLY", text })) }] },
@@ -101,6 +111,7 @@ export async function createGpTemplates(wabaId: string, base: string, sampleImag
 // Same five order alerts, named fp_… (what wa-alerts sends on the store's own number), with the store's name written
 // into the text instead of a variable.
 export const OWN_T = { confirmed: "fp_order_confirmed", shipped: "fp_order_shipped", city: "fp_order_in_city", ofd: "fp_out_for_delivery", check: "fp_ofd_check" } as const;
+// (the permission and cart templates go from Growpefy's number only)
 
 function ownDefs(base: string, handle: string, storeName: string) {
   const byGp = new Map(defs(base, handle).map((d) => [d.name, d]));
@@ -149,4 +160,31 @@ export async function createOwnTemplates(store: Store, base: string, sampleImage
     }
   }
   return out;
+}
+
+let approved: { at: number; v: Record<string, string> } | null = null;
+/** Is this gp_ template approved on Growpefy's number? (cached 10 minutes) */
+export async function gpTemplateApproved(name: string) {
+  if (!approved || Date.now() - approved.at > 10 * 60_000) {
+    const m = await messaging();
+    const waba = (m as { waBusinessId?: string }).waBusinessId ?? "";
+    approved = { at: Date.now(), v: waba ? await gpTemplateStatus(waba).catch(() => ({})) : {} };
+  }
+  return (approved.v[name] ?? "").startsWith("APPROVED");
+}
+
+/** On start: sends the gp_ templates that don't exist yet to Meta (once per server start). */
+let ensured = false;
+export async function ensureGpTemplates() {
+  if (ensured) return;
+  ensured = true;
+  try {
+    const m = await messaging();
+    const waba = (m as { waBusinessId?: string }).waBusinessId ?? "";
+    if (!waba || !m.waToken) return;
+    const base = (process.env.APP_URL ?? "").replace(/\/+$/, "");
+    if (!base) return;
+    const r = await createGpTemplates(waba, base, `${base}/wa/signup-welcome.jpg`);
+    console.log(`[gp-templates] ${Object.entries(r).map(([k, v]) => `${k}: ${v}`).join(" · ")}`);
+  } catch (e) { console.error("[gp-templates]", e instanceof Error ? e.message : e); }
 }

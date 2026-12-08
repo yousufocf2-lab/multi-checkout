@@ -1,3 +1,4 @@
+import { handleCartButton } from "~/lib/cart-whatsapp.server";
 import type { ActionFunctionArgs, LoaderFunctionArgs } from "@remix-run/node";
 import { eq } from "drizzle-orm";
 import { db, stores } from "~/db.server";
@@ -50,6 +51,8 @@ export async function action({ request }: ActionFunctionArgs) {
             const payload = (msg as { button?: { payload?: string } }).button?.payload ?? "";
             // Delivery-day check buttons of order alerts sent from Growpefy's number
             if (store && payload.startsWith("ofd:")) await handleCheckReply(store, conv.phone, payload);
+            // Abandoned checkout: Place order / Cancel order
+            else if (payload.startsWith("ac:")) await handleCartButton(payload, String(msg.from ?? ""));
             // Wai answers the store's customer (if the store uses Growpefy's number and turned Wai on)
             else if (store && !payload) queueWaAi(store, conv, String(msg.id ?? ""));
           }
