@@ -834,6 +834,13 @@
       "when": 1798216800000,
       "tag": "0118_old_store_products",
       "breakpoints": true
+    },
+    {
+      "idx": 119,
+      "version": "7",
+      "when": 1798220400000,
+      "tag": "0119_wai_strap_rule",
+      "breakpoints": true
     }
   ]
 }

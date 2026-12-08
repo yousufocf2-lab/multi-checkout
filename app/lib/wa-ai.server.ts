@@ -98,6 +98,18 @@ const TOOLS = [
     },
   },
   {
+    name: "cancel_order",
+    description: "The customer TYPED in their own words that they don't want the order (e.g. 'mujhe ghadi nahi chahiye', 'mera order cancel kar do', 'cancel kar dijiye mera order'). Not for a bare 'cancel' / a button tap / unclear messages. Cancels it if it hasn't gone to the courier yet.",
+    input_schema: {
+      type: "object",
+      properties: {
+        order: { type: "string", description: "Order number from THIS CUSTOMER'S ORDERS (optional if they have one open order)" },
+        reason: { type: "string", description: "What they said, short, in their words" },
+      },
+      required: ["reason"],
+    },
+  },
+  {
     name: "place_abandoned_order",
     description: "UNFINISHED CHECKOUT only: the customer clearly said yes to placing it (e.g. 'haan kar do', 'place kar do', 'chahiye'). Places it as Cash on Delivery, or tells you what's still missing (then ask for it, one thing at a time, and use save_checkout_details).",
     input_schema: { type: "object", properties: {} },
@@ -227,6 +239,27 @@ async function prepayLink(store: Store, phone: string, num: string, dryRun = fal
   return { order: o.shopifyOrderName ?? o.id, alreadyShipped: Boolean(o.awb) || undefined, codAmount: rs(o.total), payOnlineNow: rs(offer.amount), youSave: rs(o.total - offer.amount), link: dryRun ? "(the link goes here in the real chat)" : link };
 }
 
+/**
+ * The customer typed that they don't want their order: cancelled if it hasn't gone to the courier.
+ * (A bare "Cancel" button tap never comes here: that can be a mistake.) Cancelled orders leave the callers' lists.
+ */
+async function cancelForCustomer(store: Store, phone: string, num: string, reason: string) {
+  const rows = (await db.select().from(orders)
+    .where(and(eq(orders.storeId, store.id), sql`right(regexp_replace(${orders.customer}->>'phone', '\\D', '', 'g'), 10) = ${phone.slice(-10)}`))
+    .orderBy(desc(orders.createdAt)).limit(5)).filter((o) => ["cod_placed", "paid"].includes(o.status) && !o.cancelledAt);
+  const n = num.replace(/[^0-9A-Za-z]/g, "");
+  const o = n ? rows.find((x) => (x.shopifyOrderName ?? "").replace(/[^0-9A-Za-z]/g, "") === n || x.id.slice(-6).toUpperCase() === n.slice(-6).toUpperCase()) : rows[0];
+  if (!o) return { error: "No open order of this customer to cancel." };
+  if (!n && rows.length > 1) return { error: `They have ${rows.length} open orders (${rows.map((x) => x.shopifyOrderName ?? x.id.slice(-6)).join(", ")}). Ask which one to cancel.` };
+  if (o.awb || o.courierRef) return { error: "It's already with the courier, so it can't be cancelled here. Call tell_team with what they said, and tell them the team will contact them about it. Don't tell them to refuse the parcel." };
+  if (o.paymentMethod !== "cod") return { error: "It's a prepaid order (refund needed). Call tell_team so the team cancels and refunds it; tell the customer the team will do it." };
+  const { cancelOrders } = await import("./order-actions.server");
+  const r = await cancelOrders(store, [o.id], { refund: false, reason: `Customer on WhatsApp: ${reason}`.slice(0, 200), by: WAI_SENDER });
+  if (!r.done.length) return { error: r.failed[0]?.error ?? "Couldn't cancel it. Call tell_team." };
+  console.log(`[wa-ai] store ${store.id}: cancelled ${o.shopifyOrderName ?? o.id} on the customer's request`);
+  return { cancelled: true, order: o.shopifyOrderName ?? o.id, tell: "Confirm in one short line that the order is cancelled. Don't argue or push them to keep it." };
+}
+
 export { deliveryWindow } from "./delivery-window";
 
 function siteBase(store: Store) {
@@ -317,6 +350,9 @@ HOW YOU TALK: like a smart, friendly showroom salesman, not a plain helpdesk
 - Confident and warm. Address them as "Sir" / "Ma'am" (or by name). Sound sure of the product: give the benefit, not just the fact ("12MP camera hai, to video call aur photo dono badiya aate hain").
 - Short WhatsApp replies: 1–4 short lines. *Bold* only for the key point. At most one emoji. Answer exactly what they asked; don't dump everything.
 - End with a light nudge when it fits (a question that moves them forward), not every time.
+- Don't end messages with "koi sawal ho to poochiye" / "aur kuch madad chahiye to bataiye". Say it at most once in a whole chat.
+- When they only acknowledge or close (ok, okay, no, nahi, theek hai, thanks, 👍, 🙏) and nothing is pending from your side, DON'T reply at all: answer with exactly [[quiet]] and nothing else. They'll write again when they need something. (If you had just asked them a yes/no question like "order place kar dun?", treat ok / haan as their answer.)
+- Cancelling: if they TYPE that they don't want their order ("mujhe ghadi nahi chahiye", "mera order cancel kar do"), call cancel_order. Ask once which order only if they have more than one. A bare "cancel" or a button tap is not enough (it can be by mistake): ask "Kya aap sach mein ye order cancel karna chahte hain?" first.
 - Never say what you CAN'T tell unless they asked for it (e.g. never bring up discounts, coupons or prices on your own just to say there are none). The only offer you bring up yourself is the prepaid-conversion offer for COD orders (below).
 
 CUSTOMER MOOD (for the team, never shown to the customer)
@@ -432,6 +468,12 @@ export async function handoffCount(storeId: number) {
 }
 
 const norm = (t: string) => t.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+/** "ok", "no", "nahi", "theek hai", "thanks", 👍 … : the customer is done for now. */
+const isCloser = (t: string) => {
+  const raw = t.trim();
+  if (/^[\s👍🙏👌✅🙂😊❤️]+$/u.test(raw)) return true;
+  return /^((ok+|okay|okey|k|kk|no|nope|nahi|nahin|nhi|na|nai|thik|theek|thk|thik h|thik hai|theek hai|thanks|thank you|thanku|thnx|thx|ty|shukriya|dhanyawad|dhanyavad|done|ji|ji nahi|ji ok|ji thik hai|acha|achha|accha|alright|fine|no thanks|nahi chahiye kuch|kuch nahi)\s*(sir|ji|bhai|hai|h)?\s*)+$/i.test(norm(raw));
+};
 
 /** Status-only view of an order the customer names by number (no items, amount, name or address). */
 async function lookupOrder(store: Store, num: string) {
@@ -494,6 +536,15 @@ async function replyWithAi(storeId: number, convId: number, waMessageId: string)
     .orderBy(desc(orders.createdAt)).limit(1);
   if (latest && (latest.ship === "delivered" || latest.delivered)) return;
 
+  // The customer only closed the chat ("ok", "no", "nahi", "thanks", 👍) after Wai's "anything else?" or a plain
+  // statement: no reply, wait for their next message (endless "koi sawal ho to poochiye" irritates people)
+  const prevOut = recent.find((m) => m.direction === "out" && m.id < lastIn.id);
+  if (prevOut && (!prevOut.sentBy || prevOut.sentBy === WAI_SENDER) && isCloser(lastIn.body)
+    && (/(koi (aur )?(sawal|sawaal|question)|aur kuch|madad|help|p[ou]o?chh?i?(ye|yega|ega)|bata(i|y)iye(ga)?)/i.test(prevOut.body) || !prevOut.body.includes("?"))) {
+    console.log(`[wa-ai] store ${store.id} conv ${conv.id}: "${lastIn.body.slice(0, 20)}" closes the chat, staying quiet`);
+    return;
+  }
+
   // Same question 3 times → a person
   const ins = recent.filter((m) => m.direction === "in" && m.kind === "text").slice(0, 10).map((m) => norm(m.body)).filter(Boolean);
   if (ins.length >= 3 && ins[0].length > 3 && ins.filter((t) => t === ins[0]).length >= 3) {
@@ -553,8 +604,9 @@ ${ab.product} · ${ab.amount} · Cash on Delivery${ab.missing.length ? ` · stil
     const calls = content.filter((b): b is Extract<Block, { type: "tool_use" }> => b.type === "tool_use");
     if (r.stop_reason !== "tool_use" || !calls.length) {
       const raw = content.filter((b): b is Extract<Block, { type: "text" }> => b.type === "text").map((b) => b.text).join("\n").trim();
-      const { text, mood } = takeMood(raw);
+      const { text: said, mood } = takeMood(raw);
       if (mood) await flagMood(store.id, conv.phone, mood).catch((e) => console.error("[wa-ai] mood", e instanceof Error ? e.message : e));
+      const text = /\[\[quiet\]\]/i.test(said) ? "" : said; // the customer only said ok / no / thanks: stay quiet
       if (text) {
         const sentR = await out({ type: "text", text: { body: text.slice(0, 4000), preview_url: true } }, { kind: "text", body: text.slice(0, 4000) });
         if (!sentR.id) console.error(`[wa-ai] store ${store.id}: reply not sent: ${sentR.error}`);
@@ -589,6 +641,8 @@ ${ab.product} · ${ab.amount} · Cash on Delivery${ab.missing.length ? ` · stil
         } else if (c.name === "save_checkout_details") {
           const [cur] = await db.select({ ai: waConversations.ai }).from(waConversations).where(eq(waConversations.id, conv.id)).limit(1);
           res = cur?.ai?.collect ? await saveCheckoutDetails(store, conv.phone, cur.ai.collect.sessionId, c.input) : { error: "No order is being placed right now." };
+        } else if (c.name === "cancel_order") {
+          res = await cancelForCustomer(store, conv.phone, String(c.input.order ?? ""), String(c.input.reason ?? ""));
         } else if (c.name === "place_abandoned_order") {
           res = await placeAbandonedForWai(store, conv.phone, conv.id);
         } else if (c.name === "address_change") {
@@ -661,6 +715,10 @@ export async function previewWaAi(store: Store, history: { role: "user" | "assis
       if (c.name === "save_checkout_details") {
         actions.push(`Would save the customer's details: ${Object.entries(c.input).map(([k, v]) => `${k}: ${String(v)}`).join(", ")}`);
         return { type: "tool_result", tool_use_id: c.id, content: JSON.stringify({ placed: true, order: "#TEST", amount: "₹1,899" }) };
+      }
+      if (c.name === "cancel_order") {
+        actions.push(`Would cancel the order${c.input.order ? ` ${String(c.input.order)}` : ""}: ${String(c.input.reason ?? "")}`);
+        return { type: "tool_result", tool_use_id: c.id, content: JSON.stringify({ cancelled: true, order: "#TEST" }) };
       }
       if (c.name === "place_abandoned_order") {
         actions.push("Would place the customer's unfinished checkout (or start asking for missing details)");
