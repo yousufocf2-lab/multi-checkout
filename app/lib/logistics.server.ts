@@ -507,10 +507,12 @@ export const PAGE_SIZES = [10, 20, 30, 50, 100] as const;
 export async function shipmentList(storeId: number, opts: { filter: ShipFilter; q: string; page: number; window: DateWindow; per?: number }) {
   const PAGE = (PAGE_SIZES as readonly number[]).includes(opts.per ?? 0) ? opts.per! : 10;
   const q = opts.q.trim().replace(/[%_]/g, "").slice(0, 40);
+  // "Delivered, then RTO": the courier marked it delivered and later turned it into RTO / returned
+  const flipped = sql`(${orders.deliveryFlip} is not null or (${orders.deliveredAt} is not null and ${orders.shipStatus} in ('rto_transit','rto','returned')))`;
   const where = and(
     eq(orders.storeId, storeId), isNotNull(orders.awb),
     inWindow(opts.window),
-    opts.filter !== "all" ? eq(orders.shipStatus, opts.filter) : undefined,
+    opts.filter === "flipped" ? flipped : opts.filter !== "all" ? eq(orders.shipStatus, opts.filter) : undefined,
     q ? or(sql`${orders.awb} ilike ${`%${q}%`}`, sql`${orders.shopifyOrderName} ilike ${`%${q}%`}`, sql`${orders.customer}->>'phone' like ${`%${q}%`}`) : undefined,
   );
   const rows = await db.select({
@@ -519,12 +521,16 @@ export async function shipmentList(storeId: number, opts: { filter: ShipFilter; 
     labelAt: orders.labelPrintedAt, labelBatch: orders.labelBatch, accountId: orders.courierAccountId,
     attempts: orders.ofdAttempts, ndrReason: orders.ndrReason, reattemptAt: orders.reattemptAt,
     shipCost: orders.shipCostPaise, rtoCost: orders.rtoCostPaise, costError: orders.shipCostError,
+    deliveredAt: orders.deliveredAt, flip: orders.deliveryFlip,
   }).from(orders).where(where).orderBy(
     // Out for delivery / NDR: fresh (1st attempt) first, then 2nd, 3rd…
     ...(opts.filter === "ndr" || opts.filter === "out_for_delivery" ? [asc(orders.ofdAttempts)] : []),
     sql`${orders.shipStatusAt} desc nulls last`, sql`${orders.createdAt} desc`).limit(PAGE + 1).offset((Math.max(1, opts.page) - 1) * PAGE);
-  const [t] = await db.select({ n: count() }).from(orders).where(where);
-  return { rows: rows.slice(0, PAGE), hasMore: rows.length > PAGE, total: Number(t?.n ?? 0), per: PAGE };
+  const [[t], [f]] = await Promise.all([
+    db.select({ n: count() }).from(orders).where(where),
+    db.select({ n: count() }).from(orders).where(and(eq(orders.storeId, storeId), isNotNull(orders.awb), inWindow(opts.window), flipped)),
+  ]);
+  return { rows: rows.slice(0, PAGE), hasMore: rows.length > PAGE, total: Number(t?.n ?? 0), per: PAGE, flipped: Number(f?.n ?? 0) };
 }
 
 const SYNC_EVERY_MS = 20 * 60_000;

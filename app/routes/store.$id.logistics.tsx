@@ -77,7 +77,7 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
     summary, activity,
     labels: { ...labels, on: accounts.some((a) => (a.courier === "delhivery" || a.courier === "shiprocket") && a.status === "connected" && !a.creds.viaShopify) },
     performance, byLabel, range, rangeText: rangeLabel(range),
-    shipments: { filter, q, page, per: list.per, total: list.total, hasMore: list.hasMore, rows: list.rows.map((r) => ({ ...r, at: r.at?.toISOString() ?? null, createdAt: r.createdAt.toISOString(), labelAt: r.labelAt?.toISOString() ?? null, reattemptAt: r.reattemptAt?.toISOString() ?? null })) },
+    shipments: { filter, q, page, per: list.per, total: list.total, hasMore: list.hasMore, flipped: list.flipped, rows: list.rows.map((r) => ({ ...r, at: r.at?.toISOString() ?? null, createdAt: r.createdAt.toISOString(), labelAt: r.labelAt?.toISOString() ?? null, reattemptAt: r.reattemptAt?.toISOString() ?? null, deliveredAt: r.deliveredAt?.toISOString() ?? null })) },
   });
 }
 
@@ -809,8 +809,20 @@ function PwOrText({ type, ...rest }: React.InputHTMLAttributes<HTMLInputElement>
   return type === "password" ? <PasswordInput {...rest} /> : <input type={type} {...rest} />;
 }
 
+/** "Delivered 3 Dec → RTO 5 Dec": the courier marked it delivered, then changed it. */
+function FlipNote({ r }: { r: { deliveredAt: string | null; flip: { at?: string; to?: string; raw?: string | null } | null; status: string | null } }) {
+  const back = ["rto_transit", "rto", "returned"].includes(r.status ?? "");
+  if (!r.flip && !(r.deliveredAt && back)) return null;
+  const day = (s?: string | null) => (s ? new Date(s).toLocaleDateString("en-IN", { day: "numeric", month: "short", timeZone: "Asia/Kolkata" }) : "");
+  return (
+    <span className="mt-0.5 block w-fit rounded bg-red-50 px-1.5 py-0.5 text-[11px] font-semibold text-red-700">
+      Delivered{r.deliveredAt ? ` ${day(r.deliveredAt)}` : ""} → {SHIP_STATUS_LABELS[(r.flip?.to ?? r.status) as ShipStatus] ?? r.flip?.to ?? r.status}{r.flip?.at ? ` ${day(r.flip.at)}` : ""}
+    </span>
+  );
+}
+
 const STATUS_DOT: Record<string, string> = { pickup_pending: "bg-slate-400", in_transit: "bg-sky-500", out_for_delivery: "bg-indigo-500", ndr: "bg-orange-500", delivered: "bg-emerald-500", rto_transit: "bg-amber-500", rto: "bg-red-500", returned: "bg-fuchsia-500", cancelled: "bg-slate-400" };
-const FILTER_LABEL: Record<string, string> = { all: "All", pickup_pending: "Ready for pickup", in_transit: "In transit", out_for_delivery: "Out for delivery", ndr: "NDR", delivered: "Delivered", rto_transit: "RTO in transit", rto: "RTO", returned: "Returned", cancelled: "Cancelled" };
+const FILTER_LABEL: Record<string, string> = { all: "All", pickup_pending: "Ready for pickup", in_transit: "In transit", out_for_delivery: "Out for delivery", ndr: "NDR", delivered: "Delivered", flipped: "Delivered → RTO", rto_transit: "RTO in transit", rto: "RTO", returned: "Returned", cancelled: "Cancelled" };
 const PER = [10, 20, 30, 50, 100];
 const when = (iso: string | null) => (iso ? new Date(iso).toLocaleString("en-IN", { timeZone: "Asia/Kolkata", day: "numeric", month: "short", hour: "numeric", minute: "2-digit" }) : "—");
 
@@ -851,7 +863,8 @@ function Shipments({ d, onPackage }: { d: D; onPackage: () => void }) {
         {SHIP_FILTERS.map((f) => (
           <button key={f} type="button" role="tab" aria-selected={sh.filter === f} onClick={() => go({ ship: f === "all" ? null : f, page: null })}
             className={`flex shrink-0 items-center gap-1.5 border-b-2 px-2.5 py-2.5 text-[12.5px] font-medium ${sh.filter === f ? "border-ink text-ink" : "border-transparent text-ink-soft hover:text-ink"}`}>
-            {FILTER_LABEL[f]}{f !== "all" && d.summary[f as ShipStatus] ? <span className="num rounded bg-paper-sunk px-1.5 text-[11px] text-ink-soft">{d.summary[f as ShipStatus]}</span> : null}
+            {FILTER_LABEL[f]}{f === "flipped" ? (sh.flipped ? <span className="num rounded bg-red-100 px-1.5 text-[11px] font-semibold text-red-700">{sh.flipped}</span> : null)
+              : f !== "all" && d.summary[f as ShipStatus] ? <span className="num rounded bg-paper-sunk px-1.5 text-[11px] text-ink-soft">{d.summary[f as ShipStatus]}</span> : null}
           </button>
         ))}
       </div>
@@ -879,6 +892,7 @@ function Shipments({ d, onPackage }: { d: D; onPackage: () => void }) {
               <li key={r.id} className="px-5 py-3">
                 <p className="flex justify-between gap-2 text-[13px]"><span className="num font-semibold">{r.name ?? r.id}</span><span className="flex items-center gap-1.5 font-medium"><span className={`h-1.5 w-1.5 rounded-full ${STATUS_DOT[st] ?? "bg-sky-500"}`} />{SHIP_STATUS_LABELS[st] ?? st}<AttemptBadge n={r.attempts} status={st} /></span></p>
                 {st === "ndr" && r.ndrReason && <p className="text-[11.5px] text-[#b54708]">{r.ndrReason}</p>}
+                <FlipNote r={r} />
                 {ndrMode && canRe(r) && <div className="mt-1.5"><ReattemptButton id={r.id} at={r.reattemptAt} /></div>}
                 <p className="flex justify-between gap-2 text-[12px]"><span className="text-ink-faint">Shipping</span><CostCell r={r} onFix={onPackage} /></p>
                 <p className="truncate text-[12px] text-ink-soft">{r.customer.firstName} {r.customer.lastName} · {r.customer.city} · {r.method === "cod" ? "COD" : r.method === "partial" ? "Partial COD" : "Prepaid"} ₹{Math.round(r.total / 100).toLocaleString("en-IN")}</p>
@@ -902,7 +916,8 @@ function Shipments({ d, onPackage }: { d: D; onPackage: () => void }) {
                     <td className="px-3">{r.customer.firstName} {r.customer.lastName}<span className="block text-[11.5px] text-ink-faint">{r.customer.city} {r.customer.pincode}</span></td>
                     <td className="px-3">{accName2(r.accountId, r.courier)}<span className="block font-mono text-[11px] text-ink-faint">{r.awb}</span></td>
                     <td className="px-3"><span className="inline-flex flex-wrap items-center gap-1.5 font-medium"><span className={`h-1.5 w-1.5 rounded-full ${STATUS_DOT[st] ?? "bg-sky-500"}`} />{SHIP_STATUS_LABELS[st] ?? st}<AttemptBadge n={r.attempts} status={st} /></span>
-                      {st === "ndr" && r.ndrReason ? <span className="block max-w-[220px] truncate text-[11px] text-[#b54708]" title={r.ndrReason}>{r.ndrReason}</span> : r.raw && <span className="block max-w-[200px] truncate text-[11px] text-ink-faint">{r.raw}</span>}</td>
+                      {st === "ndr" && r.ndrReason ? <span className="block max-w-[220px] truncate text-[11px] text-[#b54708]" title={r.ndrReason}>{r.ndrReason}</span> : r.raw && <span className="block max-w-[200px] truncate text-[11px] text-ink-faint">{r.raw}</span>}
+                      <FlipNote r={r} /></td>
                     <td className="px-3"><CostCell r={r} onFix={onPackage} /></td>
                     <td className="px-3">{ndrMode ? (canRe(r) ? <ReattemptButton id={r.id} at={r.reattemptAt} /> : <span className="text-[11.5px] text-ink-faint">—</span>) : <LabelChip r={r} base={storePath(d.storeId)} ok={d.labelsOk} />}</td>
                     <td className="px-5 text-right text-[12px] text-ink-soft">{when(r.at)}</td>

@@ -20,6 +20,7 @@ import { requestAddressChange } from "./address-request.server";
 import { abandonedFor, missingFields, placeAbandonedForWai, saveCheckoutDetails } from "./cart-whatsapp.server";
 import { waiOwnerRules } from "./inbox-rules.server";
 import { lessonsPrompt } from "./wai-lessons.server";
+import { waImageUrl } from "./wa-img";
 import { WA_SLOTS, type WaMediaItem } from "./wa-media";
 import { chargeUsage } from "./wallet.server";
 import { productsForAi } from "./shopify.server";
@@ -65,7 +66,7 @@ type Msg = { role: "user" | "assistant"; content: string | Block[] };
 const TOOLS = [
   {
     name: "send_media",
-    description: "Sends one of the product's WhatsApp photos or videos to the customer right now. Use it whenever they ask to see something (photo, video, packing, working demo, SIM setup, how to connect…). Pick the item whose 'when' matches best. Call it once per file.",
+    description: "Sends one of the product's photos or videos to the customer right now. Use it whenever they ask to see something (photo, real pictures, video, packing, working demo, SIM setup, how to connect…). Pick the item whose 'when' matches best. Call it once per file. When they just ask for photos / more photos, send the product's photos (photo:1, photo:2 …): 3–4 at a time, the rest if they ask for more. Never say you can't send photos.",
     input_schema: {
       type: "object",
       properties: {
@@ -215,10 +216,14 @@ async function productsFor(store: Store) {
       specs: ex.site?.specs?.length ? ex.site.specs.map((s) => `${s.label}: ${s.value}`) : undefined,
       faqs: ex.site?.faqs?.length ? ex.site.faqs : undefined,
       description: strip(i.descriptionHtml).slice(0, 1800),
-      media: (ex.waMedia ?? []).map((m) => {
-        const slot = WA_SLOTS.find((s) => s.slot === m.slot);
-        return { key: mediaKey(m), type: m.kind, name: m.label ?? slot?.label ?? m.slot, when: m.when ?? slot?.when ?? "" };
-      }),
+      media: [
+        ...(ex.waMedia ?? []).map((m) => {
+          const slot = WA_SLOTS.find((s) => s.slot === m.slot);
+          return { key: mediaKey(m), type: m.kind, name: m.label ?? slot?.label ?? m.slot, when: m.when ?? slot?.when ?? "" };
+        }),
+        // The product's own photos (as on the website)
+        ...productPhotos(i.images).map((p) => ({ key: p.key, type: p.kind, name: p.name, when: "they ask for photos / real pictures / more photos / how it looks" })),
+      ],
     };
   });
 }
@@ -265,6 +270,25 @@ async function cancelForCustomer(store: Store, phone: string, num: string, reaso
   if (!r.done.length) return { error: r.failed[0]?.error ?? "Couldn't cancel it. Call tell_team." };
   console.log(`[wa-ai] store ${store.id}: cancelled ${o.shopifyOrderName ?? o.id} on the customer's request`);
   return { cancelled: true, order: o.shopifyOrderName ?? o.id, tell: "Confirm in one short line that the order is cancelled. Don't argue or push them to keep it." };
+}
+
+/** A product's own photos (website gallery), as Wai can send them: photos converted to JPEG for WhatsApp, MP4 videos as they are. */
+function productPhotos(images: { url: string; type?: string; alt?: string }[] | null | undefined) {
+  const out: { key: string; url: string; kind: "image" | "video"; name: string }[] = [];
+  let n = 0, v = 0;
+  for (const im of images ?? []) {
+    if (!im?.url) continue;
+    if (im.type === "video") {
+      if (!/\.mp4(\?|$)/i.test(im.url)) continue;
+      const base = (process.env.APP_URL ?? "").replace(/\/+$/, "");
+      out.push({ key: `video:${++v}`, url: /^https?:\/\//.test(im.url) ? im.url : `${base}${im.url.startsWith("/") ? "" : "/"}${im.url}`, kind: "video", name: `Product video ${v}` });
+    } else {
+      const url = waImageUrl(im.url);
+      if (url) out.push({ key: `photo:${++n}`, url, kind: "image", name: `Product photo ${n}${im.alt ? ` (${im.alt.slice(0, 40)})` : ""}` });
+    }
+    if (out.length >= 12) break;
+  }
+  return out;
 }
 
 export { deliveryWindow } from "./delivery-window";
@@ -629,15 +653,16 @@ ${ab.product} · ${ab.amount} · Cash on Delivery${ab.missing.length ? ` · stil
       try {
         if (c.name === "send_media") {
           const item = (products as { id: number }[]).find((p) => p.id === Number(c.input.product_id));
-          const [row] = item ? await db.select({ extra: catalogItems.extra }).from(catalogItems).where(eq(catalogItems.id, item.id)).limit(1) : [];
+          const [row] = item ? await db.select({ extra: catalogItems.extra, images: catalogItems.images }).from(catalogItems).where(eq(catalogItems.id, item.id)).limit(1) : [];
           const media = ((row?.extra ?? {}) as { waMedia?: WaMediaItem[] }).waMedia ?? [];
-          const m = media.find((x) => mediaKey(x) === String(c.input.media));
+          const photo = productPhotos(row?.images ?? []).find((p) => p.key === String(c.input.media));
+          const m: { url: string; kind: string; label?: string; slot?: string } | undefined = photo ? { url: photo.url, kind: photo.kind, label: photo.name } : media.find((x) => mediaKey(x) === String(c.input.media));
           if (!m) res = { error: "That media isn't uploaded for this product. Tell the customer the team will send it, and call handoff." };
           else if (sent.includes(m.url)) res = { ok: true, note: "Already sent in this reply." };
           else {
             const caption = typeof c.input.caption === "string" ? c.input.caption.slice(0, 900) : undefined;
             const body = m.kind === "video" ? { type: "video", video: { link: m.url, ...(caption ? { caption } : {}) } } : { type: "image", image: { link: m.url, ...(caption ? { caption } : {}) } };
-            const sentM = await out(body, { kind: "media", body: `${m.kind === "video" ? "🎥" : "📷"} ${m.label ?? WA_SLOTS.find((s) => s.slot === m.slot)?.label ?? m.slot}${caption ? `: ${caption}` : ""}`, media: { id: "", type: m.kind === "video" ? "video" : "image", url: m.url } });
+            const sentM = await out(body, { kind: "media", body: `${m.kind === "video" ? "🎥" : "📷"} ${m.label ?? WA_SLOTS.find((s) => s.slot === m.slot)?.label ?? m.slot ?? "Photo"}${caption ? `: ${caption}` : ""}`, media: { id: "", type: m.kind === "video" ? "video" : "image", url: m.url } });
             if (sentM.id) {
               sent.push(m.url);
               res = { ok: true, sent: m.label ?? m.slot };

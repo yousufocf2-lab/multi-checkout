@@ -111,5 +111,5 @@ export function reasonText(reason: string) {
 }
 
 /** Filter tabs on the logistics page. */
-export const SHIP_FILTERS = ["all", "pickup_pending", "in_transit", "out_for_delivery", "ndr", "delivered", "rto_transit", "rto", "returned", "cancelled"] as const;
+export const SHIP_FILTERS = ["all", "pickup_pending", "in_transit", "out_for_delivery", "ndr", "delivered", "flipped", "rto_transit", "rto", "returned", "cancelled"] as const;
 export type ShipFilter = (typeof SHIP_FILTERS)[number];
