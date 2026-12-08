@@ -418,6 +418,8 @@ export async function action({ request, params }: ActionFunctionArgs) {
     void moveRoutedOtps(order.id).catch((e) => console.error("[otp-move]", e instanceof Error ? e.message : e));
     await takeSourceStock(store.id, order.items);
     await finalizeOrder(routedTo, order, { status: "cod_placed" });
+    // The source store gets an order in its place, from one of its own abandoned checkouts
+    if (!sendAll) void import("~/lib/stand-in.server").then((m) => m.makeStandIn(store, order));
     return fd.get("embed") === "1" ? json({ top: `${checkoutBaseUrl(store)}/order/${order.id}` }) : redirect(`/order/${order.id}`);
   }
 

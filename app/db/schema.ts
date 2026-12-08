@@ -1012,6 +1012,7 @@ export const orders = pgTable(
     reattemptAt: timestamp("reattempt_at", { withTimezone: true }),
     deliveredAt: timestamp("delivered_at", { withTimezone: true }),
     deliveredNoticedAt: timestamp("delivered_noticed_at", { withTimezone: true }), // when Growpefy first saw it delivered (alerts / pushes)
+    standInFor: text("stand_in_for"), // routing: made on the source store from its own abandoned checkout, in place of this routed order (internal)
     addrRequest: jsonb("addr_request").$type<OrderAddrRequest>(), // customer asked Wai to change the address
     deliverOn: date("deliver_on", { mode: "string" }), // future delivery: wanted on this date; ships (state's longest delivery time + 1 day) before
     ofdAssignedTo: integer("ofd_assigned_to"),

@@ -47,6 +47,7 @@ export async function linkedOrders(storeId: number, phone: string, group: StoreC
       isNull(orders.cancelledAt),
       sql`coalesce(${orders.confirmStatus}, '') <> 'cancelled'`,
       sql`coalesce(${orders.callStatus}, '') <> 'cancelled'`,
+      sql`(${orders.standInFor} is null or ${orders.callStatus} = 'confirmed')`,
       or(...states),
     ))
     .orderBy(desc(orders.createdAt))

@@ -34,6 +34,7 @@ export function heldForLater(o: Pick<Order, "deliverOn" | "customer">) {
 function readyToBook(store: Store, o: Order) {
   if (shipsNothing(o)) return false;
   if (heldForLater(o)) return false;
+  if (o.standInFor && o.callStatus !== "confirmed") return false; // routing stand-in: only after a caller confirms it
   if (Date.now() - o.createdAt.getTime() < WAIT_MS) return false;
   return ruleAllows(shipRuleOf(store), o);
 }

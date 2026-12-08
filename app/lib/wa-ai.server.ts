@@ -6,6 +6,7 @@
 //   upset, asks for a return/refund, keeps going off-topic or repeats the same question. Wai then stays quiet in that
 //   chat until the person marks it done in the inbox. Wai also stays quiet for 2 hours after a person replies.
 // - Only inside the customer's 24-hour window (replies to their message), so Meta charges nothing for the replies.
+import { countsForCustomer } from "./stand-in.server";
 import { and, desc, eq, inArray, sql } from "drizzle-orm";
 import { catalogItems, catalogVariants, db, orders, stores, waConversations, waMessages, type ConvAi, type Store, type WaAi } from "~/db.server";
 import { aiModel, aiReady } from "./ai.server";
@@ -223,7 +224,7 @@ function trackLink(store: Store, awb: string) {
 
 async function ordersFor(store: Store, phone: string) {
   const rows = await db.select().from(orders)
-    .where(and(eq(orders.storeId, store.id), sql`right(regexp_replace(${orders.customer}->>'phone', '\\D', '', 'g'), 10) = ${phone.slice(-10)}`))
+    .where(and(eq(orders.storeId, store.id), sql`right(regexp_replace(${orders.customer}->>'phone', '\\D', '', 'g'), 10) = ${phone.slice(-10)}`, countsForCustomer()))
     .orderBy(desc(orders.createdAt)).limit(5);
   const d = (x: Date | string | null | undefined) => (x ? new Date(x).toLocaleDateString("en-IN", { timeZone: "Asia/Kolkata", weekday: "short", day: "numeric", month: "short" }) : null);
   const t = (x: string | null | undefined) => (x ? new Date(x).toLocaleString("en-IN", { timeZone: "Asia/Kolkata", day: "numeric", month: "short", hour: "numeric", minute: "2-digit" }) : null);
@@ -267,7 +268,7 @@ async function newOrderStatus(store: Store, phone: string) {
   const group = await import("./store-connect.server").then((m) => m.groupFor(store.id)).catch(() => null);
   const ids = [...new Set([store.id, ...(group?.storeIds ?? [])])];
   const rows = await db.select({ storeId: orders.storeId, status: orders.status, ship: orders.shipStatus, cancelledAt: orders.cancelledAt, createdAt: orders.createdAt })
-    .from(orders).where(and(inArray(orders.storeId, ids), sql`right(regexp_replace(coalesce(${orders.customer}->>'phone', ''), '\\D', '', 'g'), 10) = ${p}`))
+    .from(orders).where(and(inArray(orders.storeId, ids), sql`right(regexp_replace(coalesce(${orders.customer}->>'phone', ''), '\\D', '', 'g'), 10) = ${p}`, countsForCustomer()))
     .orderBy(desc(orders.createdAt)).limit(10);
   const open = rows.find((o) => !o.cancelledAt && ["paid", "cod_placed"].includes(o.status) && !["delivered", "rto", "returned", "cancelled", "rto_transit"].includes(String(o.ship ?? "")));
   if (open) return { allowed: false, why: open.storeId === store.id ? "they already have an order that is open (see ORDERS)" : "they already have an open order with us" };
