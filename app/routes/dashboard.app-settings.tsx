@@ -81,7 +81,7 @@ export default function AppSettings() {
     setTesting(kind);
     const r = await fetch("/api/push-token", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ intent: "test", token, kind }) }).then((x) => x.json()).catch(() => ({ ok: false, error: "No internet" }));
     setTesting(null);
-    setSaved(r.ok ? "Test sent. Lock the phone within 5 seconds to hear it on the lock screen." : r.error ?? "Couldn't send");
+    setSaved(r.ok ? "Test comes in 10 seconds. Close the app or lock the phone now to see its full look and hear it on the lock screen." : r.error ?? "Couldn't send");
   };
 
   if (!p) return <div className="panel p-6 text-[13px] text-ink-soft">Loading…</div>;

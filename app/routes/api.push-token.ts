@@ -32,8 +32,15 @@ export async function action({ request }: ActionFunctionArgs) {
     if (!t) return json({ ok: false, error: "This phone isn't registered yet. Open the app and allow notifications." }, { status: 400 });
     const kind: SoundKind = body.kind === "delivered" || body.kind === "alert" ? body.kind : "order";
     const text = { order: ["🛒 Test: new order", "This is how a new order sounds."], delivered: ["🎉 Test: delivered", "This is how a delivery sounds."], alert: ["🚨 Test: alert", "This is how an urgent alert sounds."] }[kind];
-    const n = await pushKind([{ token, memberId: t.memberId, prefs: t.prefs }], kind, { title: text[0], body: text[1], link: "/dashboard/app-settings", tag: `test-${kind}` });
-    return json(n ? { ok: true } : { ok: false, error: "Couldn't send. Try again in a minute." }, { status: n ? 200 : 502 });
+    // Sent after 10 seconds: with the app closed or the phone locked, Android shows the full look (colour + picture);
+    // while the app is open it shows a plain one
+    const sample = {
+      order: { title: "🛒 34872 · Rahul Kumar · ₹1,899", body: "Lucknow, Uttar Pradesh · COD · Test order" },
+      delivered: { title: "🎉 34872 · Delivered ✅ · ₹1,899", body: "Rahul Kumar · House 12, Katiya Tola, Lucknow, Uttar Pradesh" },
+      alert: { title: text[0], body: text[1] },
+    }[kind];
+    setTimeout(() => void pushKind([{ token, memberId: t.memberId, prefs: t.prefs }], kind, { ...sample, link: "/dashboard/app-settings", tag: `test-${kind}` }).catch(() => 0), 10_000);
+    return json({ ok: true });
   }
   const ok = await savePushToken(token, w.userId, w.memberId, String(body.platform ?? "android"));
   return json({ ok }, { status: ok ? 200 : 400 });

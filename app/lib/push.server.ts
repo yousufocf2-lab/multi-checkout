@@ -44,13 +44,13 @@ async function accessToken() {
 export type PushLook = "order" | "ofd" | "delivered" | "alert";
 const LOOK: Record<PushLook, string> = { order: "#4F46E5", ofd: "#EA580C", delivered: "#059669", alert: "#DC2626" };
 export type Push = { title: string; body: string; link?: string; channel?: string; tag?: string; look?: PushLook };
-const banner = (look: PushLook) => { const base = (process.env.APP_URL ?? "").replace(/\/+$/, ""); return base ? `${base}/push/${look}.png` : undefined; };
+const banner = (look: PushLook) => `${(process.env.APP_URL || "https://growpefy.com").replace(/\/+$/, "")}/push/${look}.png`;
 
 async function sendOne(token: string, p: Push, bearer: string, project: string) {
   const r = await fetch(`https://fcm.googleapis.com/v1/projects/${project}/messages:send`, {
     method: "POST", headers: { Authorization: `Bearer ${bearer}`, "Content-Type": "application/json" },
     body: JSON.stringify({ message: {
-      token, notification: { title: p.title, body: p.body, ...(p.look && banner(p.look) ? { image: banner(p.look) } : {}) },
+      token, notification: { title: p.title, body: p.body, ...(p.look ? { image: banner(p.look) } : {}) },
       data: { link: p.link ?? "/dashboard", look: p.look ?? "" },
       android: { priority: "HIGH", notification: { channel_id: p.channel ?? "o_sale", tag: p.tag, color: p.look ? LOOK[p.look] : "#0B5D4B", icon: "ic_stat_growpefy", notification_priority: "PRIORITY_MAX", visibility: "PUBLIC" } },
     } }),
