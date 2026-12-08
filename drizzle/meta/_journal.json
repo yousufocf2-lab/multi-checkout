@@ -827,6 +827,13 @@
       "when": 1798130400000,
       "tag": "0117_ship_time",
       "breakpoints": true
+    },
+    {
+      "idx": 118,
+      "version": "7",
+      "when": 1798216800000,
+      "tag": "0118_old_store_products",
+      "breakpoints": true
     }
   ]
 }

@@ -22,7 +22,7 @@ const TABS = [{ id: "store-connect", label: "Store data connect" }] as const;
 export async function loader({ request }: LoaderFunctionArgs) {
   await requireSuperAdmin(request);
   const [all, groups, route] = await Promise.all([
-    db.select({ id: stores.id, name: stores.name, logoUrl: stores.logoUrl, ordersTo: stores.ordersTo, ordersToTag: stores.ordersToTag }).from(stores).orderBy(asc(stores.name)),
+    db.select({ id: stores.id, name: stores.name, logoUrl: stores.logoUrl, ordersTo: stores.ordersTo, ordersToTag: stores.ordersToTag, ordersToProducts: stores.ordersToProducts }).from(stores).orderBy(asc(stores.name)),
     connectGroups(true),
     getRoutes(),
   ]);
@@ -59,7 +59,8 @@ export async function action({ request }: ActionFunctionArgs) {
     const from = Number(fd.get("from")), to = Number(fd.get("to")) || null;
     if (!names.has(from) || (to && (!names.has(to) || to === from))) return json({ error: "Pick the old store and a different store to send its orders to.", saved: false, test: null }, { status: 400 });
     const tag = String(fd.get("tag") ?? "").trim().slice(0, 40) || "Old Store";
-    await db.update(stores).set({ ordersTo: to, ordersToTag: to ? tag : null }).where(eq(stores.id, from));
+    const products = to ? routeProducts(String(fd.get("products") ?? "")) : [];
+    await db.update(stores).set({ ordersTo: to, ordersToTag: to ? tag : null, ordersToProducts: products }).where(eq(stores.id, from));
     return json({ error: null, saved: true, test: null });
   }
   if (intent === "route-events") {
@@ -256,7 +257,7 @@ export default function SpecialLogic() {
       <section className="panel space-y-4 p-5">
         <div>
           <h2 className="text-[15px] font-semibold">Old website → another store</h2>
-          <p className="mt-1 text-[13px] text-ink-soft">Make an old website look exactly like another store, and have every Cash on Delivery order placed on it created on that store with a tag. The customer sees only the old website; the thank-you page, pixel and Purchase event stay the old store's.</p>
+          <p className="mt-1 text-[13px] text-ink-soft">Make an old website look exactly like another store, and have every Cash on Delivery order placed on it created on that store with a tag (only the products you set, if any). The customer sees only the old website; the thank-you page, pixel and Purchase event stay the old store's.</p>
         </div>
         {(a as { copied?: string } | undefined)?.copied && <Notice tone="success">{(a as { copied?: string }).copied}</Notice>}
         <Form method="post" className="flex flex-wrap items-end gap-2" onSubmit={(e) => { if (!confirm("Copy the website? Products, categories, pages and menus the old store already has (same handle) are left as they are. Its design and checkout settings are replaced.")) e.preventDefault(); }}>
@@ -279,11 +280,12 @@ export default function SpecialLogic() {
             <select name="to" className="input h-9 w-52"><option value="">Off (keep them)</option>{d.stores.map((s) => <option key={s.id} value={s.id}>{s.name} (#{s.id})</option>)}</select>
           </label>
           <label className="block"><span className="label">with tag</span><input name="tag" defaultValue="Old Store" className="input h-9 w-36" /></label>
+          <label className="block"><span className="label">only these products (blank = all)</span><input name="products" placeholder="CiberModa Smartwatch" className="input h-9 w-56" /></label>
           <SubmitButton className="btn-primary h-9" busyText="Saving">Save</SubmitButton>
         </Form>
         {d.stores.some((s) => s.ordersTo) && (
           <ul className="space-y-0.5 text-[13px] text-ink-soft">
-            {d.stores.filter((s) => s.ordersTo).map((s) => <li key={s.id}>On: COD orders of <b className="text-ink">{s.name}</b> go to <b className="text-ink">{d.stores.find((x) => x.id === s.ordersTo)?.name ?? `#${s.ordersTo}`}</b>, tagged “{s.ordersToTag || "Old Store"}”</li>)}
+            {d.stores.filter((s) => s.ordersTo).map((s) => <li key={s.id}>On: COD orders of <b className="text-ink">{s.name}</b> go to <b className="text-ink">{d.stores.find((x) => x.id === s.ordersTo)?.name ?? `#${s.ordersTo}`}</b>, tagged “{s.ordersToTag || "Old Store"}”{s.ordersToProducts?.length ? <> · only {s.ordersToProducts.join(", ")}</> : null}. Its older and prepaid orders that haven't shipped move there too.</li>)}
           </ul>
         )}
       </section>

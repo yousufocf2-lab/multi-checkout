@@ -22,7 +22,7 @@ import { freeGiftsFor, type FreeLine, type OfferHint } from "~/lib/offers.server
 import { clientIp, finalizeOrder, newOrderId } from "~/lib/orders.server";
 import { geoFromHeaders } from "~/lib/geo.server";
 import { withSource } from "~/lib/order-source.server";
-import { fromMetaAd, OUTSOURCE_TAG, routeTarget, takeSourceStock } from "~/lib/order-route.server";
+import { fromMetaAd, matchesProducts, OUTSOURCE_TAG, routeTarget, takeSourceStock } from "~/lib/order-route.server";
 import { moveRoutedOtps } from "~/lib/otp-move.server";
 import { dropshipBlock } from "~/lib/dropship.server";
 import {
@@ -381,6 +381,7 @@ export async function action({ request, params }: ActionFunctionArgs) {
   // Special logic (super admin): this COD order may be placed on another store; nothing changes for the customer
   // An old website whose orders all live on another store: every COD order is created there, with the store's tag
   const sendAll = store.ordersTo && store.ordersTo !== store.id && method === "cod" && !proxyOrigin && !restInfo && !digitalOnly
+    && matchesProducts(lines.map((l) => l.title), store.ordersToProducts ?? []) // only the products set (e.g. CiberModa Smartwatch)
     ? (await db.select().from(stores).where(eq(stores.id, store.ordersTo)).limit(1))[0] ?? null : null;
   const routedTag = sendAll ? (store.ordersToTag?.trim() || "Old Store") : OUTSOURCE_TAG;
   const routed = sendAll ? null : !proxyOrigin && !restInfo && !digitalOnly && store.businessType !== "restaurant"

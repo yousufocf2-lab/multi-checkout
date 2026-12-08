@@ -23,6 +23,7 @@ export const loader = () => {
   startOrderAlerts(); // WhatsApp order alerts from stores' own numbers
   startMetaDelivered(); // "Delivered" events to Meta
   startPushWatcher(); // phone app: push for new orders and deliveries
+  void import("~/lib/old-store-move.server").then((m) => m.startOldStoreMove()); // old website's orders → the store that handles them
   void import("~/lib/wa-gp-templates.server").then((m) => m.ensureGpTemplates()); // new WhatsApp templates go to Meta
   startShipCosts(); // shipping / RTO cost per order from the courier rate API
   startShipmentWatcher(); // shipment statuses (was only started when someone opened the dashboard)

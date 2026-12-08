@@ -318,6 +318,8 @@ export const stores = pgTable("stores", {
   ordersTo: integer("orders_to"),
   billingOverride: jsonb("billing_override").$type<BillingOverride>(),
   ordersToTag: text("orders_to_tag"),
+  /** Only orders with one of these products go (empty = every order). "cibermoda smartwatch" = every word in a title. */
+  ordersToProducts: jsonb("orders_to_products").$type<string[]>().notNull().default([]),
   payViaStoreId: integer("pay_via_store_id"),
   // Online payment gateways in priority order (max 3): primary, then backups. Secrets live in creds.
   gateways: jsonb("gateways").$type<StoreGateway[]>().notNull().default([]),
