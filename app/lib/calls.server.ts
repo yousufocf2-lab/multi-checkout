@@ -62,7 +62,8 @@ export async function assignCalls(store: Store) {
   const ids = team.map((m) => m.id);
   const limited = team.some((m) => m.products.length);
   // Every order of the last 14 days gets a caller, also ones already shipped or prepaid, so the team sees all of them
-  const rows = await db.select({ id: orders.id, assignedTo: orders.assignedTo, callStatus: orders.callStatus, items: orders.items }).from(orders)
+  const rows = await db.select({ id: orders.id, assignedTo: orders.assignedTo, callStatus: orders.callStatus, items: orders.items, createdAt: orders.createdAt,
+    name: orders.shopifyOrderName, customer: orders.customer, total: orders.total, paymentMethod: orders.paymentMethod, awb: orders.awb }).from(orders)
     .where(and(eq(orders.storeId, store.id), inArray(orders.status, ["paid", "cod_placed"]), gte(orders.createdAt, new Date(Date.now() - WINDOW_DAYS * 86400_000))))
     .orderBy(asc(orders.createdAt)).limit(1000);
   const limitedIds = new Set(team.filter((m) => m.products.length).map((m) => m.id));
@@ -78,7 +79,7 @@ export async function assignCalls(store: Store) {
     const free = o.assignedTo == null || (!ids.includes(o.assignedTo) && o.callStatus !== "confirmed");
     // Product limits: an order nobody has acted on yet (not called, or in follow-up) moves to the right caller
     const wrong = limited && o.assignedTo != null && !pool.some((m) => m.id === o.assignedTo) && (o.callStatus == null || o.callStatus === "follow_up");
-    return free || wrong ? [{ id: o.id, pool }] : [];
+    return free || wrong ? [{ id: o.id, pool, o }] : [];
   });
   if (drop.length) await db.update(orders).set({ assignedTo: null, assignedAt: null }).where(and(eq(orders.storeId, store.id), inArray(orders.id, drop)));
   if (!waiting.length) return drop.length;
@@ -86,7 +87,12 @@ export async function assignCalls(store: Store) {
   for (const o of waiting) {
     const m = o.pool[rr % o.pool.length];
     rr++;
-    await db.update(orders).set({ assignedTo: m.id, assignedAt: new Date() }).where(and(eq(orders.id, o.id), or(isNull(orders.assignedTo), sql`${orders.assignedTo} <> ${m.id}`)));
+    const [got] = await db.update(orders).set({ assignedTo: m.id, assignedAt: new Date() }).where(and(eq(orders.id, o.id), or(isNull(orders.assignedTo), sql`${orders.assignedTo} <> ${m.id}`))).returning({ id: orders.id });
+    // Their phone app: a new order to call (only fresh ones still to call, not a reshuffle of old orders)
+    const x = o.o;
+    if (got && store.ownerId && !x.awb && x.callStatus == null && Date.now() - x.createdAt.getTime() < 6 * 3600_000) {
+      void import("./push.server").then((p) => p.pushAssigned(store.ownerId!, m.id, { id: x.id, name: x.name, customer: x.customer, total: x.total, paymentMethod: x.paymentMethod, items: x.items })).catch(() => 0);
+    }
   }
   await db.update(stores).set({ callRr: rr % 1_000_000 }).where(eq(stores.id, store.id));
   return waiting.length;

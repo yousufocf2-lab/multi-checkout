@@ -4,7 +4,7 @@
 // (owner, and the team member who confirmed that order).
 import { createSign } from "node:crypto";
 import { and, eq, gt, inArray, isNotNull, isNull, lte } from "drizzle-orm";
-import { db, orders, pushTokens, stores, teamMembers } from "~/db.server";
+import { db, orders, pushTokens, stores, teamMembers, type OrderCustomer } from "~/db.server";
 import { stateName } from "./states";
 import { channelFor, prefsWithDefaults, type SoundKind } from "./notify-prefs";
 
@@ -80,6 +80,24 @@ export async function pushKind(rows: TokenRow[], kind: SoundKind, p: Omit<Push, 
   let n = 0;
   for (const [channel, tokens] of by) n += await pushTo(tokens, { ...p, channel });
   return n;
+}
+
+/**
+ * An order given to one team member (a call to confirm, a parcel out for delivery): only their installs get it,
+ * with the new-order sound. Respects their "new orders" switch.
+ */
+export async function pushAssigned(userId: number, memberId: number, o: { id: string; name: string | null; customer: OrderCustomer | null; total: number; paymentMethod: string | null; items: { title: string }[] }, opts: { ofd?: boolean } = {}) {
+  if (!pushReady()) return 0;
+  const rows = await db.select({ token: pushTokens.token, memberId: pushTokens.memberId, prefs: pushTokens.prefs }).from(pushTokens)
+    .where(and(eq(pushTokens.userId, userId), eq(pushTokens.memberId, memberId)));
+  const want = rows.filter((r) => prefsWithDefaults(r.prefs, true).orders);
+  if (!want.length) return 0;
+  const name = o.name ?? `#${o.id.slice(-6).toUpperCase()}`;
+  return pushKind(want, "order", {
+    title: `${head(name, o.customer, o.total)}${opts.ofd ? " · Out for delivery 🚚" : ""}`,
+    body: line(o.customer, o.paymentMethod, o.items),
+    link: "/dashboard/calls", tag: `${opts.ofd ? "f" : "o"}${o.id}`,
+  });
 }
 
 /** Urgent alert to a member (their installs) or, with memberId null, to the owner's own installs. */
@@ -158,7 +176,7 @@ async function tick(since: Date, until: Date) {
     const p = (member: boolean) => ({ title: head(name, o.customer, o.total), body: line(o.customer, o.paymentMethod, o.items),
       link: member ? "/dashboard/calls" : `/dashboard/orders/${o.id}`, tag: `o${o.id}` });
     await pushKind(to.filter((t) => t.memberId == null), "order", p(false));
-    await pushKind(to.filter((t) => t.memberId != null), "order", p(true));
+    // Team members get an order only when it's given to them (pushAssigned, from the call / delivery-day queues)
   }
   for (const o of delivered) {
     const s = storeOf.get(o.storeId);

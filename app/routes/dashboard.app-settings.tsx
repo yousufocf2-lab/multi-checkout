@@ -12,7 +12,7 @@ export const meta: MetaFunction = () => [{ title: "App settings · Growpefy" }];
 
 const LOCAL = "gp-notify2";
 const KINDS: { kind: SoundKind; title: string; desc: string; key: "orderSound" | "deliveredSound" | "alertSound"; emoji: string }[] = [
-  { kind: "order", title: "New order", desc: "Plays when an order comes in", key: "orderSound", emoji: "🛒" },
+  { kind: "order", title: "New order", desc: "Plays when an order comes in (also for out for delivery)", key: "orderSound", emoji: "🛒" },
   { kind: "delivered", title: "Delivered", desc: "Plays when an order gets delivered", key: "deliveredSound", emoji: "🎉" },
   { kind: "alert", title: "Urgent alert", desc: "A customer wants a cancelled order back", key: "alertSound", emoji: "🚨" },
 ];
@@ -146,7 +146,7 @@ export default function AppSettings() {
       <section className="panel divide-y divide-rule">
         <div className="p-4"><h2 className="text-[15px] font-semibold">What to notify</h2></div>
         <div className="flex items-center gap-3 p-4">
-          <div className="flex-1"><p className="text-[14px] font-medium">New orders</p><p className="text-[12px] text-ink-faint">Every order in {member ? "the stores you work on" : "your stores"}</p></div>
+          <div className="flex-1"><p className="text-[14px] font-medium">New orders</p><p className="text-[12px] text-ink-faint">{member ? "Orders given to you to call, and parcels out for delivery if you do delivery-day calls" : "Every order in your stores"}</p></div>
           <Toggle label="New orders" on={p.orders} onChange={(v) => save({ ...p, orders: v })} />
         </div>
         {member && (

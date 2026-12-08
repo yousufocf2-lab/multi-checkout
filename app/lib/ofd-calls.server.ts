@@ -22,7 +22,7 @@ export async function assignOfd(store: Store) {
   const team = await ofdCallersFor(store);
   if (!team.length) return 0;
   const ids = team.map((m) => m.id);
-  const waiting = await db.select({ id: orders.id }).from(orders).where(and(
+  const waiting = await db.select({ id: orders.id, name: orders.shopifyOrderName, customer: orders.customer, total: orders.total, paymentMethod: orders.paymentMethod, items: orders.items, ship: orders.shipStatus, ofdAt: orders.ofdAt }).from(orders).where(and(
     eq(orders.storeId, store.id), inArray(orders.shipStatus, ["out_for_delivery", "ndr"]),
     gte(orders.ofdAt, new Date(Date.now() - WINDOW_DAYS * 86400_000)),
     or(isNull(orders.ofdAssignedTo), notInArray(orders.ofdAssignedTo, ids)),
@@ -33,6 +33,8 @@ export async function assignOfd(store: Store) {
     const m = team[rr % team.length];
     rr++;
     await db.update(orders).set({ ofdAssignedTo: m.id }).where(eq(orders.id, o.id));
+    // Only the person doing delivery-day calls hears about it (order sound)
+    if (store.ownerId && o.ship === "out_for_delivery" && o.ofdAt && Date.now() - o.ofdAt.getTime() < 12 * 3600_000) void import("./push.server").then((p) => p.pushAssigned(store.ownerId!, m.id, o, { ofd: true })).catch(() => 0);
   }
   await db.update(stores).set({ ofdRr: rr % 1_000_000 }).where(eq(stores.id, store.id));
   return waiting.length;
