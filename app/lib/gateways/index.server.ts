@@ -223,7 +223,7 @@ async function markPaid(store: Store, order: Order, gatewayId: string, txn: stri
     return order;
   }
   const debited = v.debitedPaise ?? due;
-  if (order.status === "cod_placed") return markPrepaid(order, gatewayId, v, due, debited);
+  if (order.status === "cod_placed") return markPrepaid(store, order, gatewayId, v, due, debited);
   return finalizeOrder(store, order, {
     status: "paid", amountPaid: debited, bankDiscount: Math.max(0, due - debited),
     gateway: gatewayId, gatewayRef: v.ref, payuMihpayid: gatewayId === "payu" ? v.ref : order.payuMihpayid, error: null,
@@ -231,14 +231,16 @@ async function markPaid(store: Store, order: Order, gatewayId: string, txn: stri
 }
 
 /** A COD order paid online through the WhatsApp offer link: now a paid prepaid order for the lower amount. */
-async function markPrepaid(order: Order, gatewayId: string, v: Verification, due: number, debited: number) {
+async function markPrepaid(store: Store, order: Order, gatewayId: string, v: Verification, due: number, debited: number) {
   const off = order.total - due;
   const [u] = await db.update(orders).set({
     status: "paid", paymentMethod: "prepaid", total: due, paymentDiscount: order.paymentDiscount + off, amountPaid: debited, bankDiscount: Math.max(0, due - debited),
     gateway: gatewayId, gatewayRef: v.ref, error: null, confirmStatus: "confirmed", updatedAt: new Date(),
     timeline: sql`${orders.timeline} || ${JSON.stringify([{ at: new Date().toISOString(), by: "Customer", text: `Paid online ${formatINR(due)} (was ${formatINR(order.total)} COD, ${order.prepayOffer?.pct ?? 0}% off for paying now)` }])}::jsonb`,
-  }).where(and(eq(orders.id, order.id), eq(orders.status, "cod_placed"), sql`${orders.awb} is null`)).returning();
+  }).where(and(eq(orders.id, order.id), eq(orders.status, "cod_placed"), sql`(${orders.awb} is null or coalesce(${orders.prepayOffer}->>'shipped', 'false') = 'true')`)).returning();
   if (u) console.log(`[pay] ${order.id}: COD → prepaid ${due} via ${gatewayId}`);
+  // Already with the courier: tell it not to collect cash
+  if (u?.awb) void import("../prepay-shipped.server").then((m) => m.courierToPrepaid(store, u)).catch((e) => console.error("[prepay-shipped]", e instanceof Error ? e.message : e));
   else console.error(`[pay] ${order.id}: paid ${debited} online but the order changed (shipped or cancelled), check it`);
   return u ?? order;
 }
@@ -347,7 +349,7 @@ export function startPaymentRecheck() {
         .where(or(
           and(eq(orders.status, "pending_payment"), sql`${orders.createdAt} < now() - interval '10 minutes'`, sql`${orders.createdAt} > now() - interval '2 days'`),
           // COD orders whose customer opened the pay-now link (WhatsApp offer)
-          and(eq(orders.status, "cod_placed"), sql`${orders.prepayOffer} is not null`, sql`${orders.awb} is null`, sql`jsonb_array_length(${orders.payAttempts}) > 0`, sql`${orders.updatedAt} < now() - interval '10 minutes'`, sql`${orders.updatedAt} > now() - interval '2 days'`)))
+          and(eq(orders.status, "cod_placed"), sql`${orders.prepayOffer} is not null`, sql`(${orders.awb} is null or coalesce(${orders.prepayOffer}->>'shipped', 'false') = 'true')`, sql`jsonb_array_length(${orders.payAttempts}) > 0`, sql`${orders.updatedAt} < now() - interval '10 minutes'`, sql`${orders.updatedAt} > now() - interval '2 days'`)))
         .orderBy(desc(orders.createdAt)).limit(40);
       for (const r of rows) {
         const before = r.order.status;

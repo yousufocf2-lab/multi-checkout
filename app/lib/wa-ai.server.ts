@@ -7,16 +7,17 @@
 //   chat until the person marks it done in the inbox. Wai also stays quiet for 2 hours after a person replies.
 // - Only inside the customer's 24-hour window (replies to their message), so Meta charges nothing for the replies.
 import { and, desc, eq, inArray, sql } from "drizzle-orm";
-import { catalogItems, catalogVariants, checkoutSessions, db, orders, stores, waConversations, waMessages, type ConvAi, type Store, type WaAi } from "~/db.server";
+import { catalogItems, catalogVariants, checkoutSessions, db, orders, stores, waConversations, waMessages, type ConvAi, type Store, type WaAi, type WaMedia } from "~/db.server";
 import { aiModel, aiReady } from "./ai.server";
 import { recordAiUsage } from "./ai-usage.server";
 import { logOutbound, sendGrowpefy } from "./inbox.server";
 import { viaGrowpefy } from "./wa-alerts.server";
 import { waApproved } from "./rto.server";
 import { ownConnected, postOwn, waTo } from "./wa-own.server";
+import { courierCanPrepay } from "./prepay-shipped.server";
 import { deliveryWindow } from "./delivery-window";
 import { requestAddressChange } from "./address-request.server";
-import { missingFields, saveCheckoutDetails } from "./cart-whatsapp.server";
+import { abandonedFor, missingFields, placeAbandonedForWai, saveCheckoutDetails } from "./cart-whatsapp.server";
 import { waiOwnerRules } from "./inbox-rules.server";
 import { WA_SLOTS, type WaMediaItem } from "./wa-media";
 import { chargeUsage } from "./wallet.server";
@@ -80,10 +81,13 @@ const TOOLS = [
   },
   {
     name: "save_checkout_details",
-    description: "Only while PLACING THEIR ORDER: saves the details the customer just gave (clean values only) and places the order once nothing is missing.",
+    description: "Only while PLACING THEIR ORDER: saves the details the customer just gave (clean values only) and places the order once nothing is missing. When they send their location (a message with 📍 and numbers like 26.123456,79.456789), pass lat and lng: the address is written from the map.",
     input_schema: {
       type: "object",
       properties: {
+        lat: { type: "number", description: "Latitude from the customer's 📍 location message" },
+        lng: { type: "number", description: "Longitude from the customer's 📍 location message" },
+        house: { type: "string", description: "House / flat / shop number and gali they gave, e.g. 'House No. 15, Gali No. 2' ('-' if they have none)" },
         name: { type: "string", description: "Full name, properly capitalised, no filler words" },
         address: { type: "string", description: "House / street / area line only (no pincode, city or landmark), no filler words" },
         landmark: { type: "string", description: "e.g. 'Near Jhala Kasb'" },
@@ -92,6 +96,11 @@ const TOOLS = [
         state: { type: "string", description: "State name" },
       },
     },
+  },
+  {
+    name: "place_abandoned_order",
+    description: "UNFINISHED CHECKOUT only: the customer clearly said yes to placing it (e.g. 'haan kar do', 'place kar do', 'chahiye'). Places it as Cash on Delivery, or tells you what's still missing (then ask for it, one thing at a time, and use save_checkout_details).",
+    input_schema: { type: "object", properties: {} },
   },
   {
     name: "address_change",
@@ -200,7 +209,7 @@ const prepayAmount = (store: Store, total: number) => {
   const pct = Math.min(90, Math.max(0, Number(store.waAi?.prepayPct) || 0));
   return pct ? { pct, amount: Math.max(100, Math.round((total * (100 - pct)) / 100 / 100) * 100) } : null;
 };
-const openCod = (o: typeof orders.$inferSelect) => o.status === "cod_placed" && o.paymentMethod === "cod" && !o.awb && !o.cancelledAt;
+const openCod = (o: typeof orders.$inferSelect) => o.status === "cod_placed" && o.paymentMethod === "cod" && !o.cancelledAt && (!o.awb || courierCanPrepay(o));
 
 /** Pay-now link for this customer's own COD order (matched by their WhatsApp number). Writes the offer on the order. */
 async function prepayLink(store: Store, phone: string, num: string, dryRun = false) {
@@ -209,13 +218,13 @@ async function prepayLink(store: Store, phone: string, num: string, dryRun = fal
     .orderBy(desc(orders.createdAt)).limit(5)).filter(openCod);
   const n = num.replace(/[^0-9A-Za-z]/g, "");
   const o = n ? rows.find((x) => (x.shopifyOrderName ?? "").replace(/[^0-9A-Za-z]/g, "") === n || x.id.slice(-6).toUpperCase() === n.slice(-6).toUpperCase()) : rows[0];
-  if (!o) return { error: "No Cash-on-delivery order of this customer that is still waiting to ship. Pay-online only works for those." };
+  if (!o) return { error: "No Cash-on-delivery order of this customer that can still be paid online (it's out for delivery, delivered, or with a courier that can't switch it). Tell them to pay the delivery person in cash." };
   const offer = prepayAmount(store, o.total);
   if (!offer) return { error: "The store has no pay-online offer." };
-  if (!dryRun) await db.update(orders).set({ prepayOffer: { pct: offer.pct, amount: offer.amount, at: new Date().toISOString(), by: WAI_SENDER } }).where(and(eq(orders.id, o.id), eq(orders.status, "cod_placed")));
+  if (!dryRun) await db.update(orders).set({ prepayOffer: { pct: offer.pct, amount: offer.amount, at: new Date().toISOString(), by: WAI_SENDER, ...(o.awb ? { shipped: true } : {}) } }).where(and(eq(orders.id, o.id), eq(orders.status, "cod_placed")));
   const u = await payUrlFor(store, o.id);
   const link = /^https?:/.test(u) ? u : `${checkoutBaseUrl(store).replace(/\/+$/, "")}${u}`;
-  return { order: o.shopifyOrderName ?? o.id, codAmount: rs(o.total), payOnlineNow: rs(offer.amount), youSave: rs(o.total - offer.amount), link: dryRun ? "(the link goes here in the real chat)" : link };
+  return { order: o.shopifyOrderName ?? o.id, alreadyShipped: Boolean(o.awb) || undefined, codAmount: rs(o.total), payOnlineNow: rs(offer.amount), youSave: rs(o.total - offer.amount), link: dryRun ? "(the link goes here in the real chat)" : link };
 }
 
 export { deliveryWindow } from "./delivery-window";
@@ -260,6 +269,7 @@ async function ordersFor(store: Store, phone: string) {
       items: o.items.map((l) => `${l.title.split("|")[0].trim()}${l.variantTitle ? ` (${l.variantTitle})` : ""} × ${l.quantity}`).join(", "),
       total: rs(o.total), payment: o.status === "cod_placed" && o.shipStatus === "delivered" ? "Cash on delivery (paid)" : o.paymentMethod === "cod" ? "Cash on delivery" : o.paymentMethod,
       payOnlineNowPrice: openCod(o) ? rs(prepayAmount(store, o.total)?.amount) ?? undefined : undefined,
+      ...(openCod(o) && o.awb ? { canPayOnlineWhileShipped: true } : {}),
       cancelled: o.cancelledAt ? `yes (${d(o.cancelledAt)})` : undefined,
       // Booked but the courier hasn't picked it up yet: never name the warehouse city, it goes out today or tomorrow
       shipment: o.awb && (!st || st === "pickup_pending") ? {
@@ -334,6 +344,7 @@ ${pct ? `- Never tell a new customer about the ${pct}% pay-online offer below (t
 CUSTOMER WHO ALREADY ORDERED ON CASH ON DELIVERY (an order in ORDERS with payOnlineNowPrice)
 ${pct ? `- Most people you chat with are these. Once in the chat (after answering their first question, not in every message), offer to convert it to prepaid: "Sir, agar aap is order ko prepaid mein convert kar dein to aapko ye fayde milenge: *fast delivery* (prepaid orders pehle dispatch hote hain) aur *${pct}% extra discount*, yani ye aapko sirf *<payOnlineNowPrice>* mein padegi." Ask if they want the link.
 - If they agree (or ask for a discount / say the price is high), call send_pay_link and send the link it returns: pay karte hi isi order par amount kam ho jayega aur order paid ho jayega.
+- An order already on its way (canPayOnlineWhileShipped) can STILL be paid online: never say it's too late. Don't bring this up yourself; when THEY ask to pay online / prepaid / for the discount, call send_pay_link and send the link: pay karte hi courier ko update ho jayega, delivery par koi cash nahi dena hoga. (Fast delivery doesn't apply, it's already on the way.) Only an order out for delivery or delivered can't: then they pay the delivery person.
 - Offer it ONLY ONCE in the whole chat. Look at the chat history: if you already offered it, or they said no / "COD hi rakhna hai" / ignored it, NEVER bring it up again, not even indirectly. Say "Bilkul sir, COD hi rahega, koi dikkat nahi 🙏" and carry on helping. Respect their choice; never make them feel pushed.` : "- No pay-online offer is set for this store; don't mention one."}
 
 WHAT YOU MAY TALK ABOUT (only this store)
@@ -468,7 +479,7 @@ async function replyWithAi(storeId: number, convId: number, waMessageId: string)
   const cfg = waAiOf(store);
   const to = waTo(conv.phone);
   // Sends on the number the customer wrote to; Growpefy's number is charged to the store's wallet
-  const out = async (body: Record<string, unknown>, log: { kind: string; body: string }) => {
+  const out = async (body: Record<string, unknown>, log: { kind: string; body: string; media?: WaMedia }) => {
     const gp = conv.line !== "own";
     const r = gp ? await sendGrowpefy(store, conv.phone, body, "wa_ai", "Wai reply") : await postOwn(store.waOwn!, { to, ...body });
     // Every Wai reply is charged to the wallet (on the store's own number too: Meta bills them for the message, Growpefy for Wai)
@@ -504,8 +515,19 @@ async function replyWithAi(storeId: number, convId: number, waMessageId: string)
 PLACING THEIR ORDER (most important right now)
 The customer tapped "Place order" on their unfinished checkout. To place it we still need: ${need.join(", ")}.
 - Ask for ONE missing thing at a time, in short polite Hinglish ("Kripya apna naam bataiye." / "Kripya apna poora address bataiye.").
+- For the address, first ask for their *current location*: "Aap apni current location bhej dijiye (📎 → Location → Send your current location), main address khud likh dunga." If they send it (a 📍 message with numbers), call save_checkout_details with lat and lng. If they can't or would rather type, take the typed address.
 - When they answer, call save_checkout_details with ONLY the clean value: no filler like "bhai", "sir", "mera naam hai", "address hai", "ji". E.g. "mera naam Rakesh kumar hai bhai" → name "Rakesh Kumar"; "bhai address hai .. Katiya tola House number 15 near Jhala Kasb , 242001 , Shahjahanpur" → address "House No. 15, Katiya Tola", landmark "Near Jhala Kasb", pincode "242001", city "Shahjahanpur". Fill every field you can from one answer.
-- The tool tells you what is still missing (ask the next one) or that the order is placed (tell them the order number and amount, Cash on Delivery). Don't send product links now.`;
+- The tool tells you what is still missing (ask the next one) or that the order is placed (tell them the order number and amount, Cash on Delivery). With a location it gives addressFromLocation: show it to them in one line. Don't send product links now.`;
+  } else if (canOrder.allowed) {
+    // Someone who left a checkout unfinished on this store: Wai may place it for them when they say yes
+    const ab = await abandonedFor(store, conv.phone).catch(() => null);
+    if (ab) system += `
+
+UNFINISHED CHECKOUT (this customer started an order and didn't finish)
+${ab.product} · ${ab.amount} · Cash on Delivery${ab.missing.length ? ` · still needed: ${ab.missing.join(", ")}` : " · all details are there"}
+- If they want this product (or reply to our message about it), offer to place it for them: "Kya main aapka ye order place kar dun? Cash on Delivery hai, ghar par pay kar dijiyega." Don't send them back to the website.
+- When they clearly say yes, call place_abandoned_order. If something is missing it tells you: ask for it one thing at a time (for the address, ask for their current location first) and save it with save_checkout_details.
+- Never place it without a clear yes.`;
   }
   // Chat so far (oldest first), merged into alternating turns
   const turns: Msg[] = [];
@@ -554,7 +576,7 @@ The customer tapped "Place order" on their unfinished checkout. To place it we s
           else {
             const caption = typeof c.input.caption === "string" ? c.input.caption.slice(0, 900) : undefined;
             const body = m.kind === "video" ? { type: "video", video: { link: m.url, ...(caption ? { caption } : {}) } } : { type: "image", image: { link: m.url, ...(caption ? { caption } : {}) } };
-            const sentM = await out(body, { kind: "media", body: `${m.kind === "video" ? "🎥" : "📷"} ${m.label ?? WA_SLOTS.find((s) => s.slot === m.slot)?.label ?? m.slot}${caption ? `: ${caption}` : ""}` });
+            const sentM = await out(body, { kind: "media", body: `${m.kind === "video" ? "🎥" : "📷"} ${m.label ?? WA_SLOTS.find((s) => s.slot === m.slot)?.label ?? m.slot}${caption ? `: ${caption}` : ""}`, media: { id: "", type: m.kind === "video" ? "video" : "image", url: m.url } });
             if (sentM.id) {
               sent.push(m.url);
               res = { ok: true, sent: m.label ?? m.slot };
@@ -567,6 +589,8 @@ The customer tapped "Place order" on their unfinished checkout. To place it we s
         } else if (c.name === "save_checkout_details") {
           const [cur] = await db.select({ ai: waConversations.ai }).from(waConversations).where(eq(waConversations.id, conv.id)).limit(1);
           res = cur?.ai?.collect ? await saveCheckoutDetails(store, conv.phone, cur.ai.collect.sessionId, c.input) : { error: "No order is being placed right now." };
+        } else if (c.name === "place_abandoned_order") {
+          res = await placeAbandonedForWai(store, conv.phone, conv.id);
         } else if (c.name === "address_change") {
           res = await requestAddressChange(store, conv.phone, conv.id, c.input as { order?: string; request?: string; change?: Record<string, unknown> });
         } else if (c.name === "tell_team") {
@@ -636,6 +660,10 @@ export async function previewWaAi(store: Store, history: { role: "user" | "assis
       }
       if (c.name === "save_checkout_details") {
         actions.push(`Would save the customer's details: ${Object.entries(c.input).map(([k, v]) => `${k}: ${String(v)}`).join(", ")}`);
+        return { type: "tool_result", tool_use_id: c.id, content: JSON.stringify({ placed: true, order: "#TEST", amount: "₹1,899" }) };
+      }
+      if (c.name === "place_abandoned_order") {
+        actions.push("Would place the customer's unfinished checkout (or start asking for missing details)");
         return { type: "tool_result", tool_use_id: c.id, content: JSON.stringify({ placed: true, order: "#TEST", amount: "₹1,899" }) };
       }
       if (c.name === "address_change") {

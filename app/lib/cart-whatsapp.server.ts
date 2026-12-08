@@ -16,6 +16,7 @@ import { linkedCodBlocked } from "./store-connect.server";
 import { chargeUsage } from "./wallet.server";
 import { GP_LANG, GP_T, gpTemplateApproved } from "./wa-gp-templates.server";
 import { waImageUrl } from "./wa-img";
+import { addressFromPin } from "./pin-address.server";
 
 export const RECOVERED_TAG = "Abandoned recovered by WhatsApp";
 type Session = typeof checkoutSessions.$inferSelect;
@@ -82,7 +83,7 @@ export async function sendPermissionAsk(store: Store, o: Order) {
     await db.update(orders).set({ waMessageId: r.id, confirmStatus: "sent" }).where(eq(orders.id, o.id));
     const tx = await chargeUsage(store.id, "wa_confirm", `order:${o.id}`, `Order confirmation · ${o.shopifyOrderName ?? o.id.slice(0, 10)}`);
     await logOutbound(store.id, phone, { kind: "template", orderId: o.id, waMessageId: r.id, chargedPaise: tx?.chargedPaise ?? 0, name: `${o.customer.firstName} ${o.customer.lastName}`.trim(),
-      body: `Order confirmation · ${o.shopifyOrderName ?? o.id} · ${formatINR(o.total)} · Cash on Delivery\n[✅ Confirm order]  [❌ Cancel order]` }).catch(() => {});
+      body: `Order confirmation · ${o.shopifyOrderName ?? o.id} · ${formatINR(o.total)} · Cash on Delivery\n[✅ Confirm order]  [❌ Cancel order]`, media: { id: "", type: "image", url: img } }).catch(() => {});
   } catch (e) { console.error(`[permission] ${o.id}:`, e instanceof Error ? e.message : e); }
 }
 
@@ -128,11 +129,48 @@ export async function placeFromSession(store: Store, s: Session): Promise<{ orde
 
 const ASK: Record<string, string> = {
   name: "Kripya apna poora naam bataiye.",
-  address: "Kripya apna poora address bataiye (makaan number, gali, mohalla, landmark).",
+  address: "Kripya apni *current location* bhej dijiye (📎 → Location → Send your current location), main address khud likh dunga. Ya address type kar dijiye (makaan number, gali, mohalla, landmark).",
   pincode: "Kripya apna pincode bataiye.",
   city: "Kripya apna shahar / district bataiye.",
   state: "Kripya apna state bataiye.",
 };
+
+/**
+ * This customer's own unfinished checkout on this store (last 7 days, cart still there, never became an order,
+ * not marked "not interested"). For Wai: it can place it when the customer agrees.
+ */
+export async function abandonedFor(store: Store, phone: string) {
+  const p = digits(phone);
+  if (p.length !== 10) return null;
+  const rows = await db.select().from(checkoutSessions).where(and(eq(checkoutSessions.storeId, store.id),
+    sql`right(regexp_replace(coalesce(${checkoutSessions.customer}->>'phone', ''), '\D', '', 'g'), 10) = ${p}`,
+    sql`${checkoutSessions.updatedAt} > now() - interval '7 days'`,
+    sql`coalesce(${checkoutSessions.callStatus}, '') not in ('not_interested', 'converted')`,
+  )).orderBy(sql`${checkoutSessions.updatedAt} desc`).limit(5);
+  for (const s of rows) {
+    if (!s.cartSnapshot?.length) continue;
+    const [o] = await db.select({ id: orders.id }).from(orders).where(and(eq(orders.sessionId, s.id), sql`${orders.status} in ('paid','cod_placed','cod_placing')`)).limit(1);
+    if (o) continue;
+    const { lines, subtotal } = linesOf(s);
+    if (!lines.length) continue;
+    return { session: s, product: productOf(lines), amount: formatINR(subtotal), missing: missingFields(customerOf(s)) };
+  }
+  return null;
+}
+
+/** Wai: the customer agreed to place their unfinished checkout. Places it, or starts collecting what's missing. */
+export async function placeAbandonedForWai(store: Store, phone: string, convId: number) {
+  const a = await abandonedFor(store, phone);
+  if (!a) return { error: "This customer has no unfinished checkout to place. If they want to buy, send the product link." };
+  if (a.missing.length) {
+    await db.update(waConversations).set({ ai: sql`coalesce(${waConversations.ai}, '{}'::jsonb) || ${JSON.stringify({ collect: { sessionId: a.session.id, at: new Date().toISOString() } })}::jsonb` })
+      .where(and(eq(waConversations.id, convId), eq(waConversations.storeId, store.id)));
+    return { placing: true, product: a.product, amount: a.amount, stillMissing: a.missing, askNext: ASK[a.missing[0]] };
+  }
+  const r = await placeFromSession(store, a.session);
+  if (r.order) return { placed: true, order: r.order.shopifyOrderName ?? r.order.id, amount: formatINR(r.order.total), tell: "Tell the customer the order is placed (number and amount, Cash on Delivery) and that tracking comes when it ships." };
+  return { error: r.error ?? "Couldn't place the order." };
+}
 
 /** A button on the abandoned-checkout message. Returns true when handled. */
 export async function handleCartButton(payload: string, fromRaw: string) {
@@ -178,6 +216,21 @@ export async function saveCheckoutDetails(store: Store, phone: string, sessionId
   const v = (k: string, max: number) => String(input[k] ?? "").replace(/\s+/g, " ").trim().slice(0, max);
   const name = v("name", 80);
   if (name) { const [f, ...rest] = name.split(" "); c.firstName = f; c.lastName = rest.join(" "); }
+  // The customer sent their location: the address is written from the map (with the house number / gali they gave)
+  const lat = Number(input.lat), lng = Number(input.lng);
+  let fromPin: { full: string; map: string } | null = null;
+  if (Number.isFinite(lat) && Number.isFinite(lng) && (lat !== 0 || lng !== 0)) {
+    const pin = await addressFromPin(lat, lng, v("house", 80).replace(/^-$/, "")).catch(() => null);
+    if (!pin) return { error: "Couldn't read an address from this location. Ask them to type the address (house number, street, area, landmark, pincode)." };
+    if (pin.address.length >= 6) c.address1 = pin.address;
+    if (pin.landmark && !v("landmark", 120)) c.address2 = pin.landmark;
+    if (pin.city) c.city = pin.city;
+    if (pin.state) c.state = pin.state;
+    if (pin.pincode) c.pincode = pin.pincode;
+    fromPin = { full: pin.full, map: pin.map };
+  } else if (v("house", 80) && v("house", 80) !== "-" && c.address1 && !c.address1.toLowerCase().includes(v("house", 80).toLowerCase())) {
+    c.address1 = `${v("house", 80)}, ${c.address1}`.slice(0, 200);
+  }
   if (v("address", 200)) c.address1 = v("address", 200);
   if (v("landmark", 120)) c.address2 = v("landmark", 120);
   const pin = v("pincode", 10).replace(/\D/g, "");
@@ -187,7 +240,11 @@ export async function saveCheckoutDetails(store: Store, phone: string, sessionId
   if (c.pincode && !c.state) c.state = guessStateFromPincode(c.pincode) ?? "";
   await db.update(checkoutSessions).set({ customer: c, updatedAt: new Date() }).where(eq(checkoutSessions.id, s.id));
   const missing = missingFields(c);
-  if (missing.length) return { saved: true, stillMissing: missing, askNext: ASK[missing[0]] };
+  if (missing.length) return { saved: true, ...(fromPin ? { addressFromLocation: fromPin.full } : {}), stillMissing: missing, askNext: ASK[missing[0]] };
+  // Address from the map without a house number: ask once for it (and a landmark) before placing
+  if (fromPin && !v("house", 80) && !/\b(house|h\.?\s?no|flat|plot|shop|makaan|ghar|#)\b|^\s*\d/i.test(c.address1)) {
+    return { saved: true, addressFromLocation: fromPin.full, askNext: "Show them this address and ask for their house / flat number and gali (and a landmark if they like). Then call save_checkout_details with house (and landmark). If they don't have a number, call it with house: \"-\"." };
+  }
   const r = await placeFromSession(store, { ...s, customer: c });
   await db.update(waConversations).set({ ai: sql`coalesce(${waConversations.ai}, '{}'::jsonb) - 'collect'` }).where(and(eq(waConversations.storeId, store.id), eq(waConversations.phone, digits(phone))));
   if (r.order) return { placed: true, order: r.order.shopifyOrderName ?? r.order.id, amount: formatINR(r.order.total), tell: "Tell the customer the order is placed (number and amount, Cash on Delivery) and that tracking comes when it ships." };

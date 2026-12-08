@@ -13,6 +13,8 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
   const [row] = await db.select({ media: waMessages.media, line: waConversations.line })
     .from(waMessages).innerJoin(waConversations, eq(waConversations.id, waMessages.conversationId))
     .where(and(eq(waMessages.id, Number(params.msgId)), eq(waMessages.storeId, store.id), eq(waConversations.storeId, store.id))).limit(1);
+  // A file sent by link (Wai's product photos / videos, order message photos): it's already public
+  if (!row?.media?.id && row?.media?.url && /^https?:\/\//.test(row.media.url)) return Response.redirect(row.media.url, 302);
   if (!row?.media?.id) return new Response("Not found", { status: 404 });
   const token = row.line === "own" && store.waOwn?.token ? ownToken(store.waOwn) : (await messaging()).waToken;
   if (!token) return new Response("WhatsApp isn't connected", { status: 503 });

@@ -233,6 +233,23 @@ export async function editDelhiveryCod(token: string, awb: string, codRupees: nu
   }
 }
 
+/** A booked COD shipment the customer has now paid online: Delhivery stops collecting cash (edit API, COD → Pre-paid; before delivery). */
+export async function editDelhiveryPrepaid(token: string, awb: string): Promise<{ ok: boolean; error?: string; raw?: string }> {
+  try {
+    const res = await fetch(`${BASE()}/api/p/edit`, {
+      method: "POST", headers: { ...headers(token), "Content-Type": "application/json" },
+      body: JSON.stringify({ waybill: awb, pt: "Pre-paid", cod: 0 }), signal: AbortSignal.timeout(20_000),
+    });
+    const raw = await res.text();
+    let body: { status?: boolean | string; remark?: string; error?: string } | null = null;
+    try { body = JSON.parse(raw); } catch { /* not json */ }
+    if (res.ok && (body?.status === true || String(body?.status).toLowerCase() === "true")) return { ok: true, raw: raw.slice(0, 300) };
+    return { ok: false, error: String(body?.remark ?? body?.error ?? `Delhivery error ${res.status}`).slice(0, 200), raw: raw.slice(0, 300) };
+  } catch (e) {
+    return { ok: false, error: e instanceof Error ? e.message : "network error" };
+  }
+}
+
 export type PackingSlip = { awb: string; sortCode: string | null; destination: string | null; sellerName: string | null; sellerAddress: string | null; returnAddress: string | null; returnCity?: string | null; returnState?: string | null; returnPin?: string | null };
 
 let loggedSlipKeys = false;

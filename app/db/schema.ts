@@ -847,7 +847,8 @@ export type CallHook = { token: string; provider: "superfone"; createdAt: string
 /** Wai replying to customers on the store's own WhatsApp number. */
 export type WaAi = { on: boolean; handoffMemberId: number | null; info: string; prepayPct?: number; products?: { id: string; title: string; image: string | null }[]; updatedAt?: string };
 export type ConvAi = { handoff?: { reason: string; note: string; at: string; memberId: number | null; soft?: boolean } | null; doneAt?: string; /** A manager stopped Wai for this customer (until they turn it back on). */ blocked?: { by: string; at: string } | null; /** A person turned Wai back on: automatic stops only count what happens after this. */ allowedAt?: string; /** Customer tapped "Place order" on an abandoned checkout with details missing: Wai is collecting them. */ collect?: { sessionId: string; at: string } };
-export type WaMedia = { id: string; type: "image" | "video" | "audio" | "document" | "sticker"; mime?: string; filename?: string };
+/** id: Meta media id (customer's file, or one the team uploaded); url: a public file Wai sent by link. */
+export type WaMedia = { id: string; type: "image" | "video" | "audio" | "document" | "sticker"; mime?: string; filename?: string; url?: string };
 /** Wai talks to everyone in every store as the Growpefy founder's "digital avatar", using his own intro. */
 export type WaiAvatar = { on: boolean; name: string; intro: string; updatedAt?: string };
 
@@ -944,7 +945,7 @@ export type OrderCustomer = {
 
 /** Something that happened to an order after it was placed (address changed, note edited…). */
 /** COD order offered to pay online now for less (sent by Wai on WhatsApp). amount: what to pay online, in paise. */
-export type PrepayOffer = { pct: number; amount: number; at: string; by?: string };
+export type PrepayOffer = { pct: number; amount: number; at: string; by?: string; shipped?: boolean }; // shipped: already with the courier (Delhivery is told it's prepaid once paid)
 
 export type OrderEvent = { at: string; by: string; text: string; kind?: "comment" };
 

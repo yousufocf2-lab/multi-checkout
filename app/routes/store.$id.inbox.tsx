@@ -43,7 +43,7 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
     id: number; name: string; phone: string; line: string; lastInboundAt: string | null; open: boolean; closesAt: string | null; since: string;
     handoff: { reason: string; note: string; at: string; soft: boolean } | null;
     blocked: { by: string; at: string } | null;
-    messages: { id: number; direction: string; kind: string; body: string; status: string | null; sentBy: string | null; charged: number; at: string; media: string | null }[];
+    messages: { id: number; direction: string; kind: string; body: string; status: string | null; sentBy: string | null; charged: number; at: string; media: string | null; file: string | null }[];
     orders: { id: string; name: string; total: number; at: string; state: string; ship: string | null }[];
   };
   if (cid) {
@@ -63,7 +63,7 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
         blocked: c.ai?.blocked ?? null,
         lastInboundAt: c.lastInboundAt?.toISOString() ?? null, open: windowOpen(c.lastInboundAt),
         closesAt: c.lastInboundAt ? new Date(c.lastInboundAt.getTime() + WINDOW_MS).toISOString() : null,
-        messages: msgs.map((x) => ({ id: x.id, direction: x.direction, kind: x.kind, body: x.body, status: x.status, sentBy: x.sentBy, charged: x.chargedPaise, at: x.createdAt.toISOString(), media: x.media?.id ? x.media.type : null })),
+        messages: msgs.map((x) => ({ id: x.id, direction: x.direction, kind: x.kind, body: x.body, status: x.status, sentBy: x.sentBy, charged: x.chargedPaise, at: x.createdAt.toISOString(), media: x.media?.id || x.media?.url ? x.media.type : null, file: x.media?.filename ?? null })),
         orders: ords.map((o) => ({ id: o.id, name: o.name || `#${o.id.slice(-6).toUpperCase()}`, total: o.total, at: o.at.toISOString(), state: o.cancelledAt && !o.awb ? "Cancelled" : o.ship ? SHIP_STATUS_LABELS[o.ship as ShipStatus] ?? "Shipped" : o.cancelledAt ? "Cancelled" : o.shippedAt ? "Shipped" : o.status === "paid" ? "Paid" : "COD", ship: o.ship })),
       };
     }
@@ -300,6 +300,29 @@ function Thread({ d, onBack, onInfo, showInfo }: { d: D; onBack: () => void; onI
   const busy = send.state !== "idle";
   const submit = () => { if (text.trim() && !busy) send.submit({ intent: "reply", conversation: String(a.id), text }, { method: "post" }); };
   const pending = busy && send.formData?.get("intent") === "reply" ? String(send.formData.get("text") ?? "") : null;
+  // Attach a photo / video / audio / document (sent with the typed text as its caption)
+  const { id: storeParam } = useParams();
+  const revalidator = useRevalidator();
+  const picker = useRef<HTMLInputElement>(null);
+  const [file, setFile] = useState<File | null>(null);
+  const [preview, setPreview] = useState<string | null>(null);
+  const [fileBusy, setFileBusy] = useState(false);
+  const [fileErr, setFileErr] = useState<string | null>(null);
+  useEffect(() => { if (!file || !/^(image|video)\//.test(file.type)) { setPreview(null); return; } const u = URL.createObjectURL(file); setPreview(u); return () => URL.revokeObjectURL(u); }, [file]);
+  useEffect(() => { setFile(null); setFileErr(null); }, [a.id]);
+  const sendFile = async () => {
+    if (!file || fileBusy) return;
+    if (file.size > 16 * 1024 * 1024) { setFileErr("Files can be up to 16 MB."); return; }
+    setFileBusy(true); setFileErr(null);
+    try {
+      const q = new URLSearchParams({ c: String(a.id), name: file.name, caption: text.trim() });
+      const res = await fetch(`/store/${storeParam}/inbox/file?${q}`, { method: "POST", headers: { "Content-Type": file.type || "application/octet-stream" }, body: file });
+      const j = (await res.json().catch(() => ({}))) as { ok?: boolean; error?: string };
+      if (!j.ok) setFileErr(j.error ?? "Couldn't send the file");
+      else { setFile(null); setText(""); revalidator.revalidate(); }
+    } catch { setFileErr("Couldn't send the file. Check the connection and try again."); }
+    setFileBusy(false);
+  };
 
   // Group messages by day
   const groups: { day: string; items: typeof a.messages }[] = [];
@@ -373,8 +396,8 @@ function Thread({ d, onBack, onInfo, showInfo }: { d: D; onBack: () => void; onI
                         {m.kind === "template" ? "Order message" : m.kind === "auto" ? "Automatic reply" : "Follow-up"}
                       </p>
                     )}
-                    {m.media && <MediaView msgId={m.id} type={m.media} />}
-                    <p className="whitespace-pre-wrap break-words">{m.body}</p>
+                    {m.media && <MediaView msgId={m.id} type={m.media} file={m.file} />}
+                    <p className="whitespace-pre-wrap break-words"><Linked text={m.body} /></p>
                     <p className="mt-0.5 flex items-center justify-end gap-1 text-[10.5px] text-[#667781]">
                       {out && m.sentBy && <span className="max-w-[140px] truncate">{m.sentBy} ·</span>}
                       {m.charged > 0 && <span>{rupees(m.charged)} ·</span>}
@@ -406,13 +429,32 @@ function Thread({ d, onBack, onInfo, showInfo }: { d: D; onBack: () => void; onI
           <p className="flex items-center justify-center gap-2 rounded-xl bg-paper px-3 py-3 text-center text-[13px] text-ink-soft"><Icon name="lock" className="h-4 w-4" />You can reply once the customer messages you on WhatsApp.</p>
         ) : a.open ? (
           <div>
+            {fileErr && <p className="mb-2 flex items-center gap-1.5 rounded-lg bg-red-50 px-3 py-2 text-xs font-medium text-bad" role="alert"><Icon name="alert" className="h-3.5 w-3.5" />{fileErr}</p>}
+            {file && (
+              <div className="mb-2 flex items-center gap-3 rounded-xl border border-rule bg-paper p-2">
+                {preview && file.type.startsWith("image/") ? <img src={preview} alt="" className="h-14 w-14 rounded-lg object-cover" />
+                  : preview ? <video src={preview} className="h-14 w-14 rounded-lg object-cover" muted />
+                  : <span className="grid h-14 w-14 place-items-center rounded-lg bg-surface text-[11px] font-semibold uppercase text-ink-soft">{file.name.split(".").pop()?.slice(0, 4) || "file"}</span>}
+                <div className="min-w-0 flex-1">
+                  <p className="truncate text-[13px] font-medium">{file.name}</p>
+                  <p className="text-[11.5px] text-ink-faint">{(file.size / 1024 / 1024).toFixed(1)} MB · {file.type.startsWith("audio/") ? "sent without the text" : "the text you type goes with it"}</p>
+                </div>
+                <button type="button" onClick={() => setFile(null)} disabled={fileBusy} aria-label="Remove file" className="grid h-8 w-8 place-items-center rounded-lg text-ink-soft hover:bg-surface"><Icon name="close" className="h-4 w-4" /></button>
+              </div>
+            )}
             <div className="flex items-end gap-2 rounded-2xl border border-rule bg-paper px-2 py-1.5 transition focus-within:border-pine/40 focus-within:bg-surface focus-within:ring-4 focus-within:ring-pine/10">
-              <textarea ref={box} value={text} onChange={(e) => setText(e.target.value.slice(0, ownLine ? 4000 : 1000))} rows={1} placeholder="Type a message"
-                onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); submit(); } }}
+              <input ref={picker} type="file" className="hidden" accept="image/*,video/*,audio/*,application/pdf,.doc,.docx,.xls,.xlsx,.csv,.txt,.zip"
+                onChange={(e) => { const f = e.target.files?.[0] ?? null; e.target.value = ""; setFileErr(null); setFile(f); }} />
+              <button type="button" onClick={() => picker.current?.click()} disabled={fileBusy} aria-label="Attach a photo, video, audio or file" title="Photo, video, audio or file"
+                className="mb-0.5 grid h-10 w-10 shrink-0 place-items-center rounded-full text-ink-soft transition hover:bg-surface hover:text-ink">
+                <svg viewBox="0 0 24 24" className="h-[20px] w-[20px]" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M21.4 11.1l-8.5 8.5a5.5 5.5 0 0 1-7.8-7.8l8.5-8.5a3.7 3.7 0 0 1 5.2 5.2l-8.5 8.5a1.8 1.8 0 0 1-2.6-2.6l7.8-7.8" /></svg>
+              </button>
+              <textarea ref={box} value={text} onChange={(e) => setText(e.target.value.slice(0, ownLine ? 4000 : 1000))} rows={1} placeholder={file ? "Add a caption (optional)" : "Type a message"}
+                onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); if (file) void sendFile(); else submit(); } }}
                 className="no-focus-outline max-h-40 min-h-[40px] flex-1 resize-none border-0 bg-transparent px-2 py-2 text-[14px] outline-none placeholder:text-ink-faint" />
-              <button type="button" onClick={submit} disabled={busy || !text.trim()} aria-label="Send"
+              <button type="button" onClick={() => (file ? void sendFile() : submit())} disabled={busy || fileBusy || (!file && !text.trim())} aria-label="Send"
                 className="mb-0.5 grid h-10 w-10 shrink-0 place-items-center rounded-full bg-[#25D366] text-white shadow-sm transition hover:bg-[#1fb658] disabled:bg-paper-sunk disabled:text-ink-faint">
-                {busy ? <Spinner /> : <Icon name="send" className="h-[18px] w-[18px]" />}
+                {busy || fileBusy ? <Spinner /> : <Icon name="send" className="h-[18px] w-[18px]" />}
               </button>
             </div>
             <p className="mt-1.5 flex flex-wrap items-center gap-x-2 px-1 text-[11px] text-ink-faint">
@@ -500,6 +542,14 @@ function Details({ d, sheet }: { d: D; sheet?: boolean }) {
   );
 }
 
+/** Message text with its web links clickable (e.g. a customer's 📍 location opens in Maps). */
+function Linked({ text }: { text: string }) {
+  const parts = text.split(/(https?:\/\/[^\s]+)/g);
+  return <>{parts.map((p, i) => (/^https?:\/\//.test(p)
+    ? <a key={i} href={p} target="_blank" rel="noreferrer noopener" className="break-all text-[#027eb5] underline">{/maps\.google\./.test(p) ? "📍 Open in Maps" : p}</a>
+    : <span key={i}>{p}</span>))}</>;
+}
+
 function Ticks({ s }: { s: string | null }) {
   if (s === "failed") return <span className="inline-flex text-bad" title="Not delivered"><Icon name="alert" className="h-3.5 w-3.5" /></span>;
   const read = s === "read";
@@ -514,15 +564,21 @@ function Ticks({ s }: { s: string | null }) {
   return null;
 }
 
-/** A photo / voice note / video / document the customer sent, loaded from WhatsApp when the chat is open. */
-function MediaView({ msgId, type }: { msgId: number; type: string }) {
+/** A photo / voice note / video / document in the chat (from the customer, Wai or the team), loaded when the chat is open. */
+function MediaView({ msgId, type, file }: { msgId: number; type: string; file?: string | null }) {
   const { id } = useParams();
   const src = `/store/${id}/inbox/media/${msgId}`;
   const [failed, setFailed] = useState(false);
   if (failed) return <p className="mb-1 text-[12px] text-ink-faint">This file is no longer available on WhatsApp.</p>;
   if (type === "image" || type === "sticker")
-    return <a href={src} target="_blank" rel="noreferrer"><img src={src} alt="Photo from the customer" loading="lazy" onError={() => setFailed(true)} className="mb-1 max-h-72 max-w-full rounded-lg object-contain" /></a>;
+    return <a href={src} target="_blank" rel="noreferrer"><img src={src} alt="Photo" loading="lazy" onError={() => setFailed(true)} className="mb-1 max-h-72 max-w-full rounded-lg object-contain" /></a>;
   if (type === "audio") return <audio controls preload="none" src={src} onError={() => setFailed(true)} className="mb-1 h-10 w-64 max-w-full" />;
   if (type === "video") return <video controls preload="metadata" src={src} onError={() => setFailed(true)} className="mb-1 max-h-72 max-w-full rounded-lg" />;
-  return <a href={src} target="_blank" rel="noreferrer" className="mb-1 inline-flex items-center gap-1 text-[13px] font-medium text-pine underline">Open the file</a>;
+  return (
+    <a href={src} target="_blank" rel="noreferrer" className="mb-1 flex items-center gap-2.5 rounded-lg bg-black/[.04] px-2.5 py-2 hover:bg-black/[.07]">
+      <span className="grid h-9 w-9 shrink-0 place-items-center rounded-md bg-white text-[10px] font-bold uppercase text-ink-soft">{file?.split(".").pop()?.slice(0, 4) || "file"}</span>
+      <span className="min-w-0 truncate text-[13px] font-medium text-pine">{file || "Open the file"}</span>
+      <Icon name="download" className="h-4 w-4 shrink-0 text-ink-soft" />
+    </a>
+  );
 }

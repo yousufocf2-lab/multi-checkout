@@ -19,7 +19,7 @@ export const windowOpen = (lastInboundAt: Date | string | null | undefined) =>
   Boolean(lastInboundAt && Date.now() - new Date(lastInboundAt).getTime() < WINDOW_MS);
 
 /** Logs a message Growpefy sent (order template, auto reply…). Creates the conversation the first time. */
-export async function logOutbound(storeId: number, phone: string, m: { kind: string; body: string; waMessageId?: string | null; orderId?: string | null; name?: string; sentBy?: string; chargedPaise?: number; line?: "growpefy" | "own" }) {
+export async function logOutbound(storeId: number, phone: string, m: { kind: string; body: string; waMessageId?: string | null; orderId?: string | null; name?: string; sentBy?: string; chargedPaise?: number; line?: "growpefy" | "own"; media?: WaMedia | null }) {
   const [conv] = await db.insert(waConversations).values({ storeId, phone, name: m.name ?? "", lastMessageAt: new Date(), ...(m.line ? { line: m.line } : {}) })
     .onConflictDoUpdate({
       target: [waConversations.storeId, waConversations.phone],
@@ -28,6 +28,7 @@ export async function logOutbound(storeId: number, phone: string, m: { kind: str
   await db.insert(waMessages).values({
     conversationId: conv.id, storeId, direction: "out", kind: m.kind, body: m.body.slice(0, 4000),
     waMessageId: m.waMessageId ?? null, status: m.waMessageId ? "sent" : null, orderId: m.orderId ?? null, sentBy: m.sentBy ?? null, chargedPaise: m.chargedPaise ?? 0,
+    media: m.media ?? null,
   });
   return conv;
 }
@@ -40,7 +41,7 @@ export type InboundMessage = {
   interactive?: { button_reply?: { title?: string }; list_reply?: { title?: string } };
   image?: { id?: string; mime_type?: string; caption?: string }; video?: { id?: string; mime_type?: string; caption?: string };
   document?: { id?: string; mime_type?: string; filename?: string; caption?: string };
-  audio?: { id?: string; mime_type?: string; voice?: boolean }; sticker?: { id?: string; mime_type?: string }; location?: { name?: string; address?: string };
+  audio?: { id?: string; mime_type?: string; voice?: boolean }; sticker?: { id?: string; mime_type?: string }; location?: { name?: string; address?: string; latitude?: number; longitude?: number };
 };
 
 /** The media id of a photo / video / voice note / document / sticker the customer sent. */
@@ -61,7 +62,12 @@ export function inboundBody(msg: InboundMessage) {
     case "document": return { kind: "media", body: `📄 ${msg.document?.filename ?? "Document"}` };
     case "audio": return { kind: "media", body: "🎤 Voice message" };
     case "sticker": return { kind: "media", body: "Sticker" };
-    case "location": return { kind: "media", body: `📍 ${msg.location?.name ?? msg.location?.address ?? "Location"}` };
+    case "location": {
+      const l = msg.location ?? {};
+      const at = l.latitude != null && l.longitude != null ? `${Number(l.latitude).toFixed(6)},${Number(l.longitude).toFixed(6)}` : "";
+      const named = [l.name, l.address].filter(Boolean).join(", ");
+      return { kind: "location", body: `📍 Location${named ? `: ${named}` : ""}${at ? `\n${at}\nhttps://maps.google.com/?q=${at}` : ""}` };
+    }
     default: return { kind: "media", body: "Message (open WhatsApp to view)" };
   }
 }
