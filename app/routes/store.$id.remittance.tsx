@@ -269,7 +269,7 @@ function Funnel({ d }: { d: LD }) {
 }
 
 /** Team pay by person: hover (or tap) the Team pay line. */
-function TeamTip({ team }: { team: { name: string; full: number; stores: number; salary: number; incentive: number }[] }) {
+function TeamTip({ team }: { team: { name: string; full: number; stores: number; salary: number; incentive: number; hasIncentive?: boolean; note?: string }[] }) {
   const total = team.reduce((a, m) => a + m.salary + m.incentive, 0);
   return (
     <div className="pointer-events-none absolute bottom-full left-0 z-30 mb-2 hidden w-[min(380px,90vw)] rounded-xl bg-[#101828] p-3 text-[12.5px] text-white shadow-xl group-hover:block group-focus:block">
@@ -279,9 +279,9 @@ function TeamTip({ team }: { team: { name: string; full: number; stores: number;
         <tbody>
           {team.map((m) => (
             <tr key={m.name} className="border-t border-white/10">
-              <td className="py-1 pr-2">{m.name}{m.stores > 1 && <span className="block text-[10.5px] text-white/55">{rp(m.full)} earned · split over {m.stores} stores</span>}</td>
+              <td className="py-1 pr-2">{m.name}{m.stores > 1 && <span className="block text-[10.5px] text-white/55">{rp(m.full)} earned · split over {m.stores} stores</span>}{m.note && <span className="block text-[10.5px] text-white/55">Incentive: {m.note}</span>}</td>
               <td className="num py-1 text-right">{rp(m.salary)}</td>
-              <td className="num py-1 text-right">{m.incentive ? rp(m.incentive) : "–"}</td>
+              <td className="num py-1 text-right">{m.incentive ? rp(m.incentive) : m.hasIncentive ? rp(0) : "–"}</td>
               <td className="num py-1 text-right font-semibold">{rp(m.salary + m.incentive)}</td>
             </tr>
           ))}
@@ -303,7 +303,7 @@ function Breakdown({ d }: { d: LD }) {
     { l: "Team pay", v: -(p.salaries + p.incentives), c: "#7a5af8", team: p.teamPay },
     { l: "Growpefy", v: -p.growpefy.total, c: "#0e9384",
       sub: [["Subscription", p.growpefy.subscription], ["Sale fees", p.growpefy.saleFees], ["WhatsApp & Wai", p.growpefy.whatsapp], ["OTP", p.growpefy.otp], ["Server (Railway)", p.growpefy.hosting]].filter(([, v]) => (v as number) > 0).map(([k, v]) => `${k} ${rp(v as number)}`).join(" · ") },
-  ] as { l: string; v: number; c: string; sub?: string; team?: { name: string; full: number; stores: number; salary: number; incentive: number }[] }[];
+  ] as { l: string; v: number; c: string; sub?: string; team?: { name: string; full: number; stores: number; salary: number; incentive: number; hasIncentive?: boolean; note?: string }[] }[];
   const max = Math.max(1, ...rows.map((r) => Math.abs(r.v)), Math.abs(p.profit));
   return (
     <section className="panel rise p-4 sm:p-5" style={{ animationDelay: "300ms" }}>

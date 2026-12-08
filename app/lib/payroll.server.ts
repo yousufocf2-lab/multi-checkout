@@ -155,6 +155,27 @@ export async function memberBatch(memberId: number, month: string, asOf = new Da
 }
 export type MemberBatch = NonNullable<Awaited<ReturnType<typeof memberBatch>>>;
 
+/**
+ * P&L: the "% of batch profit" incentive a member earns on this store for these days. Each month's batch
+ * (orders they confirmed that month, as known now) is counted for the part of the month inside the range.
+ */
+export async function batchIncentiveForRange(store: Store, memberId: number, since: string, until: string) {
+  const out = { paise: 0, notes: [] as string[] };
+  for (let month = monthOf(since); month <= monthOf(until); month = (() => { const [y, m] = month.split("-").map(Number); return m === 12 ? `${y + 1}-01` : `${y}-${String(m + 1).padStart(2, "0")}`; })()) {
+    const mi = monthInfo(month);
+    const s = since > mi.since ? since : mi.since, e = until < mi.until ? until : mi.until;
+    const days = Math.round((Date.parse(`${e}T00:00:00Z`) - Date.parse(`${s}T00:00:00Z`)) / 86400_000) + 1;
+    if (days <= 0) continue;
+    const b = await memberBatch(memberId, month);
+    for (const l of b?.lines ?? []) {
+      if (l.store !== store.name || !/batch profit/.test(l.rule)) continue;
+      out.paise += Math.round((l.paise * days) / mi.days);
+      out.notes.push(`${mi.label}: ${l.rule}, ${l.basis}${days < mi.days ? ` (${days} of ${mi.days} days)` : ""}`);
+    }
+  }
+  return out;
+}
+
 /** The locked amount of a payout; locks it the first time it's asked for after the payout day. */
 async function locked(memberId: number, month: string, kind: "main" | "carry", day: string) {
   const [s] = await db.select().from(paySnapshots).where(and(eq(paySnapshots.memberId, memberId), eq(paySnapshots.month, month), eq(paySnapshots.kind, kind))).limit(1);

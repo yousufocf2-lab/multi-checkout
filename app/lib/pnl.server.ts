@@ -135,11 +135,27 @@ export async function pnl(store: Store, range: Range, opts: { all?: boolean } = 
   const adsPaise = Math.round((spend?.spend ?? 0) * 100);
   // Salaries day by day from each member's salary history, this store's share only
   const salaryPaise = team.book ? Math.round(team.list.reduce((a, m) => a + salaryFor(team.book!, m.id, range.since, range.until) * m.share, 0)) : 0;
+  // "% of batch profit" incentives (paid on each month's batch of confirmed orders) for this store and these days
+  const batchRules = rules.filter((r) => r.type === "batch_profit_pct" && r.fromDate <= range.until && (!r.toDate || r.toDate >= range.since));
+  const batchNote = new Map<number, string[]>();
+  if (batchRules.length) {
+    const { batchIncentiveForRange } = await import("./payroll.server");
+    for (const id of [...new Set(batchRules.map((r) => r.memberId))]) {
+      const b = await batchIncentiveForRange(store, id, range.since, range.until).catch(() => null);
+      if (!b) continue;
+      batchNote.set(id, b.notes);
+      console.log(`[pnl] store ${store.id} member ${id} ${range.since}..${range.until}: batch incentive ${b.paise} · ${b.notes.join(" · ")}`);
+      const cur = inc.get(id) ?? { paise: 0, lines: [] };
+      cur.paise += b.paise;
+      cur.lines.push({ rule: "% of batch profit", orders: 0, paise: b.paise });
+      inc.set(id, cur);
+    }
+  }
   const incentivePaise = [...inc.values()].reduce((a, x) => a + x.paise, 0);
   // Who it is: each member's pay for the range, the part on this store (split across the stores they work on) and incentive
   const teamPay = team.book ? team.list.map((m) => {
     const full = salaryFor(team.book!, m.id, range.since, range.until);
-    return { name: m.name, full, stores: m.stores, salary: Math.round(full * m.share), incentive: inc.get(m.id)?.paise ?? 0 };
+    return { name: m.name, full, stores: m.stores, salary: Math.round(full * m.share), incentive: inc.get(m.id)?.paise ?? 0, hasIncentive: inc.has(m.id), note: (batchNote.get(m.id) ?? []).join(" · ") };
   }).filter((m) => m.salary || m.incentive) : [];
   // Packing: each order's packing type (by its products) and the rates on its ship date. RTO stock back at the warehouse
   // goes out again in a re-pack: the saving (new pack − re-pack) is shared across that packing type's orders.
