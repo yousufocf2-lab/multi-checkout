@@ -1,4 +1,5 @@
 import type { ActionFunctionArgs, LoaderFunctionArgs } from "@remix-run/node";
+import { addLesson, learnFromReply, questionBefore } from "~/lib/wai-lessons.server";
 import { hiddenConversationSql } from "~/lib/inbox-rules.server";
 import { HANDOFF_REASONS, clearHandoff, setWaiBlocked } from "~/lib/wa-ai.server";
 import { json } from "@remix-run/node";
@@ -70,7 +71,7 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
   }
   const w = store.waOwn ?? {};
   return json({
-    canBlockWai: can(viewer, "settings"), waiOn: Boolean(store.waAi?.on),
+    canBlockWai: can(viewer, "settings"), waiOn: Boolean(store.waAi?.on), canTeach: can(viewer, "settings"), storeCode: params.id ?? "",
     storeId: store.id, ready: waReady(m) || own, own, ownPhone: own ? (w.displayPhone || "") : "",
     followupReady: Boolean(m.waFollowupTemplate), ownFollowupReady: Boolean(w.followupTemplate),
     price: { reply: rates.waReply ?? 7, followup: rates.waFollowup ?? 150 },
@@ -101,7 +102,23 @@ export async function action({ request, params }: ActionFunctionArgs) {
     return json({ ok: true });
   }
   const by = viewer.role === "admin" ? (viewer.staff ? `${viewer.staff.name} (Growpefy)` : "Growpefy admin") : (viewer.member?.name ?? viewer.name);
+  // Teach Wai: what it should have said instead of one of its replies
+  if (fd.get("intent") === "teach") {
+    if (!can(viewer, "settings")) return json({ ok: false, error: "Only a manager can teach Wai" }, { status: 403 });
+    if (!store.ownerId) return json({ ok: false, error: "This store has no owner" }, { status: 400 });
+    const msgId = Number(fd.get("msg"));
+    const [msg] = await db.select().from(waMessages).where(and(eq(waMessages.id, msgId), eq(waMessages.storeId, store.id), eq(waMessages.conversationId, conv))).limit(1);
+    if (!msg) return json({ ok: false, error: "Message not found" }, { status: 404 });
+    const question = String(fd.get("question") ?? "").trim() || await questionBefore(store.id, conv, msg.id);
+    const r = await addLesson(store.ownerId, {
+      storeIds: fd.get("scope") === "store" ? [store.id] : null, question, wrong: msg.body, answer: String(fd.get("answer") ?? ""),
+      source: "correction", by, convId: conv,
+    });
+    return json("error" in r ? { ok: false, error: r.error } : { ok: true, taught: true }, { status: "error" in r ? 400 : 200 });
+  }
   const r = fd.get("intent") === "followup" ? await sendFollowup(store, conv, by) : await sendReply(store, conv, String(fd.get("text") ?? ""), by);
+  // Wai learns from how the team answers (the owner's own replies count right away, others wait for approval)
+  if (r.ok && fd.get("intent") !== "followup") void learnFromReply(store, conv, String(fd.get("text") ?? ""), by, viewer.role === "owner" && !viewer.member);
   return json(r, { status: r.ok ? 200 : 400 });
 }
 
@@ -184,7 +201,10 @@ export default function Inbox() {
                 <h2 className="text-[17px] font-semibold tracking-tight">Chats</h2>
                 {d.own && d.ownPhone && <p className="num text-[11.5px] text-ink-faint">On {d.ownPhone}</p>}
               </div>
-              {counts.unread > 0 && <span className="rounded-full bg-[#25D366]/15 px-2.5 py-1 text-[11px] font-semibold text-emerald-800">{counts.unread} unread</span>}
+              <div className="flex items-center gap-2">
+                {counts.unread > 0 && <span className="rounded-full bg-[#25D366]/15 px-2.5 py-1 text-[11px] font-semibold text-emerald-800">{counts.unread} unread</span>}
+                {d.canTeach && <Link to="../wai-training" relative="path" className="rounded-full border border-rule px-2.5 py-1 text-[11px] font-semibold text-pine hover:bg-paper">🎓 Wai training</Link>}
+              </div>
             </div>
             <label className="relative block">
               <Icon name="search" className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-ink-faint" />
@@ -300,6 +320,7 @@ function Thread({ d, onBack, onInfo, showInfo }: { d: D; onBack: () => void; onI
   const busy = send.state !== "idle";
   const submit = () => { if (text.trim() && !busy) send.submit({ intent: "reply", conversation: String(a.id), text }, { method: "post" }); };
   const pending = busy && send.formData?.get("intent") === "reply" ? String(send.formData.get("text") ?? "") : null;
+  const [teachId, setTeachId] = useState<number | null>(null);
   // Attach a photo / video / audio / document (sent with the typed text as its caption)
   const { id: storeParam } = useParams();
   const revalidator = useRevalidator();
@@ -388,7 +409,7 @@ function Thread({ d, onBack, onInfo, showInfo }: { d: D; onBack: () => void; onI
               const first = i === 0 || g.items[i - 1].direction !== m.direction;
               const sys = m.kind === "template" || m.kind === "auto" || m.kind === "followup";
               return (
-                <div key={m.id} className={`flex ${out ? "justify-end" : "justify-start"} ${first ? "pt-2" : ""}`}>
+                <div key={m.id} className={`flex ${teachId === m.id ? "flex-col items-end gap-2" : ""} ${out ? "justify-end" : "justify-start"} ${first ? "pt-2" : ""} ${d.canTeach && out && m.sentBy === "Wai" ? "pb-2" : ""}`}>
                   <div className={`relative max-w-[min(78%,560px)] rounded-2xl px-3 pb-1.5 pt-2 text-[14px] leading-[1.45] shadow-[0_1px_.5px_rgba(0,0,0,.13)] ${out ? "bg-[#d9fdd3] text-[#111b21]" : "bg-white text-[#111b21]"} ${first ? (out ? "rounded-tr-md" : "rounded-tl-md") : ""}`}>
                     {sys && (
                       <p className="mb-1 flex items-center gap-1 text-[10.5px] font-semibold uppercase tracking-wide text-emerald-700">
@@ -404,7 +425,11 @@ function Thread({ d, onBack, onInfo, showInfo }: { d: D; onBack: () => void; onI
                       <span>{clock(m.at)}</span>
                       {out && <Ticks s={m.status} />}
                     </p>
+                    {d.canTeach && out && m.sentBy === "Wai" && teachId !== m.id && (
+                      <button type="button" onClick={() => setTeachId(m.id)} className="absolute -bottom-2.5 left-2 rounded-full border border-rule bg-white px-2 py-0.5 text-[10.5px] font-semibold text-pine shadow-sm hover:bg-paper">✏️ Teach Wai</button>
+                    )}
                   </div>
+                  {teachId === m.id && <TeachBox convId={a.id} msgId={m.id} question={lastAsk(g.items, i)} onClose={() => setTeachId(null)} />}
                 </div>
               );
             })}
@@ -539,6 +564,43 @@ function Details({ d, sheet }: { d: D; sheet?: boolean }) {
         )}
       </div>
     </aside>
+  );
+}
+
+/** The customer's message(s) just before a Wai reply (same day's list), for the Teach box. */
+function lastAsk(items: { direction: string; body: string }[], i: number) {
+  const out: string[] = [];
+  for (let k = i - 1; k >= 0; k--) { if (items[k].direction === "out") { if (out.length) break; continue; } out.unshift(items[k].body); }
+  return out.join("\n");
+}
+
+/** Teach Wai what it should have said. Saved as a lesson Wai follows from its next reply on. */
+function TeachBox({ convId, msgId, question, onClose }: { convId: number; msgId: number; question: string; onClose: () => void }) {
+  const f = useFetcher<{ ok: boolean; error?: string; taught?: boolean }>();
+  const busy = f.state !== "idle";
+  if (f.data?.taught) return (
+    <div className="w-full max-w-[min(92%,560px)] rounded-2xl border border-emerald-200 bg-emerald-50 px-3 py-2.5 text-[13px] text-emerald-900">
+      ✅ Wai learnt this. It follows it from the next reply, in all chats. <button type="button" onClick={onClose} className="ml-1 font-semibold underline">Close</button>
+    </div>
+  );
+  return (
+    <f.Form method="post" className="w-full max-w-[min(92%,560px)] space-y-2 rounded-2xl border border-rule bg-white p-3 text-[13px] shadow-md">
+      <input type="hidden" name="intent" value="teach" />
+      <input type="hidden" name="conversation" value={convId} />
+      <input type="hidden" name="msg" value={msgId} />
+      <p className="font-semibold">Teach Wai</p>
+      <label className="block"><span className="text-[11.5px] font-medium text-ink-soft">When a customer asks</span>
+        <textarea name="question" defaultValue={question} rows={2} className="input mt-1 w-full py-1.5 text-[13px]" /></label>
+      <label className="block"><span className="text-[11.5px] font-medium text-ink-soft">Wai should say / do (write it your way, Wai puts it in its own words)</span>
+        <textarea name="answer" required rows={4} autoFocus placeholder="e.g. Never say they can check the watch before paying. Say it's sealed packed, open box only on prepaid, 7-day replacement on this WhatsApp…" className="input mt-1 w-full py-1.5 text-[13px]" /></label>
+      <div className="flex flex-wrap items-center gap-2">
+        <select name="scope" className="input h-8 py-0 text-[12.5px]" defaultValue="all"><option value="all">All my stores</option><option value="store">Only this store</option></select>
+        <span className="flex-1" />
+        <button type="button" onClick={onClose} className="btn-secondary h-8 px-3 text-[12.5px]">Cancel</button>
+        <button type="submit" disabled={busy} className="btn-primary h-8 px-3 text-[12.5px]">{busy ? "Saving…" : "Teach"}</button>
+      </div>
+      {f.data && !f.data.ok && <p className="text-[12px] text-bad">{f.data.error}</p>}
+    </f.Form>
   );
 }
 

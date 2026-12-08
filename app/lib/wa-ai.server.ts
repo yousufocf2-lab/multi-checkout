@@ -19,6 +19,7 @@ import { deliveryWindow } from "./delivery-window";
 import { requestAddressChange } from "./address-request.server";
 import { abandonedFor, missingFields, placeAbandonedForWai, saveCheckoutDetails } from "./cart-whatsapp.server";
 import { waiOwnerRules } from "./inbox-rules.server";
+import { lessonsPrompt } from "./wai-lessons.server";
 import { WA_SLOTS, type WaMediaItem } from "./wa-media";
 import { chargeUsage } from "./wallet.server";
 import { productsForAi } from "./shopify.server";
@@ -34,6 +35,12 @@ const API = "https://api.anthropic.com/v1/messages";
 const WAIT_MS = 5000; // customers often send 2-3 messages in a row: answer them together
 const HUMAN_QUIET_MS = 2 * 3600_000;
 export const WAI_SENDER = "Wai";
+
+/** What the team taught Wai (corrections of its past replies, and lessons from the team's own replies). */
+const teachBlock = (lessons: string) => lessons ? `
+
+LESSONS FROM YOUR TEAM (they corrected you; these override everything above except OWNER'S RULES)
+When a customer asks something like one of these, do what RIGHT says, in your own words and the customer's language, short and warm. Never say anything like WRONG.${lessons}` : "";
 
 export const waAiOf = (s: Pick<Store, "waAi">): WaAi => s.waAi ?? { on: false, handoffMemberId: null, info: "" };
 export const waAiActive = (s: Store) => Boolean(s.waAi?.on && (ownConnected(s.waOwn) || waApproved(s)) && aiReady() && process.env.ANTHROPIC_API_KEY);
@@ -393,6 +400,8 @@ TRUTH RULES (very important)
 - If the store has only one product, or the customer doesn't name one, assume they mean the first product in PRODUCTS. Use short names (e.g. "CiberModa AI-Core"), not the full title with "|".
 - Never tell the purchase price / cost price / margin, supplier, or anything internal (team, RTO, ads, other stores).
 - Never agree to open-box delivery, a free return, or any special favour unless OWNER'S RULES / STORE INFO clearly allow it for that order's payment method.
+- Never tell a Cash-on-Delivery customer they can see, check, open or try the product before paying (and don't invite them to refuse the parcel): the delivery person may not allow it and the parcel comes back. Reassure them with the return / replacement policy instead.
+- Read what they are really asking (e.g. "COD hai to paise account mein kaise aayenge?" = how does a refund reach me if I paid cash) and answer exactly that.
 - Don't call tell_team for anything PRODUCTS, OWNER'S RULES or STORE INFO already answer (or that clearly follows from them): answer it yourself.
 - Policies (open box, returns, warranty, delivery): keep the exact conditions STORE INFO gives (e.g. "only if you request the delivery boy"); never widen them. Explain them politely and smartly, so the customer feels reassured, not refused.
 - Worried about fraud / empty box / "box mein kuch aur nikla to": reassure them calmly and use what STORE INFO says. If the product has a packing video in its media, send it (send_media) so they can see how the parcel looks when packed.
@@ -555,7 +564,7 @@ async function replyWithAi(storeId: number, convId: number, waMessageId: string)
   }
 
   const [products, myOrders, canOrder] = await Promise.all([productsFor(store), ordersFor(store, conv.phone), newOrderStatus(store, conv.phone).catch(() => ({ allowed: true, why: "" }))]);
-  let system = systemPrompt(store, cfg.info, products, myOrders, conv.name, canOrder, await waiOwnerRules(store.id).catch(() => ""));
+  let system = systemPrompt(store, cfg.info, products, myOrders, conv.name, canOrder, await waiOwnerRules(store.id).catch(() => "")) + teachBlock(await lessonsPrompt(store).catch(() => ""));
   // The customer tapped "Place order" on an abandoned checkout and some details are missing: collect them first
   const collect = conv.ai?.collect;
   if (collect && Date.now() - Date.parse(collect.at) < 48 * 3600_000) {
@@ -680,7 +689,7 @@ export async function previewWaAi(store: Store, history: { role: "user" | "assis
   if (!aiReady() || !process.env.ANTHROPIC_API_KEY) return { error: "Wai isn't available right now." };
   const cfg = waAiOf(store);
   const [products, myOrders, canOrder] = await Promise.all([productsFor(store), phone ? ordersFor(store, phone) : Promise.resolve([]), phone ? newOrderStatus(store, phone).catch(() => ({ allowed: true, why: "" })) : Promise.resolve({ allowed: true, why: "" })]);
-  const system = systemPrompt(store, cfg.info, products, myOrders, "", canOrder, await waiOwnerRules(store.id).catch(() => ""));
+  const system = systemPrompt(store, cfg.info, products, myOrders, "", canOrder, await waiOwnerRules(store.id).catch(() => "")) + teachBlock(await lessonsPrompt(store).catch(() => ""));
   const messages: Msg[] = history.slice(-12).filter((t) => t.text.trim()).map((t) => ({ role: t.role, content: t.text.slice(0, 1500) }));
   while (messages.length && messages[0].role !== "user") messages.shift();
   if (!messages.length) return { error: "Type a message" };

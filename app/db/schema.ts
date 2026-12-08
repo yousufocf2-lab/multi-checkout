@@ -129,6 +129,27 @@ export const ownerOtps = pgTable(
 );
 
 /** WhatsApp inbox: one conversation per store + customer number. Only numbers Growpefy messaged for an order. */
+/**
+ * Wai's training: what the team taught it. From a correction in the inbox ("Wai said X, it should say Y"),
+ * written by hand, or learnt from a team member's reply (those wait for approval unless the owner wrote them).
+ * storeIds null = every store of the owner.
+ */
+export const waiLessons = pgTable("wai_lessons", {
+  id: serial("id").primaryKey(),
+  ownerId: integer("owner_id").notNull(),
+  storeIds: jsonb("store_ids").$type<number[] | null>(),
+  question: text("question").notNull().default(""),
+  wrong: text("wrong").notNull().default(""),
+  answer: text("answer").notNull(),
+  source: text("source").notNull().default("manual"), // correction | manual | team
+  status: text("status").notNull().default("active"), // active | pending | off
+  createdBy: text("created_by"),
+  convId: integer("conv_id"),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+}, (t) => [index("wai_lessons_owner_idx").on(t.ownerId, t.status)]);
+export type WaiLesson = typeof waiLessons.$inferSelect;
+
 export const waConversations = pgTable(
   "wa_conversations",
   {

@@ -85,7 +85,7 @@ const STORE_SECTION: Record<string, string> = {
   products: "open",
   promotions: "offers", "to-ship": "orders", profit: "ads",
   catalog: "products", collections: "products", inventory: "products", media: "products", themes: "online_store", editor: "online_store",
-  pages: "online_store", website: "settings", integrations: "developer", drafts: "orders", calls: "confirm|abandoned_calls|ofd_calls", revive: "confirm|orders", "address-request": "confirm|orders",
+  pages: "online_store", website: "settings", integrations: "developer", drafts: "orders", calls: "confirm|abandoned_calls|ofd_calls", revive: "confirm|orders", "address-request": "confirm|orders", "wai-training": "settings",
   live: "analytics", "team-report": "team|analytics", shopify: "settings", files: "products", menus: "online_store",
 };
 

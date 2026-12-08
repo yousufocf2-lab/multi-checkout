@@ -597,7 +597,7 @@ function WaiReplies({ d, msg }: { d: D; msg: (f: string) => React.ReactNode }) {
           <span className="mt-1 block text-[11.5px] text-ink-faint">The first one is treated as your main product when a customer doesn't say which. Up to 20.</span>
         </div>
         <label className="block">
-          <span className="mb-1 block text-xs font-medium text-ink-soft">Store info for Wai (warranty, returns, delivery, how-tos)</span>
+          <span className="mb-1 block text-xs font-medium text-ink-soft">Store info for Wai (warranty, returns, delivery, how-tos) · <Link to="../wai-training" relative="path" className="text-pine underline">Wai training: what Wai has been taught</Link></span>
           <textarea name="info" defaultValue={w.info} rows={8} maxLength={6000} placeholder={INFO_PLACEHOLDER} className="input text-[13px] leading-relaxed" disabled={!d.canSettings} />
           <span className="mt-1 block text-[11.5px] text-ink-faint">Wai says only what's written here and on your product pages. It never invents features, offers or dates, and never shares purchase prices.</span>
         </label>

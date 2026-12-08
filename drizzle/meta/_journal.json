@@ -841,6 +841,13 @@
       "when": 1798220400000,
       "tag": "0119_wai_strap_rule",
       "breakpoints": true
+    },
+    {
+      "idx": 120,
+      "version": "7",
+      "when": 1798224000000,
+      "tag": "0120_wai_lessons",
+      "breakpoints": true
     }
   ]
 }
