@@ -40,15 +40,19 @@ async function accessToken() {
   return access.token;
 }
 
-export type Push = { title: string; body: string; link?: string; channel?: string; tag?: string };
+/** How a notification looks: its colour and banner picture (public/push/<look>.png), so each kind is told apart at a glance. */
+export type PushLook = "order" | "ofd" | "delivered" | "alert";
+const LOOK: Record<PushLook, string> = { order: "#4F46E5", ofd: "#EA580C", delivered: "#059669", alert: "#DC2626" };
+export type Push = { title: string; body: string; link?: string; channel?: string; tag?: string; look?: PushLook };
+const banner = (look: PushLook) => { const base = (process.env.APP_URL ?? "").replace(/\/+$/, ""); return base ? `${base}/push/${look}.png` : undefined; };
 
 async function sendOne(token: string, p: Push, bearer: string, project: string) {
   const r = await fetch(`https://fcm.googleapis.com/v1/projects/${project}/messages:send`, {
     method: "POST", headers: { Authorization: `Bearer ${bearer}`, "Content-Type": "application/json" },
     body: JSON.stringify({ message: {
-      token, notification: { title: p.title, body: p.body },
-      data: { link: p.link ?? "/dashboard" },
-      android: { priority: "HIGH", notification: { channel_id: p.channel ?? "o_sale", tag: p.tag, color: "#0B5D4B", icon: "ic_stat_growpefy", notification_priority: "PRIORITY_MAX", visibility: "PUBLIC" } },
+      token, notification: { title: p.title, body: p.body, ...(p.look && banner(p.look) ? { image: banner(p.look) } : {}) },
+      data: { link: p.link ?? "/dashboard", look: p.look ?? "" },
+      android: { priority: "HIGH", notification: { channel_id: p.channel ?? "o_sale", tag: p.tag, color: p.look ? LOOK[p.look] : "#0B5D4B", icon: "ic_stat_growpefy", notification_priority: "PRIORITY_MAX", visibility: "PUBLIC" } },
     } }),
   });
   if (r.ok) return true;
@@ -78,7 +82,8 @@ export async function pushKind(rows: TokenRow[], kind: SoundKind, p: Omit<Push, 
     by.set(ch, [...(by.get(ch) ?? []), r.token]);
   }
   let n = 0;
-  for (const [channel, tokens] of by) n += await pushTo(tokens, { ...p, channel });
+  const look: PushLook = p.look ?? (kind === "delivered" ? "delivered" : kind === "alert" ? "alert" : "order");
+  for (const [channel, tokens] of by) n += await pushTo(tokens, { ...p, channel, look });
   return n;
 }
 
@@ -94,8 +99,9 @@ export async function pushAssigned(userId: number, memberId: number, o: { id: st
   if (!want.length) return 0;
   const name = o.name ?? `#${o.id.slice(-6).toUpperCase()}`;
   return pushKind(want, "order", {
-    title: `${head(name, o.customer, o.total)}${opts.ofd ? " · Out for delivery 🚚" : ""}`,
-    body: line(o.customer, o.paymentMethod, o.items),
+    look: opts.ofd ? "ofd" : "order",
+    title: opts.ofd ? `🚚 ${num(name)} · Out for delivery · ${inr(o.total)}` : `🛒 ${head(name, o.customer, o.total)}`,
+    body: opts.ofd ? [fullName(o.customer), place(o.customer), payOf(o.paymentMethod)].filter(Boolean).join(" · ") : line(o.customer, o.paymentMethod, o.items),
     link: "/dashboard/calls", tag: `${opts.ofd ? "f" : "o"}${o.id}`,
   });
 }
@@ -105,7 +111,7 @@ export async function pushToPeople(userId: number, memberId: number | null, p: P
   const rows = await db.select({ token: pushTokens.token, memberId: pushTokens.memberId, prefs: pushTokens.prefs }).from(pushTokens)
     .where(and(eq(pushTokens.userId, userId), memberId == null ? isNull(pushTokens.memberId) : eq(pushTokens.memberId, memberId)));
   const want = rows.filter((r) => prefsWithDefaults(r.prefs, r.memberId != null).alerts);
-  return pushKind(want, "alert", p);
+  return pushKind(want, "alert", { ...p, title: /^\p{Extended_Pictographic}/u.test(p.title) ? p.title : `🚨 ${p.title}` });
 }
 
 /** This install's settings (only for the account it belongs to). */
@@ -137,7 +143,11 @@ const fullName = (c: { firstName?: string | null; lastName?: string | null } | n
 const place = (c: { city?: string | null; state?: string | null } | null) => [c?.city, c?.state ? stateName(c.state) : ""].filter(Boolean).join(", ");
 const payOf = (m: string | null) => (m === "cod" ? "COD" : "Prepaid");
 /** "34872 · Rahul Kumar · ₹1,899" (order number first, no #) */
-const head = (name: string, c: Parameters<typeof fullName>[0], total: number) => `${name.replace(/^#/, "")} · ${fullName(c)} · ${inr(total)}`;
+const head = (name: string, c: Parameters<typeof fullName>[0], total: number) => `${num(name)} · ${fullName(c)} · ${inr(total)}`;
+const num = (name: string) => name.replace(/^#/, "");
+/** "Rahul Kumar · House 12, Katiya Tola, Lucknow, Uttar Pradesh" */
+const whoWhere = (c: { firstName?: string | null; lastName?: string | null; address1?: string | null; city?: string | null; state?: string | null } | null) =>
+  [fullName(c), [c?.address1?.trim().slice(0, 60), place(c)].filter(Boolean).join(", ")].filter(Boolean).join(" · ");
 /** "Lucknow, Uttar Pradesh · COD · Product" */
 const line = (c: Parameters<typeof place>[0], method: string | null, items: { title: string }[]) => [place(c), payOf(method), what(items)].filter(Boolean).join(" · ");
 const what = (items: { title: string; quantity?: number }[]) => items.map((l) => l.title.split("|")[0].trim()).join(", ").slice(0, 90);
@@ -173,7 +183,7 @@ async function tick(since: Date, until: Date) {
     const to = tokens.filter((t) => t.userId === s.ownerId && prefsWithDefaults(t.prefs, t.memberId != null).orders
       && (t.memberId == null || (memberOf.get(t.memberId)?.active && (!memberOf.get(t.memberId)!.storeIds || memberOf.get(t.memberId)!.storeIds!.includes(s.id)))));
     const name = o.name ?? `#${o.id.slice(-6).toUpperCase()}`;
-    const p = (member: boolean) => ({ title: head(name, o.customer, o.total), body: line(o.customer, o.paymentMethod, o.items),
+    const p = (member: boolean) => ({ title: `🛒 ${head(name, o.customer, o.total)}`, body: line(o.customer, o.paymentMethod, o.items),
       link: member ? "/dashboard/calls" : `/dashboard/orders/${o.id}`, tag: `o${o.id}` });
     await pushKind(to.filter((t) => t.memberId == null), "order", p(false));
     // Team members get an order only when it's given to them (pushAssigned, from the call / delivery-day queues)
@@ -186,8 +196,10 @@ async function tick(since: Date, until: Date) {
     const inStore = (t: (typeof tokens)[number]) => t.memberId == null || (!!memberOf.get(t.memberId)?.active && (!memberOf.get(t.memberId)!.storeIds || memberOf.get(t.memberId)!.storeIds!.includes(s.id)));
     const wants = (t: (typeof tokens)[number]) => { const d = prefsWithDefaults(t.prefs, t.memberId != null).deliveries; return d === "all" ? inStore(t) : d === "mine" ? mineOf(t) : false; };
     const rows = tokens.filter((t) => t.userId === s.ownerId && wants(t));
-    await pushKind(rows.filter((t) => !mineOf(t)), "delivered", { title: `${head(name, o.customer, o.total)} · Delivered ✅`, body: line(o.customer, o.paymentMethod, o.items), link: t0(o.id), tag: `d${o.id}` });
-    await pushKind(rows.filter(mineOf), "delivered", { title: `${head(name, o.customer, o.total)} · Delivered ✅`, body: `${line(o.customer, o.paymentMethod, o.items)}\nYour order: your incentive just grew.`, link: "/dashboard/my-pay", tag: `d${o.id}` });
+    // Delivered: its own premium look. Emoji, order number, Delivered, amount; below only name and address
+    const d = { title: `🎉 ${num(name)} · Delivered ✅ · ${inr(o.total)}`, body: whoWhere(o.customer), tag: `d${o.id}`, look: "delivered" as const };
+    await pushKind(rows.filter((t) => !mineOf(t)), "delivered", { ...d, link: t0(o.id) });
+    await pushKind(rows.filter(mineOf), "delivered", { ...d, link: "/dashboard/my-pay" });
   }
 }
 
