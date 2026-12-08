@@ -20,6 +20,7 @@ import { requestAddressChange } from "./address-request.server";
 import { abandonedFor, missingFields, placeAbandonedForWai, saveCheckoutDetails } from "./cart-whatsapp.server";
 import { waiOwnerRules } from "./inbox-rules.server";
 import { lessonsPrompt } from "./wai-lessons.server";
+import { reportDeliveryIssue } from "./delivery-issues.server";
 import { waImageUrl } from "./wa-img";
 import { WA_SLOTS, type WaMediaItem } from "./wa-media";
 import { chargeUsage } from "./wallet.server";
@@ -106,6 +107,22 @@ const TOOLS = [
     },
   },
   {
+    name: "delivery_issue",
+    description: "A customer has a DELIVERY PROBLEM with an order that is already with the courier: rider didn't call / didn't come, marked failed (NDR) but nobody came, still not delivered, wants it today, angry about the delivery, threatens complaint/FIR, or wants to cancel because of the delay. Sends it at once to the delivery manager with a courier ticket. Use this instead of handoff for these; you keep chatting. (A simple 'kab aayega' with nothing wrong: just give the tracking.)",
+    input_schema: {
+      type: "object",
+      properties: {
+        order: { type: "string", description: "Order number from THIS CUSTOMER'S ORDERS (optional if only one is with the courier)" },
+        kind: { type: "string", enum: ["no_call", "not_delivered", "fake_ndr", "wants_today", "address", "delay", "wants_cancel", "other"] },
+        summary: { type: "string", description: "One or two lines for the delivery manager (Hinglish ok): what happened, in the customer's words" },
+        wants: { type: "string", description: "What the customer wants, short (e.g. 'delivery today, rider must call first')" },
+        angry: { type: "boolean" },
+        ticket: { type: "string", description: "The complaint to the courier company in professional, polite English, 2–5 sentences: what the customer reports (facts only, with the date), that their phone is reachable, and the exact request (e.g. 'Please instruct the delivery agent to call the customer and deliver today; do not mark it undelivered without a genuine attempt'). Don't include AWB, name, phone or address: they're added." },
+      },
+      required: ["kind", "summary", "ticket"],
+    },
+  },
+  {
     name: "cancel_order",
     description: "The customer TYPED in their own words that they don't want the order (e.g. 'mujhe ghadi nahi chahiye', 'mera order cancel kar do', 'cancel kar dijiye mera order'). Not for a bare 'cancel' / a button tap / unclear messages. Cancels it if it hasn't gone to the courier yet.",
     input_schema: {
@@ -145,7 +162,7 @@ const TOOLS = [
   },
   {
     name: "handoff",
-    description: "Hands this chat to a person in the team (you then stop replying in this chat). Use only when the customer wants to buy/order, asks for a call, is upset or complaining, has a return/refund/warranty/damaged-product problem, keeps asking off-topic things after you declined twice, or repeats the same question 3 times. After calling it, tell the customer politely that the team will contact them soon.",
+    description: "Hands this chat to a person in the team (you then stop replying in this chat). Use only when the customer wants to buy/order, asks for a call, is upset or complaining (except delivery problems on an order already with the courier: use delivery_issue for those), has a return/refund/warranty/damaged-product problem, keeps asking off-topic things after you declined twice, or repeats the same question 3 times. After calling it, tell the customer politely that the team will contact them soon.",
     input_schema: {
       type: "object",
       properties: {
@@ -263,7 +280,7 @@ async function cancelForCustomer(store: Store, phone: string, num: string, reaso
   const o = n ? rows.find((x) => (x.shopifyOrderName ?? "").replace(/[^0-9A-Za-z]/g, "") === n || x.id.slice(-6).toUpperCase() === n.slice(-6).toUpperCase()) : rows[0];
   if (!o) return { error: "No open order of this customer to cancel." };
   if (!n && rows.length > 1) return { error: `They have ${rows.length} open orders (${rows.map((x) => x.shopifyOrderName ?? x.id.slice(-6)).join(", ")}). Ask which one to cancel.` };
-  if (o.awb || o.courierRef) return { error: "It's already with the courier, so it can't be cancelled here. Call tell_team with what they said, and tell them the team will contact them about it. Don't tell them to refuse the parcel." };
+  if (o.awb || o.courierRef) return { error: "It's already with the courier, so it can't be cancelled here. Call delivery_issue (kind wants_cancel) with what they said, and reassure them. Don't tell them to refuse the parcel." };
   if (o.paymentMethod !== "cod") return { error: "It's a prepaid order (refund needed). Call tell_team so the team cancels and refunds it; tell the customer the team will do it." };
   const { cancelOrders } = await import("./order-actions.server");
   const r = await cancelOrders(store, [o.id], { refund: false, reason: `Customer on WhatsApp: ${reason}`.slice(0, 200), by: WAI_SENDER });
@@ -424,6 +441,7 @@ TRUTH RULES (very important)
 - If the store has only one product, or the customer doesn't name one, assume they mean the first product in PRODUCTS. Use short names (e.g. "CiberModa AI-Core"), not the full title with "|".
 - Never tell the purchase price / cost price / margin, supplier, or anything internal (team, RTO, ads, other stores).
 - Never agree to open-box delivery, a free return, or any special favour unless OWNER'S RULES / STORE INFO clearly allow it for that order's payment method.
+- Delivery problems on an order already with the courier (rider didn't call or come, fake failed delivery, still not delivered, wants it today, angry, wants to cancel because of it): call delivery_issue right away, then tell them what it returns in "tell", in your own words. Never say a team member's name: always "hamare delivery manager". Don't hand these chats off.
 - Never tell a Cash-on-Delivery customer they can see, check, open or try the product before paying (and don't invite them to refuse the parcel): the delivery person may not allow it and the parcel comes back. Reassure them with the return / replacement policy instead.
 - Read what they are really asking (e.g. "COD hai to paise account mein kaise aayenge?" = how does a refund reach me if I paid cash) and answer exactly that.
 - Don't call tell_team for anything PRODUCTS, OWNER'S RULES or STORE INFO already answer (or that clearly follows from them): answer it yourself.
@@ -675,6 +693,8 @@ ${ab.product} · ${ab.amount} · Cash on Delivery${ab.missing.length ? ` · stil
         } else if (c.name === "save_checkout_details") {
           const [cur] = await db.select({ ai: waConversations.ai }).from(waConversations).where(eq(waConversations.id, conv.id)).limit(1);
           res = cur?.ai?.collect ? await saveCheckoutDetails(store, conv.phone, cur.ai.collect.sessionId, c.input) : { error: "No order is being placed right now." };
+        } else if (c.name === "delivery_issue") {
+          res = await reportDeliveryIssue(store, conv, c.input as never);
         } else if (c.name === "cancel_order") {
           res = await cancelForCustomer(store, conv.phone, String(c.input.order ?? ""), String(c.input.reason ?? ""));
         } else if (c.name === "place_abandoned_order") {
@@ -749,6 +769,10 @@ export async function previewWaAi(store: Store, history: { role: "user" | "assis
       if (c.name === "save_checkout_details") {
         actions.push(`Would save the customer's details: ${Object.entries(c.input).map(([k, v]) => `${k}: ${String(v)}`).join(", ")}`);
         return { type: "tool_result", tool_use_id: c.id, content: JSON.stringify({ placed: true, order: "#TEST", amount: "₹1,899" }) };
+      }
+      if (c.name === "delivery_issue") {
+        actions.push(`Would send a delivery complaint to the delivery manager: ${String(c.input.summary ?? "")}`);
+        return { type: "tool_result", tool_use_id: c.id, content: JSON.stringify({ ok: true, tell: "Hamare delivery manager ko aapki shikayat bhej di gayi hai. Wo 30 minute ke andar courier company se baat karke aapke order par kaam shuru kar denge." }) };
       }
       if (c.name === "cancel_order") {
         actions.push(`Would cancel the order${c.input.order ? ` ${String(c.input.order)}` : ""}: ${String(c.input.reason ?? "")}`);

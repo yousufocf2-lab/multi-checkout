@@ -150,6 +150,34 @@ export const waiLessons = pgTable("wai_lessons", {
 }, (t) => [index("wai_lessons_owner_idx").on(t.ownerId, t.status)]);
 export type WaiLesson = typeof waiLessons.$inferSelect;
 
+/**
+ * A customer's delivery complaint on WhatsApp (rider didn't call, not delivered, fake NDR, wants it today…), caught by Wai
+ * and sent to whoever does delivery-day work on the store (else an administrator, else the owner). Comes with a ready
+ * courier ticket in English. Not acted on within 30 working minutes: goes up to the owner.
+ */
+export const deliveryIssues = pgTable("delivery_issues", {
+  id: serial("id").primaryKey(),
+  storeId: integer("store_id").notNull(),
+  orderId: text("order_id").notNull(),
+  convId: integer("conv_id"),
+  memberId: integer("member_id"), // null = the store owner
+  kind: text("kind").notNull().default("other"),
+  summary: text("summary").notNull().default(""),
+  wants: text("wants").notNull().default(""),
+  angry: boolean("angry").notNull().default(false),
+  ticket: jsonb("ticket").$type<string[]>().notNull().default([]),
+  status: text("status").notNull().default("open"), // open | ticket | done
+  dueAt: timestamp("due_at", { withTimezone: true }),
+  ticketAt: timestamp("ticket_at", { withTimezone: true }),
+  ticketBy: text("ticket_by"),
+  escalatedAt: timestamp("escalated_at", { withTimezone: true }),
+  doneAt: timestamp("done_at", { withTimezone: true }),
+  doneBy: text("done_by"),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+}, (t) => [index("delivery_issues_store_idx").on(t.storeId, t.status)]);
+export type DeliveryIssue = typeof deliveryIssues.$inferSelect;
+
 export const waConversations = pgTable(
   "wa_conversations",
   {

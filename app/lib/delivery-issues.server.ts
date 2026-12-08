@@ -1,0 +1,179 @@
+// Delivery complaints from WhatsApp, made easy for the delivery manager.
+// Wai notices a delivery problem on a shipped order (rider didn't call / didn't come, fake NDR, wants it today, angry,
+// wants to cancel…) and calls delivery_issue: a card with Wai's summary and a ready courier ticket in professional
+// English (split into parts of up to 300 characters, Delhivery's limit) goes to the store's delivery manager:
+//   the order's delivery-day caller → anyone with delivery-day calls → an Administrator → the store owner.
+// Their phone gets an alert at once. When they copy the ticket, Wai tells the customer the complaint is filed.
+// Not acted on within 30 working minutes (9 am – 7 pm): the store owner gets an alert too.
+// The customer is never told a name: only "hamare delivery manager".
+import { and, asc, desc, eq, inArray, isNull, lt, sql } from "drizzle-orm";
+import { db, deliveryIssues, orders, stores, teamMembers, type Store } from "~/db.server";
+import { ofdCallersFor } from "./ofd-calls.server";
+import { sendReply } from "./inbox.server";
+import { pushToPeople } from "./push.server";
+import { formatINR } from "./pricing";
+
+export const ISSUE_KINDS: Record<string, string> = {
+  no_call: "Rider didn't call",
+  not_delivered: "Not delivered yet",
+  fake_ndr: "Fake failed delivery",
+  wants_today: "Wants it today",
+  address: "Address / phone problem",
+  delay: "Late delivery",
+  wants_cancel: "Wants to cancel",
+  other: "Delivery problem",
+};
+
+const START_H = 9, END_H = 19, SLA_MIN = 30;
+const istHour = (d: Date) => Number(new Intl.DateTimeFormat("en-GB", { timeZone: "Asia/Kolkata", hour: "numeric", hour12: false }).format(d)) % 24;
+export const inWorkingHours = (d = new Date()) => { const h = istHour(d); return h >= START_H && h < END_H; };
+/** 30 working minutes from now (outside 9–7: 9:30 am the next working morning). */
+function dueFrom(now = new Date()) {
+  if (inWorkingHours(now)) return new Date(now.getTime() + SLA_MIN * 60_000);
+  const ist = new Date(now.getTime() + 5.5 * 3600_000);
+  const day = istHour(now) >= END_H ? new Date(ist.getTime() + 86400_000) : ist;
+  const ymd = day.toISOString().slice(0, 10);
+  return new Date(`${ymd}T${String(START_H).padStart(2, "0")}:${String(SLA_MIN).padStart(2, "0")}:00+05:30`);
+}
+
+/** Who handles delivery complaints on this order: its delivery-day caller, anyone doing delivery-day calls, an Administrator, else the owner (null). */
+export async function deliveryManagerFor(store: Pick<Store, "id" | "ownerId">, assigned: number | null) {
+  const ofd = await ofdCallersFor(store);
+  if (assigned && ofd.some((m) => m.id === assigned)) return assigned;
+  if (ofd.length) return ofd[0].id;
+  if (!store.ownerId) return null;
+  const admins = await db.select({ id: teamMembers.id, storeIds: teamMembers.storeIds, expiresAt: teamMembers.expiresAt }).from(teamMembers)
+    .where(and(eq(teamMembers.scope, "owner"), eq(teamMembers.ownerId, store.ownerId), eq(teamMembers.active, true), eq(teamMembers.role, "admin"))).orderBy(asc(teamMembers.id));
+  return admins.find((m) => (!m.storeIds || m.storeIds.includes(store.id)) && (!m.expiresAt || m.expiresAt > new Date()))?.id ?? null;
+}
+
+/** "Text … text" → parts of at most 300 characters (Delhivery's ticket box), split at sentences, numbered when more than one. */
+export function ticketParts(text: string, max = 300) {
+  const clean = text.replace(/\s+/g, " ").trim();
+  if (clean.length <= max) return [clean];
+  const room = max - 6; // "(1/3) "
+  const chunks: string[] = [];
+  for (const sen of clean.match(/[^.!?]+[.!?]*/g) ?? [clean]) {
+    let t = sen.trim();
+    while (t.length > room) { const cut = t.lastIndexOf(" ", room); const at = cut > 40 ? cut : room; chunks.push(t.slice(0, at).trim()); t = t.slice(at).trim(); }
+    if (t) chunks.push(t);
+  }
+  const parts: string[] = [];
+  for (const ch of chunks) {
+    if (parts.length && (parts[parts.length - 1] + " " + ch).length <= room) parts[parts.length - 1] += " " + ch;
+    else parts.push(ch);
+  }
+  return parts.map((p, i) => `(${i + 1}/${parts.length}) ${p}`);
+}
+
+const digits = (s: string | null | undefined) => String(s ?? "").replace(/\D/g, "").slice(-10);
+
+/** Wai: the customer has a delivery problem on a shipped order. Opens (or updates) the card and alerts the delivery manager. */
+export async function reportDeliveryIssue(store: Store, conv: { id: number; phone: string }, input: { order?: string; kind?: string; summary?: string; wants?: string; angry?: boolean; ticket?: string }) {
+  const rows = (await db.select().from(orders).where(and(eq(orders.storeId, store.id), sql`right(regexp_replace(${orders.customer}->>'phone', '\\D', '', 'g'), 10) = ${digits(conv.phone)}`))
+    .orderBy(desc(orders.createdAt)).limit(6)).filter((o) => o.awb && !o.deliveredAt && !o.cancelledAt && !["rto", "returned", "cancelled", "delivered"].includes(o.shipStatus ?? ""));
+  const n = String(input.order ?? "").replace(/[^0-9A-Za-z]/g, "");
+  const o = (n && rows.find((x) => (x.shopifyOrderName ?? "").replace(/[^0-9A-Za-z]/g, "") === n)) || rows[0];
+  if (!o) return { error: "No order of this customer is with the courier right now. If it's about another problem, use handoff." };
+  const kind = ISSUE_KINDS[String(input.kind)] ? String(input.kind) : "other";
+  const name = o.shopifyOrderName ?? `#${o.id.slice(-6).toUpperCase()}`;
+  const c = o.customer;
+  const head = `Complaint for AWB ${o.awb} (order ${name.replace(/^#/, "")}).`;
+  const contact = ` Customer: ${[c.firstName, c.lastName].filter(Boolean).join(" ")}, mobile ${digits(c.phone)} (reachable), ${[c.address1, c.city, c.pincode].filter(Boolean).join(", ")}.`;
+  const ticket = ticketParts(`${head} ${String(input.ticket ?? "").trim()}${contact}`);
+  const summary = String(input.summary ?? "").trim().slice(0, 500);
+  const wants = String(input.wants ?? "").trim().slice(0, 200);
+
+  const [open] = await db.select().from(deliveryIssues).where(and(eq(deliveryIssues.storeId, store.id), eq(deliveryIssues.orderId, o.id), inArray(deliveryIssues.status, ["open", "ticket"]))).limit(1);
+  const working = inWorkingHours();
+  const promise = working
+    ? "Hamare delivery manager ko aapki shikayat bhej di gayi hai. Wo 30 minute ke andar courier company se baat karke aapke order par kaam shuru kar denge."
+    : "Hamare delivery manager ko aapki shikayat bhej di gayi hai. Kal subah 9 baje ke baad sabse pehle aapke order par courier company se baat ki jayegi.";
+  if (open) {
+    await db.update(deliveryIssues).set({
+      summary: summary || open.summary, wants: wants || open.wants, angry: open.angry || Boolean(input.angry), kind,
+      ticket: input.ticket ? ticket : open.ticket, updatedAt: new Date(),
+    }).where(eq(deliveryIssues.id, open.id));
+    return { ok: true, already: true, tell: open.status === "ticket" ? "The complaint is already filed with the courier. Reassure them, the delivery manager is on it; don't promise a time." : promise, never: "Never tell any team member's name." };
+  }
+  const memberId = await deliveryManagerFor(store, o.ofdAssignedTo);
+  const [row] = await db.insert(deliveryIssues).values({
+    storeId: store.id, orderId: o.id, convId: conv.id, memberId, kind, summary, wants, angry: Boolean(input.angry), ticket, dueAt: dueFrom(),
+  }).returning();
+  if (store.ownerId) {
+    await pushToPeople(store.ownerId, memberId, {
+      title: `${num(name)} · ${c.city ?? ""} · ${ISSUE_KINDS[kind]} · ${formatINR(o.total)}${o.paymentMethod === "cod" ? " COD" : ""}`,
+      body: `${summary || ISSUE_KINDS[kind]}${input.angry ? " · Customer is angry" : ""}`.slice(0, 240),
+      link: "/dashboard/calls", tag: `di${row.id}`,
+    }).catch(() => 0);
+  }
+  console.log(`[delivery-issue] store ${store.id} ${name}: ${kind} → ${memberId ? `member ${memberId}` : "owner"}`);
+  return { ok: true, tell: promise, never: "Never tell any team member's name: say 'hamare delivery manager'. Don't hand the chat off; keep helping them." };
+}
+const num = (name: string) => name.replace(/^#/, "");
+
+/** The delivery manager copied the ticket: Wai tells the customer at once that the complaint is filed. */
+export async function ticketCopied(store: Store, id: number, by: string) {
+  const [i] = await db.select().from(deliveryIssues).where(and(eq(deliveryIssues.id, id), eq(deliveryIssues.storeId, store.id))).limit(1);
+  if (!i) return { error: "Not found" };
+  if (i.status !== "open") return { ok: "Copied." };
+  await db.update(deliveryIssues).set({ status: "ticket", ticketAt: new Date(), ticketBy: by, updatedAt: new Date() }).where(eq(deliveryIssues.id, i.id));
+  const [o] = await db.select({ name: orders.shopifyOrderName }).from(orders).where(eq(orders.id, i.orderId)).limit(1);
+  if (i.convId) {
+    const text = `Sir, hamare delivery manager ne courier company mein aapke order ${num(o?.name ?? "")} ki complaint darj kar di hai 🙏 Courier team ab aapse sampark karke delivery karegi. Jaise hi koi update aayega, hum aapko yahin batayenge.`;
+    const r = await sendReply(store, i.convId, text, "Wai").catch(() => null);
+    if (!r?.ok) console.log(`[delivery-issue] ${i.id}: couldn't tell the customer (${r && !r.ok ? r.error : "error"})`);
+  }
+  return { ok: "Copied. Paste it in Delhivery. The customer has been told the complaint is filed." };
+}
+
+export async function closeIssue(store: Store, id: number, by: string) {
+  await db.update(deliveryIssues).set({ status: "done", doneAt: new Date(), doneBy: by, updatedAt: new Date() })
+    .where(and(eq(deliveryIssues.id, id), eq(deliveryIssues.storeId, store.id)));
+  return { ok: "Closed." };
+}
+
+/** Cards for the Calls page: a delivery manager sees theirs, a manager / owner sees all. */
+export async function issueBoard(store: Store, me: number | null) {
+  const rows = await db.select({ i: deliveryIssues, name: orders.shopifyOrderName, customer: orders.customer, total: orders.total, method: orders.paymentMethod, awb: orders.awb, ship: orders.shipStatus, ndrReason: orders.ndrReason, attempts: orders.ofdAttempts })
+    .from(deliveryIssues).innerJoin(orders, eq(orders.id, deliveryIssues.orderId))
+    .where(and(eq(deliveryIssues.storeId, store.id), inArray(deliveryIssues.status, ["open", "ticket"]), me != null ? eq(deliveryIssues.memberId, me) : undefined))
+    .orderBy(asc(deliveryIssues.createdAt)).limit(100);
+  return rows.map(({ i, ...o }) => ({
+    id: i.id, orderId: i.orderId, convId: i.convId, kind: ISSUE_KINDS[i.kind] ?? i.kind, summary: i.summary, wants: i.wants, angry: i.angry, ticket: i.ticket,
+    status: i.status, at: i.createdAt.toISOString(), dueAt: i.dueAt?.toISOString() ?? null, late: i.status === "open" && !!i.dueAt && i.dueAt < new Date(), ticketBy: i.ticketBy,
+    name: o.name ?? `#${i.orderId.slice(-6).toUpperCase()}`, customer: [o.customer.firstName, o.customer.lastName].filter(Boolean).join(" "), phone: digits(o.customer.phone),
+    city: o.customer.city ?? "", pin: o.customer.pincode ?? "", total: o.total, cod: o.method === "cod", awb: o.awb, ship: o.ship, ndrReason: o.ndrReason, attempts: o.attempts ?? 0,
+  }));
+}
+
+export async function issueCount(storeId: number, me: number | null) {
+  const [r] = await db.select({ n: sql<number>`count(*)::int` }).from(deliveryIssues)
+    .where(and(eq(deliveryIssues.storeId, storeId), eq(deliveryIssues.status, "open"), me != null ? eq(deliveryIssues.memberId, me) : undefined));
+  return Number(r?.n ?? 0);
+}
+
+/** Every 5 minutes: complaints nobody acted on within 30 working minutes go up to the store owner. */
+async function escalate() {
+  const late = await db.select().from(deliveryIssues).where(and(eq(deliveryIssues.status, "open"), isNull(deliveryIssues.escalatedAt), lt(deliveryIssues.dueAt, new Date()))).limit(50);
+  if (!late.length || !inWorkingHours()) return;
+  for (const i of late) {
+    await db.update(deliveryIssues).set({ escalatedAt: new Date() }).where(eq(deliveryIssues.id, i.id));
+    const [s] = await db.select({ ownerId: stores.ownerId, name: stores.name }).from(stores).where(eq(stores.id, i.storeId)).limit(1);
+    const [o] = await db.select({ name: orders.shopifyOrderName, customer: orders.customer }).from(orders).where(eq(orders.id, i.orderId)).limit(1);
+    if (!s?.ownerId) continue;
+    if (i.memberId == null) continue; // already the owner's
+    await pushToPeople(s.ownerId, null, {
+      title: `${num(o?.name ?? "")} · No action for 30 min · ${ISSUE_KINDS[i.kind] ?? "Delivery problem"}`,
+      body: `${s.name}: ${i.summary || "Customer complained about the delivery"}`.slice(0, 240), link: "/dashboard/calls", tag: `de${i.id}`,
+    }).catch(() => 0);
+    console.log(`[delivery-issue] ${i.id}: escalated to the owner`);
+  }
+}
+
+let started = false;
+export function startIssueWatcher() {
+  if (started) return;
+  started = true;
+  setInterval(() => void escalate().catch((e) => console.error("[delivery-issue] escalate", e instanceof Error ? e.message : e)), 5 * 60_000).unref?.();
+}

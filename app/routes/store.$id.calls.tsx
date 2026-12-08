@@ -33,6 +33,8 @@ import { createTicket, rewriteExisting, ticketBoard, updateTicket, TICKET_FILTER
 import { TicketList } from "~/components/OfdTickets";
 import { OfdCalls } from "~/components/OfdCalls";
 import { ParcelAlerts } from "~/components/ParcelAlerts";
+import { storePath } from "~/lib/store-code";
+import { closeIssue, issueBoard, issueCount, ticketCopied } from "~/lib/delivery-issues.server";
 import { alertBoard, alertCounts, ndrVerdict, rtoVerdict, stuckTicket } from "~/lib/parcel-alerts.server";
 import { flipTicket, markFlipSeen } from "~/lib/delivery-flips.server";
 
@@ -67,10 +69,11 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
   const modes = { orders: manager || me !== null, abandoned: manager || abMe !== null, ofd: manager || ofdMe !== null };
   if (!modes.orders && !modes.abandoned && !modes.ofd) throw new Response("Not allowed", { status: 403 });
   const query = (sp.get("q") ?? "").trim().slice(0, 100);
-  const alerts = modes.ofd ? await alertCounts(store.id, ofdMe).catch(() => 0) : 0;
+  const alerts = modes.ofd ? (await alertCounts(store.id, ofdMe).catch(() => 0)) + (await issueCount(store.id, ofdMe).catch(() => 0)) : 0;
   // Parcel alerts: doubtful NDRs, RTO just started, stuck parcels
   if (sp.get("mode") === "alerts" && modes.ofd) {
-    return json({ mode: "alerts" as const, modes, alerts, manager, capped: !isPrincipal(viewer), board: await alertBoard(store, ofdMe) });
+    const [board, issues] = await Promise.all([alertBoard(store, ofdMe), issueBoard(store, ofdMe)]);
+    return json({ mode: "alerts" as const, modes, alerts, manager, capped: !isPrincipal(viewer), board: { ...board, issues, inbox: storePath(params.id, "inbox") } });
   }
   // Courier tickets written on delivery-day calls (everyone with delivery-day calls sees all of them)
   if (sp.get("mode") === "tickets" && modes.ofd) {
@@ -105,6 +108,13 @@ export async function action({ request, params }: ActionFunctionArgs) {
   const intent = String(fd.get("intent") ?? "");
   const id = String(fd.get("orderId") ?? "");
   const by = byName(viewer);
+  // Customer complaints from WhatsApp (Wai): ticket copied → Wai tells the customer; done
+  if (intent === "issue-copied" || intent === "issue-done") {
+    if (!can(viewer, "ofd_calls") && !can(viewer, "orders")) return json({ ok: null, error: "Not allowed" }, { status: 403 });
+    const iid = Number(fd.get("issueId"));
+    const r: { ok?: string; error?: string } = intent === "issue-copied" ? await ticketCopied(store, iid, by) : await closeIssue(store, iid, by);
+    return json({ ok: r.ok ?? null, error: r.error ?? null });
+  }
   if (intent.startsWith("alert-")) {
     const ofdMe = await whoAmIOfd(viewer, store);
     const mgr = ofdMe === null && can(viewer, "orders");

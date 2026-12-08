@@ -1,6 +1,6 @@
 // Parcel alerts for the delivery-day team: doubtful NDRs, RTOs that just started (last chance) and stuck parcels.
 import { useFetcher, useSearchParams } from "@remix-run/react";
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 import { Icon } from "./Icons";
 
 type A = {
@@ -8,7 +8,12 @@ type A = {
   ship: string | null; ndrReason: string | null; ndrAt: string | null; flags: string[]; rtoStartedAt: string | null; scanAt: string | null; hub: string | null; attempts: number;
 };
 type Flip = { id: string; name: string; customer: string; phone: string; city: string; pin: string; total: number; cod: boolean; awb: string | null; now: string; raw: string | null; at: string; deliveredAt: string | null };
-export type AlertData = { ndr: A[]; rto: A[]; stuck: A[]; flips: Flip[] };
+type Issue = {
+  id: number; orderId: string; convId: number | null; kind: string; summary: string; wants: string; angry: boolean; ticket: string[]; status: string; at: string;
+  dueAt: string | null; late: boolean; ticketBy: string | null; name: string; customer: string; phone: string; city: string; pin: string; total: number; cod: boolean;
+  awb: string | null; ship: string | null; ndrReason: string | null; attempts: number;
+};
+export type AlertData = { ndr: A[]; rto: A[]; stuck: A[]; flips: Flip[]; issues?: Issue[]; inbox?: string };
 type R = { ok: string | null; error: string | null };
 
 const when = (iso: string | null) => (iso ? new Date(iso).toLocaleString("en-IN", { timeZone: "Asia/Kolkata", day: "numeric", month: "short", hour: "numeric", minute: "2-digit" }) : "—");
@@ -87,8 +92,60 @@ function FlipCard({ a, onToast }: { a: Flip; onToast: (t: R) => void }) {
   );
 }
 
-type Tab = "flips" | "rto" | "ndr" | "stuck";
+/** A customer's delivery complaint from WhatsApp: Wai's summary, a ready courier ticket (copy → paste in Delhivery), call, chat, done. */
+function IssueCard({ a, inbox, onToast }: { a: Issue; inbox: string; onToast: (t: R) => void }) {
+  const f = useFetcher<R>();
+  useEffect(() => { if (f.state === "idle" && f.data) onToast(f.data); }, [f.state, f.data]); // eslint-disable-line react-hooks/exhaustive-deps
+  const [copied, setCopied] = useState<number[]>([]);
+  const busy = f.state !== "idle";
+  const copy = async (k: number) => {
+    try { await navigator.clipboard.writeText(a.ticket[k]); } catch { onToast({ ok: null, error: "Couldn't copy. Select the text and copy it." }); return; }
+    setCopied((c) => [...new Set([...c, k])]);
+    if (a.status === "open" && !copied.length) f.submit({ intent: "issue-copied", issueId: String(a.id) }, { method: "post" });
+    else onToast({ ok: `Part ${k + 1} copied.`, error: null });
+  };
+  return (
+    <li className={`rounded-xl bg-white p-4 shadow-[0_1px_2px_rgba(0,0,0,.05)] ring-1 ${a.late ? "ring-2 ring-[#d92d20]" : "ring-black/[.07]"} ${busy ? "opacity-70" : ""}`}>
+      <div className="flex flex-wrap items-start justify-between gap-2">
+        <div className="min-w-0">
+          <p className="text-[14px] font-semibold">{a.name} · {a.customer || "Customer"}</p>
+          <p className="text-[12px] text-ink-soft">{a.city} {a.pin} · {a.cod ? "COD" : "Prepaid"} {inr(a.total)} · <span className="font-mono">{a.awb}</span></p>
+        </div>
+        {a.phone && <a href={`tel:${a.phone}`} className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-[#0B5D4B] px-3 text-[13px] font-semibold text-white"><Icon name="phone" className="h-4 w-4" />{a.phone}</a>}
+      </div>
+      <div className="mt-2 flex flex-wrap gap-1.5">
+        <span className="rounded-full bg-[#fef3f2] px-2 py-0.5 text-[11px] font-semibold text-[#b42318]">{a.kind}</span>
+        {a.angry && <span className="rounded-full bg-[#b42318] px-2 py-0.5 text-[11px] font-semibold text-white">Angry customer</span>}
+        {a.ship === "ndr" && <span className="rounded-full bg-[#fffaeb] px-2 py-0.5 text-[11px] font-medium text-[#b54708]">NDR{a.ndrReason ? `: ${a.ndrReason}` : ""}{a.attempts > 1 ? ` · attempt ${a.attempts}` : ""}</span>}
+        {a.status === "ticket" ? <span className="rounded-full bg-[#ecfdf3] px-2 py-0.5 text-[11px] font-semibold text-[#067647]">Ticket copied{a.ticketBy ? ` by ${a.ticketBy}` : ""}</span>
+          : a.late ? <span className="rounded-full bg-[#d92d20] px-2 py-0.5 text-[11px] font-semibold text-white">30 min passed · owner told</span>
+            : <span className="rounded-full bg-black/[.05] px-2 py-0.5 text-[11px] text-ink-soft">{when(a.at)}</span>}
+      </div>
+      <p className="mt-2 text-[13px]">{a.summary}</p>
+      {a.wants && <p className="mt-1 text-[12.5px] text-ink-soft"><span className="font-medium text-ink">Wants:</span> {a.wants}</p>}
+      <div className="mt-3 space-y-2">
+        <p className="text-[11.5px] font-semibold uppercase tracking-wide text-ink-faint">Ticket for Delhivery{a.ticket.length > 1 ? ` · ${a.ticket.length} parts (300 characters each)` : ""}</p>
+        {a.ticket.map((t, k) => (
+          <div key={k} className="rounded-lg bg-paper p-2.5 ring-1 ring-black/[.05]">
+            <p className="whitespace-pre-wrap text-[12.5px] leading-snug">{t}</p>
+            <div className="mt-1.5 flex items-center justify-between text-[11px] text-ink-faint">
+              <span>{t.length}/300</span>
+              <button type="button" onClick={() => void copy(k)} className={`h-7 rounded-md px-2.5 text-[12px] font-semibold ${copied.includes(k) ? "bg-[#ecfdf3] text-[#067647]" : "bg-[#0B5D4B] text-white"}`}>{copied.includes(k) ? "Copied ✓" : `Copy${a.ticket.length > 1 ? ` part ${k + 1}` : ""}`}</button>
+            </div>
+          </div>
+        ))}
+      </div>
+      <div className="mt-3 flex flex-wrap gap-2">
+        {a.convId && inbox && <a href={`${inbox}?c=${a.convId}`} className="btn-secondary h-9 px-3 text-[12.5px]">Open chat</a>}
+        <button type="button" disabled={busy} onClick={() => f.submit({ intent: "issue-done", issueId: String(a.id) }, { method: "post" })} className="btn-secondary h-9 px-3 text-[12.5px]">Solved · close</button>
+      </div>
+    </li>
+  );
+}
+
+type Tab = "issues" | "flips" | "rto" | "ndr" | "stuck";
 const TABS: { id: Tab; label: string; hint: string; tone: string }[] = [
+  { id: "issues", label: "Customer complaints", hint: "Customers who complained about the delivery on WhatsApp. Copy the ticket into Delhivery: Wai tells the customer at once that the complaint is filed.", tone: "bg-[#d92d20]" },
   { id: "flips", label: "Delivered, then changed", hint: "The courier marked these delivered and later changed them, usually to RTO.", tone: "bg-[#d92d20]" },
   { id: "rto", label: "RTO just started", hint: "The courier is sending these back. A quick call can still save them.", tone: "bg-[#d92d20]" },
   { id: "ndr", label: "Doubtful NDR", hint: "These failed deliveries look fake from the courier's own scans. Check with the customer.", tone: "bg-[#f79009]" },
@@ -96,7 +153,7 @@ const TABS: { id: Tab; label: string; hint: string; tone: string }[] = [
 ];
 
 export function ParcelAlerts({ data, onToast }: { data: AlertData; onToast: (t: R) => void }) {
-  const count = (t: Tab) => data[t].length;
+  const count = (t: Tab) => (t === "issues" ? data.issues?.length ?? 0 : data[t].length);
   // Opens on the first tab that has something; the choice is kept in the address (?at=) so a refresh stays put
   const [params, setParams] = useSearchParams();
   const asked = params.get("at") as Tab | null;
@@ -119,6 +176,7 @@ export function ParcelAlerts({ data, onToast }: { data: AlertData; onToast: (t: 
       </div>
       <p className="text-[12.5px] text-ink-soft">{cur.hint}</p>
       {count(tab) === 0 ? <p className="rounded-xl bg-white px-4 py-8 text-center text-[13px] text-ink-faint ring-1 ring-black/[.06]">Nothing here right now.</p>
+        : tab === "issues" ? <ul className="grid gap-2.5 lg:grid-cols-2">{(data.issues ?? []).map((a) => <IssueCard key={a.id} a={a} inbox={data.inbox ?? ""} onToast={onToast} />)}</ul>
         : tab === "flips" ? <ul className="grid gap-2.5 lg:grid-cols-2">{data.flips.map((a) => <FlipCard key={a.id} a={a} onToast={onToast} />)}</ul>
           : <ul className="grid gap-2.5 lg:grid-cols-2">{data[tab].map((a) => <Card key={a.id} a={a} kind={tab} onToast={onToast} />)}</ul>}
     </div>
