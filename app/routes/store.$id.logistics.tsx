@@ -78,7 +78,7 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
     summary, activity,
     labels: { ...labels, on: accounts.some((a) => (a.courier === "delhivery" || a.courier === "shiprocket") && a.status === "connected" && !a.creds.viaShopify) },
     performance, byLabel, range, rangeText: rangeLabel(range),
-    shipments: { filter, q, page, per: list.per, total: list.total, hasMore: list.hasMore, flipped: list.flipped, rows: list.rows.map((r) => ({ ...r, at: r.at?.toISOString() ?? null, createdAt: r.createdAt.toISOString(), labelAt: r.labelAt?.toISOString() ?? null, reattemptAt: r.reattemptAt?.toISOString() ?? null, deliveredAt: r.deliveredAt?.toISOString() ?? null })) },
+    shipments: { filter, q, page, per: list.per, total: list.total, hasMore: list.hasMore, flipped: list.flipped, wai: list.wai, rows: list.rows.map((r) => ({ ...r, at: r.at?.toISOString() ?? null, createdAt: r.createdAt.toISOString(), labelAt: r.labelAt?.toISOString() ?? null, reattemptAt: r.reattemptAt?.toISOString() ?? null, deliveredAt: r.deliveredAt?.toISOString() ?? null })) },
   });
 }
 
@@ -847,7 +847,7 @@ function FlipNote({ r }: { r: { deliveredAt: string | null; flip: { at?: string;
 }
 
 const STATUS_DOT: Record<string, string> = { pickup_pending: "bg-slate-400", in_transit: "bg-sky-500", out_for_delivery: "bg-indigo-500", ndr: "bg-orange-500", delivered: "bg-emerald-500", rto_transit: "bg-amber-500", rto: "bg-red-500", returned: "bg-fuchsia-500", cancelled: "bg-slate-400" };
-const FILTER_LABEL: Record<string, string> = { all: "All", pickup_pending: "Ready for pickup", in_transit: "In transit", out_for_delivery: "Out for delivery", ndr: "NDR", delivered: "Delivered", flipped: "Delivered → RTO", rto_transit: "RTO in transit", rto: "RTO", returned: "Returned", cancelled: "Cancelled" };
+const FILTER_LABEL: Record<string, string> = { all: "All", pickup_pending: "Ready for pickup", in_transit: "In transit", out_for_delivery: "Out for delivery", ndr: "NDR", delivered: "Delivered", flipped: "Delivered → RTO", wai: "Confirmed by Wai", rto_transit: "RTO in transit", rto: "RTO", returned: "Returned", cancelled: "Cancelled" };
 const PER = [10, 20, 30, 50, 100];
 const when = (iso: string | null) => (iso ? new Date(iso).toLocaleString("en-IN", { timeZone: "Asia/Kolkata", day: "numeric", month: "short", hour: "numeric", minute: "2-digit" }) : "—");
 
@@ -888,11 +888,22 @@ function Shipments({ d, onPackage }: { d: D; onPackage: () => void }) {
         {SHIP_FILTERS.map((f) => (
           <button key={f} type="button" role="tab" aria-selected={sh.filter === f} onClick={() => go({ ship: f === "all" ? null : f, page: null })}
             className={`flex shrink-0 items-center gap-1.5 border-b-2 px-2.5 py-2.5 text-[12.5px] font-medium ${sh.filter === f ? "border-ink text-ink" : "border-transparent text-ink-soft hover:text-ink"}`}>
-            {FILTER_LABEL[f]}{f === "flipped" ? (sh.flipped ? <span className="num rounded bg-red-100 px-1.5 text-[11px] font-semibold text-red-700">{sh.flipped}</span> : null)
+            {FILTER_LABEL[f]}{f === "wai" ? (sh.wai.shipped ? <span className="num rounded bg-[#e0f2f1] px-1.5 text-[11px] font-semibold text-[#0e7490]">{sh.wai.shipped}</span> : null)
+              : f === "flipped" ? (sh.flipped ? <span className="num rounded bg-red-100 px-1.5 text-[11px] font-semibold text-red-700">{sh.flipped}</span> : null)
               : f !== "all" && d.summary[f as ShipStatus] ? <span className="num rounded bg-paper-sunk px-1.5 text-[11px] text-ink-soft">{d.summary[f as ShipStatus]}</span> : null}
           </button>
         ))}
       </div>
+      {sh.filter === "wai" && (
+        <div className="flex flex-wrap gap-x-5 gap-y-1 border-b border-rule bg-[#f3fbfa] px-5 py-2.5 text-[12.5px]">
+          <span className="font-semibold text-[#0e5a66]">Orders Wai confirmed on WhatsApp (no call)</span>
+          <span>Shipped <b className="num">{sh.wai.shipped}</b></span>
+          <span className="text-[#1f6f4a]">Delivered <b className="num">{sh.wai.delivered}</b></span>
+          <span className="text-[#b42318]">RTO <b className="num">{sh.wai.rto}</b></span>
+          <span>On the way <b className="num">{Math.max(0, sh.wai.shipped - sh.wai.delivered - sh.wai.rto)}</b></span>
+          <span className="font-semibold">Delivered % <b className="num">{sh.wai.delivered + sh.wai.rto ? `${Math.round((sh.wai.delivered / (sh.wai.delivered + sh.wai.rto)) * 100)}%` : "–"}</b></span>
+        </div>
+      )}
       {ndrMode && reRows.length > 0 && (
         <Form method="post" className="flex flex-wrap items-center gap-3 border-b border-rule bg-[#fff8f1] px-5 py-2.5 text-[12.5px]">
           <input type="hidden" name="intent" value="reattempt" />

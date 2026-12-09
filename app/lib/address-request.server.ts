@@ -3,7 +3,9 @@
 // caller instead when that caller is on leave or has left). They open the order, see the chat and the suggested
 // change, apply it with one tap and save.
 import { and, asc, desc, eq, inArray, sql } from "drizzle-orm";
-import { db, orders, stores, teamMembers, type AddressChange, type Order, type Store } from "~/db.server";
+import { db, orders, stores, teamMembers, waMessages, type AddressChange, type Order, type Store } from "~/db.server";
+import { updateOrderAddress } from "./order-edit.server";
+import { addressFromPin, pinFromText } from "./pin-address.server";
 import type { Viewer } from "./auth.server";
 import { callersFor } from "./calls.server";
 import { pushToPeople } from "./push.server";
@@ -11,6 +13,23 @@ import { storePath } from "./store-code";
 import { onLeave } from "./team-time.server";
 
 const clean = (v: unknown, max: number) => String(v ?? "").replace(/\s+/g, " ").trim().slice(0, max);
+export const WAI_ADDRESS_TAG = "Address changed by Wai";
+/** Not an address: map coordinates, "location pin", "WhatsApp", "pending"… (Wai must never write those on the parcel). */
+const notAddress = (v: string) => /-?\d{1,3}\.\d{3,}\s*,\s*-?\d{1,3}\.\d{3,}/.test(v) || /whats\s*app|location\s*pin|\bpin shared\b|pending|maps\.google|goo\.gl|https?:/i.test(v);
+
+/** The customer's latest 📍 location in this chat (last 3 days), if they sent one. */
+async function latestPin(convId: number | null) {
+  if (!convId) return null;
+  const rows = await db.select({ body: waMessages.body, kind: waMessages.kind, at: waMessages.createdAt }).from(waMessages)
+    .where(and(eq(waMessages.conversationId, convId), eq(waMessages.direction, "in"), sql`${waMessages.createdAt} > now() - interval '3 days'`))
+    .orderBy(desc(waMessages.id)).limit(30);
+  for (const m of rows) {
+    if (m.kind !== "location" && !/maps\.google\.com\/\?q=/.test(m.body)) continue;
+    const pin = pinFromText(m.body);
+    if (pin) return pin;
+  }
+  return null;
+}
 
 /** Managers (orders access) for this store, active and not on leave today. */
 async function managersFor(store: Pick<Store, "id" | "ownerId">) {
@@ -45,14 +64,47 @@ export async function requestAddressChange(store: Store, phone: string, convId: 
   const change: AddressChange = {};
   for (const [k, max] of [["address1", 200], ["address2", 200], ["city", 60], ["state", 60], ["pincode", 6]] as const) {
     const v = clean(c[k], max);
-    if (v) change[k] = k === "pincode" ? v.replace(/\D/g, "") : v;
+    if (v && !notAddress(v)) change[k] = k === "pincode" ? v.replace(/\D/g, "") : v;
   }
   const text = clean(input.request, 400);
+  // The customer sent their 📍 location: write a real address from the map (never the coordinates) and, while the
+  // parcel hasn't left, change it right away (tag "Address changed by Wai"); the team is told.
+  const pin = await latestPin(convId);
+  let map: string | undefined;
+  if (pin) {
+    const a = await addressFromPin(pin.lat, pin.lng, change.address1 && !/^(near|opp|opposite|behind|paas)\b/i.test(change.address1) ? change.address1 : "").catch(() => null);
+    map = a?.map ?? `https://maps.google.com/?q=${pin.lat.toFixed(6)},${pin.lng.toFixed(6)}`;
+    if (a?.address && a.pincode && a.city) {
+      const landmark = [change.address2, a.landmark].filter(Boolean).join(", ").slice(0, 200);
+      const next: AddressChange = { address1: a.address, ...(landmark ? { address2: landmark } : {}), city: a.city, state: a.state, pincode: a.pincode };
+      const cu = o.customer;
+      const r = await updateOrderAddress(store, o, {
+        firstName: cu.firstName, lastName: cu.lastName, phone: String(cu.phone ?? "").replace(/\D/g, "").slice(-10), email: cu.email ?? "",
+        address1: next.address1!, address2: next.address2 ?? cu.address2 ?? "", city: next.city!, state: next.state!, pincode: next.pincode!,
+      }, "Wai (customer's location pin)");
+      if (!("error" in r)) {
+        const now = new Date().toISOString();
+        await db.update(orders).set({
+          manualTags: sql`(select coalesce(jsonb_agg(distinct t), '[]'::jsonb) from jsonb_array_elements_text(${orders.manualTags} || ${JSON.stringify([WAI_ADDRESS_TAG])}::jsonb) t)`,
+          addrRequest: { at: now, status: "done", memberIds: [], convId, text, change: next, map, byWai: true, doneAt: now, doneBy: "Wai" },
+        }).where(eq(orders.id, o.id));
+        const name = (o.shopifyOrderName ?? `#${o.id.slice(-6).toUpperCase()}`).replace(/^#/, "");
+        const mgrs = await managersFor(store);
+        const full = [next.address1, next.address2, next.city, next.pincode].filter(Boolean).join(", ");
+        if (store.ownerId) for (const id of mgrs.length ? mgrs : [null]) void pushToPeople(store.ownerId, id, { title: `${name} · Address changed by Wai`, body: full.slice(0, 160), link: `${storePath(store.id)}/address-request/${o.id}`, tag: `a${o.id}` }).catch(() => 0);
+        console.log(`[addr-request] store ${store.id} order ${name}: changed by Wai from the location pin`);
+        return { order: o.shopifyOrderName ?? o.id, changed: true, newAddress: full, tell: "Tell the customer the address is updated, show the new address in one line, and ask them to tell you if anything (house number / landmark) should be added." };
+      }
+    }
+  }
+  if (!Object.keys(change).length) return { error: pin
+    ? "Couldn't read an address from their location on the map. Ask them to type the full address (house number, street/area, landmark, pincode)."
+    : "Nothing to change yet: there's no location (📍) from them in this chat. Ask them to send their current location (📎 → Location → Send your current location) or type the full new address, then call address_change again." };
   const [mgrs, caller] = await Promise.all([managersFor(store), callerFor(store, o)]);
   const memberIds = [...new Set([...mgrs, ...(caller ? [caller] : [])])];
   const now = new Date().toISOString();
   await db.update(orders).set({
-    addrRequest: { at: now, status: "open", memberIds, convId, text, change },
+    addrRequest: { at: now, status: "open", memberIds, convId, text, change, ...(map ? { map } : {}) },
     timeline: sql`${orders.timeline} || ${JSON.stringify([{ at: now, by: "Wai", text: `Customer asked to change the address: "${text}"` }])}::jsonb`,
   }).where(eq(orders.id, o.id));
   const name = (o.shopifyOrderName ?? `#${o.id.slice(-6).toUpperCase()}`).replace(/^#/, "");

@@ -21,6 +21,8 @@ export const ISSUE_KINDS: Record<string, string> = {
   address: "Address / phone problem",
   delay: "Late delivery",
   wants_cancel: "Wants to cancel",
+  reschedule: "Wants another day",
+  stop_rto: "Wants it: stop the return",
   other: "Delivery problem",
 };
 

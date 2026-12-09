@@ -8,6 +8,9 @@ import { callerProvider } from "./calling-providers.server";
 import { CANCEL_REASONS } from "./order-actions.server";
 import { shipRuleOf } from "./ship-rule";
 import { storePath } from "./store-code";
+import { callReport, NO_ANSWER, WRONG_NUMBER } from "./wai-calls.server";
+
+const istToday = () => new Date(Date.now() + 330 * 60_000).toISOString().slice(0, 10);
 
 export function providerFor(storeId: number) {
   try { return callerProvider(storeId); } catch { return null; }
@@ -40,7 +43,9 @@ export async function ordersPayload(store: Store, me: number | null, manager: bo
     },
     teammate: manager && tab === "team" && member && board.team.some((t) => t.id === member)
       ? { id: member, orders: await teammateOrders(store, member, me != null && member !== me) } : null,
-    reasons: [...CANCEL_REASONS].filter((r) => r !== "Duplicate order"),
+    reasons: [...[...CANCEL_REASONS].filter((r) => r !== "Duplicate order" && r !== "Other"), WRONG_NUMBER, "Other"],
+    noAnswer: Object.entries(NO_ANSWER).map(([key, label]) => ({ key, label })),
+    report: await callReport(store, range.until || istToday(), manager ? caller : me).catch(() => null),
   };
 }
 

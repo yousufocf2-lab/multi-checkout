@@ -37,6 +37,8 @@ import { storePath } from "~/lib/store-code";
 import { closeIssue, issueBoard, issueCount, ticketCopied } from "~/lib/delivery-issues.server";
 import { alertBoard, alertCounts, ndrVerdict, rtoVerdict, stuckTicket } from "~/lib/parcel-alerts.server";
 import { flipTicket, markFlipSeen } from "~/lib/delivery-flips.server";
+import { deliveryReport, noAnswer } from "~/lib/wai-calls.server";
+import { previewWaAi } from "~/lib/wa-ai.server";
 
 /** The caller's own team-member id, or null for the owner / managers (they see everything). */
 async function whoAmI(viewer: Viewer, store: Parameters<typeof callersFor>[0]) {
@@ -72,8 +74,8 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
   const alerts = modes.ofd ? (await alertCounts(store.id, ofdMe).catch(() => 0)) + (await issueCount(store.id, ofdMe).catch(() => 0)) : 0;
   // Parcel alerts: doubtful NDRs, RTO just started, stuck parcels
   if (sp.get("mode") === "alerts" && modes.ofd) {
-    const [board, issues] = await Promise.all([alertBoard(store, ofdMe), issueBoard(store, ofdMe)]);
-    return json({ mode: "alerts" as const, modes, alerts, manager, capped: !isPrincipal(viewer), board: { ...board, issues, inbox: storePath(params.id, "inbox") } });
+    const [board, issues, report] = await Promise.all([alertBoard(store, ofdMe), issueBoard(store, ofdMe), deliveryReport(store).catch(() => null)]);
+    return json({ mode: "alerts" as const, modes, alerts, manager, capped: !isPrincipal(viewer), board: { ...board, issues, inbox: storePath(params.id, "inbox") }, report });
   }
   // Courier tickets written on delivery-day calls (everyone with delivery-day calls sees all of them)
   if (sp.get("mode") === "tickets" && modes.ofd) {
@@ -231,6 +233,17 @@ export async function action({ request, params }: ActionFunctionArgs) {
       return json({ ok: null, error: error instanceof Error ? error.message : "Could not load call data." }, { status: 400 });
     }
   }
+  if (intent === "no_answer") {
+    const r = await noAnswer(store, id, me, by, String(fd.get("reason") ?? ""));
+    return json("error" in r ? { ok: null, error: r.error } : { ok: r.ok, error: null });
+  }
+  // A caller asks Wai what to tell the customer (same rules and training as Wai on WhatsApp)
+  if (intent === "ask-wai") {
+    const q = String(fd.get("q") ?? "").trim().slice(0, 600);
+    if (!q) return json({ ok: null, error: "Type the customer's question." });
+    const r = await previewWaAi(store, [{ role: "user", text: q }]);
+    return json("error" in r ? { ok: null, error: r.error ?? "Wai couldn't answer." } : { ok: null, error: null, answer: r.text });
+  }
   if (intent === "confirmed" || intent === "follow_up" || intent === "cancelled") {
     const mins = Number(fd.get("in")) || 60;
     const r = await recordCall(store, id, me, by, {
@@ -309,11 +322,43 @@ function AlertsPage({ d }: { d: Extract<ReturnType<typeof useLoaderData<typeof l
     <div className="mx-auto w-full max-w-6xl space-y-5 pb-8">
       <style>{CSS}</style>
       <ModeSwitch mode="alerts" modes={d.modes} alerts={d.alerts} />
+      {d.report && <DeliveryReport r={d.report} />}
       <ParcelAlerts data={d.board} onToast={setToast} />
       {toast && (toast.ok || toast.error) && (
         <div className={`cl-pop fixed bottom-5 left-1/2 z-[80] max-w-[90vw] -translate-x-1/2 rounded-lg px-3.5 py-2 text-[13px] font-medium text-white shadow-lg ${toast.error ? "bg-[#b42318]" : "bg-[#1a1a1a]"}`} role="status">{toast.error ?? toast.ok}</div>
       )}
     </div>
+  );
+}
+
+/** Delivery manager's day in numbers, and the week's courier complaints as a ready email to Delhivery. */
+function DeliveryReport({ r }: { r: NonNullable<Extract<ReturnType<typeof useLoaderData<typeof loader>>, { mode: "alerts" }>["report"]> }) {
+  const [copied, setCopied] = useState(false);
+  const t = r.today;
+  const cells: [string, number, string?][] = [
+    ["Out for delivery today", t.ofd], ["Delivered today", t.delivered, "#1f6f4a"], ["Failed (NDR) today", t.ndr, "#b42318"], ["RTO started today", t.rto, "#b42318"],
+    ["Wai asked after NDR", t.waiNdr], ["Wai asked before RTO", t.waiRto], ["Complaints today", t.complaints], ["Solved today", t.solved, "#1f6f4a"],
+  ];
+  return (
+    <details className="panel rounded-xl p-4">
+      <summary className="cursor-pointer text-sm font-semibold">Today's delivery report{t.open ? <span className="ml-2 rounded-full bg-[#fef3f2] px-2 py-px text-[11.5px] font-semibold text-[#b42318]">{t.open} complaints open</span> : null}</summary>
+      <div className="mt-3 grid grid-cols-2 gap-2 sm:grid-cols-4">
+        {cells.map(([label, n, tone]) => (
+          <div key={label} className="rounded-lg bg-paper px-3 py-2"><p className="text-[11.5px] text-ink-soft">{label}</p><p className="num text-[18px] font-bold" style={tone ? { color: tone } : undefined}>{n}</p></div>
+        ))}
+      </div>
+      <h3 className="mt-4 text-[13.5px] font-semibold">Last 7 days: complaints against the courier, by delivery centre</h3>
+      {r.week.hubs.length ? (
+        <>
+          <ul className="mt-2 space-y-1 text-[12.5px]">
+            {r.week.hubs.map((h) => <li key={h.hub} className="flex gap-2"><b className="min-w-0 flex-1 truncate">{h.hub}</b><span className="num">{h.count} complaint{h.count === 1 ? "" : "s"}</span><span className="text-ink-faint">{h.awbs.length} AWB</span></li>)}
+          </ul>
+          <p className="mt-3 text-[12px] text-ink-soft">Ready email for your Delhivery account manager (English):</p>
+          <pre className="mt-1 max-h-56 overflow-auto whitespace-pre-wrap rounded-lg bg-[#f6f6f7] p-3 text-[12px]">{r.week.email}</pre>
+          <button type="button" onClick={() => { void navigator.clipboard?.writeText(r.week.email).then(() => setCopied(true)); }} className="btn-secondary mt-2 h-8 px-3 text-[12.5px]">{copied ? "Copied ✓" : "Copy email"}</button>
+        </>
+      ) : <p className="mt-1 text-[12.5px] text-ink-faint">No courier complaints in the last 7 days.</p>}
+    </details>
   );
 }
 

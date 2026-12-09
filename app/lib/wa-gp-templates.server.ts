@@ -6,7 +6,16 @@ import type { Store } from "~/db.server";
 import { ownToken } from "./wa-own.server";
 
 const GRAPH = "https://graph.facebook.com/v23.0";
-export const GP_T = { ask: "gp_order_confirm_ask", confirmed: "gp_order_confirmed", shipped: "gp_order_shipped", city: "gp_order_in_city", ofd: "gp_out_for_delivery", check: "gp_ofd_check", permission: "gp_order_permission", recover: "gp_cart_recover" } as const;
+export const GP_T = {
+  ask: "gp_order_confirm_ask", confirmed: "gp_order_confirmed", shipped: "gp_order_shipped", city: "gp_order_in_city", ofd: "gp_out_for_delivery", check: "gp_ofd_check", permission: "gp_order_permission", recover: "gp_cart_recover",
+  // Wai's first message when the chat is closed (24 h): couldn't reach them on a call, wrong number, call-back time, failed delivery, parcel going back
+  nudge: "gp_call_missed", wrong: "gp_number_check", reminder: "gp_order_reminder", ndr: "gp_delivery_missed", rto: "gp_order_returning",
+} as const;
+/** Wai's five reach-out templates go to Meta only once the owner has approved their text (then set this to true). */
+export const EXTRA_READY = false;
+const EXTRA_KEYS = ["nudge", "wrong", "reminder", "ndr", "rto"] as const;
+export type ExtraKey = (typeof EXTRA_KEYS)[number];
+const allowed = (key: string) => EXTRA_READY || !(EXTRA_KEYS as readonly string[]).includes(key);
 export const GP_LANG = "en";
 const CHECK = ["Parcel mil gaya", "Delivery boy ka call aaya", "Koi call nahi aaya", "Delivery boy ne mana kiya", "Kahin aur bula raha hai"];
 const TRACK = (base: string) => ({ type: "URL", text: "Track order", url: `${base}/t/{{1}}`, example: [`${base}/t/47132810037936`] });
@@ -46,6 +55,29 @@ function defs(base: string, handle: string) {
     { name: GP_T.check, components: [
       body("Hi {{1}}, kya aapko aaj aapka order {{2}} mil gaya? Neeche button dabakar batayein, taaki hum turant madad kar sakein.\n\n{{3}} team ki taraf se, shukriya!", ["Rahul", "#FP1042", "Fusion Prime"]),
       { type: "BUTTONS", buttons: CHECK.map((text) => ({ type: "QUICK_REPLY", text })) }] },
+    ...extraDefs().map((d) => ({ name: d.name, components: [body(d.text, d.example)] })),
+  ];
+}
+
+/** Wai's reach-out messages (no buttons: the customer just replies and Wai answers). Shown to the owner before Meta. */
+export function extraDefs() {
+  const sign = (n: number) => `\n\n{{${n}}} team ki taraf se, shukriya!`;
+  return [
+    { key: "nudge" as const, name: GP_T.nudge,
+      text: `Hi {{1}}, aapke order {{2}} ke liye humne aapko call kiya tha, par baat nahi ho payi 📞\n\nKya aap ye order confirm karte hain? Yahin reply karke bata dijiye, taaki hum ise jaldi ship kar sakein.${sign(3)}`,
+      example: ["Rahul", "#FP1042", "Fusion Prime"] },
+    { key: "wrong" as const, name: GP_T.wrong,
+      text: `Namaste, order {{1}} ke liye humne is number par call kiya tha, par bataya gaya ki ye number order karne wale ka nahi hai.\n\nKya ye order aapne kiya tha? Agar haan, to yahin reply kar dijiye. Agar nahi, to is message ko ignore kar dein, hum dobara message nahi karenge.${sign(2)}`,
+      example: ["#FP1042", "Fusion Prime"] },
+    { key: "reminder" as const, name: GP_T.reminder,
+      text: `Hi {{1}}, aapke order {{2}} ({{3}}) ka confirmation abhi baaki hai.\n\nAap yahin reply karke order confirm kar sakte hain, ya bataiye to hamare executive aapse baat kar lenge.${sign(4)}`,
+      example: ["Rahul", "#FP1042", "CiberModa AI-Core Smartwatch", "Fusion Prime"] },
+    { key: "ndr" as const, name: GP_T.ndr,
+      text: `Hi {{1}}, aapke order {{2}} ki delivery aaj nahi ho payi. Courier ke hisaab se wajah: {{3}}.\n\nKya hua tha? Yahin reply karke batayein, hamare delivery manager courier se baat karke dobara delivery karwayenge.${sign(4)}`,
+      example: ["Rahul", "#FP1042", "Customer not available", "Fusion Prime"] },
+    { key: "rto" as const, name: GP_T.rto,
+      text: `Hi {{1}}, aapka order {{2}} deliver nahi ho paya aur ab wapas ja raha hai.\n\nKya aapko abhi bhi ye order chahiye? Yahin reply karein, hum ise rukwakar dobara delivery ki koshish karenge.${sign(3)}`,
+      example: ["Rahul", "#FP1042", "Fusion Prime"] },
   ];
 }
 
@@ -89,7 +121,7 @@ export async function createGpTemplates(wabaId: string, base: string, sampleImag
   if (!m.waToken) throw new Error("Save the WhatsApp access token first");
   if (!/^\d{6,}$/.test(wabaId)) throw new Error("Enter the WhatsApp Business Account ID");
   const have = await gpTemplateStatus(wabaId);
-  const todo = Object.values(GP_T).filter((n) => !have[n] || have[n].startsWith("REJECTED"));
+  const todo = (Object.keys(GP_T) as (keyof typeof GP_T)[]).filter((k) => allowed(k)).map((k) => GP_T[k]).filter((n) => !have[n] || have[n].startsWith("REJECTED"));
   if (!todo.length) return have;
   const handle = await sampleHandle(m.waToken, sampleImageUrl);
   const out: Record<string, string> = { ...have };
@@ -115,6 +147,7 @@ export async function createGpTemplates(wabaId: string, base: string, sampleImag
 export const OWN_T = {
   confirmed: "fp_order_confirmed", shipped: "fp_order_shipped", city: "fp_order_in_city", ofd: "fp_out_for_delivery", check: "fp_ofd_check",
   ask: "fp_order_confirm_ask", permission: "fp_order_permission", recover: "fp_cart_recover",
+  nudge: "fp_call_missed", wrong: "fp_number_check", reminder: "fp_order_reminder", ndr: "fp_delivery_missed", rto: "fp_order_returning",
 } as const;
 
 function ownDefs(base: string, handle: string, storeName: string) {
@@ -148,7 +181,7 @@ export async function createOwnTemplates(store: Store, base: string, sampleImage
   if (!w?.wabaId || !w.token) throw new Error("Connect your WhatsApp number first");
   const token = ownToken(w);
   const have = await ownTemplateStatus(store);
-  const todo = Object.values(OWN_T).filter((n) => !have[n] || have[n].startsWith("REJECTED"));
+  const todo = (Object.keys(OWN_T) as (keyof typeof OWN_T)[]).filter((k) => allowed(k)).map((k) => OWN_T[k]).filter((n) => !have[n] || have[n].startsWith("REJECTED"));
   if (!todo.length) return have;
   const handle = await sampleHandle(token, sampleImageUrl);
   const out: Record<string, string> = { ...have };

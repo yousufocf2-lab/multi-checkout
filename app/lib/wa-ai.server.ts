@@ -32,6 +32,7 @@ import { checkoutBaseUrl } from "./urls.server";
 import { resolvePaymentMethods } from "./payment-methods";
 import { hiddenConversationSql, waiAutoStopped } from "./inbox-rules.server";
 import { checkRevive } from "./revive.server";
+import { confirmForCustomer, needsConfirm, requestCall } from "./wai-calls.server";
 
 const API = "https://api.anthropic.com/v1/messages";
 const WAIT_MS = 5000; // customers often send 2-3 messages in a row: answer them together
@@ -118,7 +119,7 @@ const TOOLS = [
       type: "object",
       properties: {
         order: { type: "string", description: "Order number from THIS CUSTOMER'S ORDERS (optional if only one is with the courier)" },
-        kind: { type: "string", enum: ["no_call", "not_delivered", "fake_ndr", "wants_today", "address", "delay", "wants_cancel", "other"] },
+        kind: { type: "string", enum: ["no_call", "not_delivered", "fake_ndr", "wants_today", "address", "delay", "wants_cancel", "reschedule", "stop_rto", "other"] },
         summary: { type: "string", description: "One or two lines for the delivery manager (Hinglish ok): what happened, in the customer's words" },
         wants: { type: "string", description: "What the customer wants, short (e.g. 'delivery today, rider must call first')" },
         angry: { type: "boolean" },
@@ -146,7 +147,7 @@ const TOOLS = [
   },
   {
     name: "address_change",
-    description: "The customer wants to change or add to the delivery address of their order (house number, street, landmark like 'near Gurudwara', city, pincode). Records it on the order and alerts the team, who update it. Then tell the customer the team will update the address shortly. Don't hand off for this.",
+    description: "The customer wants to change or add to the delivery address of their order (house number, street, landmark like 'near Gurudwara', city, pincode), or sent their 📍 location for it. If they sent a location in this chat, the address is written from the map and changed right away (tell them the new address it returns). Otherwise the team is alerted and updates it. Never put map coordinates, 'location pin' or 'WhatsApp' in any field. Don't hand off for this.",
     input_schema: {
       type: "object",
       properties: {
@@ -159,6 +160,16 @@ const TOOLS = [
       },
       required: ["request", "change"],
     },
+  },
+  {
+    name: "confirm_order",
+    description: "The customer clearly wants their Cash-on-Delivery order that still needs confirming (needsConfirm in ORDERS): they TYPED a clear yes (e.g. 'haan bhej do', 'confirm hai', 'jaldi bhejna', 'haan chahiye'). Confirms it so it ships; no call needed. Never on a button tap, 'ok' to something else, or a mere question.",
+    input_schema: { type: "object", properties: { order: { type: "string", description: "Order number (optional if only one needs confirming)" }, why: { type: "string", description: "Their words that show they want it" } }, required: ["why"] },
+  },
+  {
+    name: "request_call",
+    description: "The customer wants to talk to a person / executive on a call about their order that is waiting for confirmation. Alerts our executive to call them now.",
+    input_schema: { type: "object", properties: { note: { type: "string", description: "What they want to talk about, in one line" } }, required: ["note"] },
   },
   {
     name: "tell_team",
@@ -355,6 +366,7 @@ async function ordersFor(store: Store, phone: string) {
       items: o.items.map((l) => `${l.title.split("|")[0].trim()}${l.variantTitle ? ` (${l.variantTitle})` : ""} × ${l.quantity}`).join(", "),
       total: rs(o.total), payment: o.status === "cod_placed" && o.shipStatus === "delivered" ? "Cash on delivery (paid)" : o.paymentMethod === "cod" ? "Cash on delivery" : o.paymentMethod,
       payOnlineNowPrice: openCod(o) ? rs(prepayAmount(store, o.total)?.amount) ?? undefined : undefined,
+      ...(needsConfirm(o) ? { needsConfirm: true } : {}),
       ...(openCod(o) && o.awb ? { canPayOnlineWhileShipped: true } : {}),
       cancelled: o.cancelledAt ? `yes (${d(o.cancelledAt)})` : undefined,
       // Booked but the courier hasn't picked it up yet: never name the warehouse city, it goes out today or tomorrow
@@ -458,6 +470,13 @@ TRUTH RULES (very important)
 
 ADDRESS CHANGE
 - If they want to change or add to the delivery address of their order (landmark, house number, street, pincode…), call address_change with their words and only the parts to change (e.g. address2: "Near Gurudwara"). Then say: "Ji sir, maine team ko bata diya hai, aapka address jaldi update ho jayega." Don't hand off for this.
+- If they want a new address but haven't given it, ask them to send their current location (📎 → Location → Send your current location) or type the full address. When a 📍 location message comes, call address_change: the tool writes the address from the map. Only say a location was shared if a 📍 message is really in the chat. Never write coordinates, "location pin" or "WhatsApp" into an address.
+
+CONFIRMING THEIR ORDER (an order in ORDERS with needsConfirm: true is waiting for our confirmation call)
+- If they clearly show in their own typed words that they want it (e.g. "haan bhej do", "confirm hai", "jaldi bhejna", "haan chahiye", "kab tak aayega? bhej do"), call confirm_order and tell them it's confirmed and will ship soon.
+- If they asked a few questions and seem keen but haven't said it, after answering ask once: "Kya main aapka order confirm kar dun? Confirm hote hi ship ho jayega." Confirm only on their typed yes.
+- If they want to talk to someone / ask for a call about it, call request_call.
+- Never confirm on a button tap alone, and never when they sound unsure or say they'll think.
 
 PHOTOS / VIDEOS
 - When they ask to see something (photo, video, packing, chalta hua, SIM, connect, size, colour…), call send_media with the best match from that product's "media" list, then reply with one short line.
@@ -482,6 +501,20 @@ ${JSON.stringify(products).slice(0, 24_000)}
 
 THIS CUSTOMER'S ORDERS (newest first; matched by their WhatsApp number):
 ${JSON.stringify(myOrders).slice(0, 4000)}`;
+}
+
+/** What Wai's first message was about, so it can carry on when the customer replies. */
+function reachBlock(r: NonNullable<ConvAi["reach"]>) {
+  const head = `\n\nYOU MESSAGED THIS CUSTOMER FIRST about order ${r.order}`;
+  if (r.kind === "nudge") return `${head}: our executive called to confirm it but couldn't reach them (${r.reason ?? "not reachable"}).
+- Aim: get it confirmed. Answer their questions first. If they clearly say they want it, call confirm_order. If they clearly say they don't want it, call cancel_order. If they want to talk on a call, call request_call.`;
+  if (r.kind === "followup") return `${head}: it was the time they asked us to call back, and we reminded them that the order still needs confirming.
+- They can confirm right here: if they clearly say yes, call confirm_order. If they want to talk to our executive, call request_call. If they don't want it, call cancel_order.`;
+  if (r.kind === "ndr") return `${head}: ${r.reason?.startsWith("4 pm") ? "it went out for delivery today and isn't delivered yet; we asked whether they got it" : `the delivery failed today (courier's reason: "${r.reason ?? "not given"}")`}.
+- Find out what really happened. If the rider didn't call or come, or it's still not delivered, or they want it on another day, or there's an address problem: call delivery_issue right away (kind no_call / fake_ndr / not_delivered / reschedule / address) with what they said, then reassure them. If they got it, say thanks.`;
+  if (r.kind === "rto") return `${head}: it couldn't be delivered and is now going back to us.
+- If they still want it, call delivery_issue with kind stop_rto (say what they said and when they'll be available), then reassure them that the delivery manager will try to stop the return and get it re-delivered. If they don't want it, thank them politely, no pushing.`;
+  return "";
 }
 
 async function callClaude(system: string, messages: Msg[]) {
@@ -681,6 +714,9 @@ THEIR EARLIER ORDER ${cAsk.order} WAS CANCELLED ON A CALL. You already asked why
 THEIR EARLIER ORDER ${cAsk.order} WAS CANCELLED ON A CALL, and they have ordered again. Talk about their NEW (latest) order.
 - In this reply, after answering what they asked, ask once, gently: "Aapka pichhla order ${cAsk.order} cancel dikh raha hai. Kya main jaan sakta hun cancel hone ki kya wajah rahi? (Aapka feedback humare liye zaroori hai 🙏)"
 - If they answer, call cancel_reason with their reason. If they ignore it or don't want to say, never ask again and don't push.`;
+  // Wai wrote to them first about an order (no answer on a call, call-back time, failed delivery, parcel going back)
+  const reach = conv.ai?.reach;
+  if (reach && Date.now() - Date.parse(reach.at) < 72 * 3600_000) system += reachBlock(reach);
   // Chat so far (oldest first), merged into alternating turns
   const turns: Msg[] = [];
   for (const m of [...recent].reverse()) {
@@ -756,6 +792,10 @@ THEIR EARLIER ORDER ${cAsk.order} WAS CANCELLED ON A CALL, and they have ordered
           res = await placeAbandonedForWai(store, conv.phone, conv.id);
         } else if (c.name === "address_change") {
           res = await requestAddressChange(store, conv.phone, conv.id, c.input as { order?: string; request?: string; change?: Record<string, unknown> });
+        } else if (c.name === "confirm_order") {
+          res = await confirmForCustomer(store, conv, String(c.input.order ?? ""), String(c.input.why ?? ""));
+        } else if (c.name === "request_call") {
+          res = await requestCall(store, conv, String(c.input.note ?? ""));
         } else if (c.name === "tell_team") {
           // A note for the team; Wai keeps answering (a stronger hand-off already waiting stays)
           const [cur] = await db.select({ ai: waConversations.ai }).from(waConversations).where(eq(waConversations.id, conv.id)).limit(1);
@@ -840,6 +880,14 @@ export async function previewWaAi(store: Store, history: { role: "user" | "assis
       if (c.name === "place_abandoned_order") {
         actions.push("Would place the customer's unfinished checkout (or start asking for missing details)");
         return { type: "tool_result", tool_use_id: c.id, content: JSON.stringify({ placed: true, order: "#TEST", amount: "₹1,899" }) };
+      }
+      if (c.name === "confirm_order") {
+        actions.push(`Would confirm the order (no call needed): ${String(c.input.why ?? "")}`);
+        return { type: "tool_result", tool_use_id: c.id, content: JSON.stringify({ confirmed: true, order: "#TEST" }) };
+      }
+      if (c.name === "request_call") {
+        actions.push(`Would ask the executive to call: ${String(c.input.note ?? "")}`);
+        return { type: "tool_result", tool_use_id: c.id, content: JSON.stringify({ ok: true, tell: "Tell them our executive will call them shortly." }) };
       }
       if (c.name === "address_change") {
         const ch = (c.input.change ?? {}) as Record<string, string>;

@@ -53,6 +53,7 @@ export function OrdersPage({ d }: { d: D }) {
   const tabs: { id: CallTab | "team"; label: string; n: number | null; tone: string }[] = [
     { id: "to_call", label: "To call", n: c.to_call, tone: "#b26b00" },
     { id: "follow_up", label: "Follow-up", n: c.follow_up, tone: "#5b6cf0" },
+    { id: "wai", label: "With Wai", n: c.wai, tone: "#0e7490" },
     { id: "confirmed", label: "Confirmed", n: c.confirmed, tone: "#1f8f5f" },
     { id: "cancelled", label: "Cancelled", n: c.cancelled, tone: "#c5280c" },
     { id: "shipped", label: "Shipped", n: c.shipped, tone: "#1c5cab" },
@@ -166,9 +167,11 @@ export function OrdersPage({ d }: { d: D }) {
         </nav>
       </section>
 
+      {d.report && d.report.rows.length > 0 && <CallReport r={d.report} manager={d.manager} />}
       {d.tab !== "team" && d.tab !== "all" && <p className="px-1 text-[12px] text-ink-faint">{{
         to_call: "Orders not called yet always show here, whatever dates you pick.",
         follow_up: "Every follow-up always shows here, whatever dates you pick. When one is due you get a yellow reminder.",
+        wai: "Customers you couldn't reach: Wai is talking to them on WhatsApp and confirms or cancels from their reply. No reply in 24 hours → back to Follow-up.",
         confirmed: "Counted on the day the call confirmed it, not the day the order came in.",
         cancelled: "Counted on the day it was cancelled, not the day the order came in.",
         shipped: "Counted on the day it shipped, not the day the order came in.",
@@ -222,7 +225,7 @@ function PageArrow({ to, direction }: { to?: string; direction: "previous" | "ne
 }
 
 const TAB_STYLE: Record<string, [string, string]> = {
-  to_call: ["To call", "bg-[#fff1e3] text-[#8a4b00]"], follow_up: ["Follow-up", "bg-[#eef0fe] text-[#3442b8]"],
+  to_call: ["To call", "bg-[#fff1e3] text-[#8a4b00]"], follow_up: ["Follow-up", "bg-[#eef0fe] text-[#3442b8]"], wai: ["With Wai", "bg-[#e0f2f1] text-[#0e7490]"],
   confirmed: ["Confirmed", "bg-[#e3f1ea] text-[#1f6f4a]"], cancelled: ["Cancelled", "bg-[#fdeceb] text-[#b42318]"],
 };
 /** Why an order is in its tab when it wasn't the call that put it there. */
@@ -376,7 +379,7 @@ function CallRecord({ entry }: { entry: NonNullable<D["activity"]["calls"][numbe
 
 function OrderCall({ o, d, onDone, onNext }: { o: O; d: D; onDone: (r: Res, outcome: boolean) => void; onNext?: () => void }) {
   const f = useFetcher<Res>();
-  const [panel, setPanel] = useState<null | "follow" | "cancel" | "address" | "notes" | "future">(null);
+  const [panel, setPanel] = useState<null | "follow" | "cancel" | "address" | "notes" | "future" | "noanswer" | "ask">(null);
   const [note, setNote] = useState("");
   const thenNext = useRef(false);
   const outcome = useRef(false);
@@ -390,7 +393,7 @@ function OrderCall({ o, d, onDone, onNext }: { o: O; d: D; onDone: (r: Res, outc
   }, [f.state, f.data]); // eslint-disable-line react-hooks/exhaustive-deps
   const c = o.customer;
   const send = (intent: string, extra: Record<string, string> = {}) => {
-    outcome.current = ["confirmed", "follow_up", "cancelled"].includes(intent);
+    outcome.current = ["confirmed", "follow_up", "cancelled", "no_answer"].includes(intent);
     f.submit({ intent, orderId: o.id, note, ...extra }, { method: "post" });
   };
   const dial = useFetcher<Res>();
@@ -458,7 +461,8 @@ function OrderCall({ o, d, onDone, onNext }: { o: O; d: D; onDone: (r: Res, outc
         {o.risk?.area && <span title={`${o.risk.area.courier} on ${o.risk.area.where} across Growpefy: ${o.risk.area.delivered} delivered, ${o.risk.area.rto} RTO.`}
           className={`rounded-md px-1.5 py-px font-semibold ${o.risk.area.level === "high" ? "bg-[#fef3f2] text-[#b42318] ring-1 ring-[#fda29b]" : "bg-[#fffaeb] text-[#b54708]"}`}>{o.risk.area.level === "high" ? "High risk" : "Risky"} with {o.risk.area.courier} · {Math.round((o.risk.area.delivered / Math.max(1, o.risk.area.delivered + o.risk.area.rto)) * 100)}% delivered</span>}
         {due && <span className="font-medium text-[#5b6cf0]">· call at {at(o.followUpAt!)}</span>}
-        {o.call === "confirmed" && <span className="ml-auto rounded-md bg-[#e3f1ea] px-1.5 py-px font-semibold text-[#1f6f4a]">Confirmed</span>}
+        {o.call === "confirmed" && <span className="ml-auto rounded-md bg-[#e3f1ea] px-1.5 py-px font-semibold text-[#1f6f4a]">{o.byWai ? "Confirmed by Wai" : "Confirmed"}</span>}
+        {o.wai && <span className="rounded-md bg-[#e0f2f1] px-1.5 py-px font-semibold text-[#0e7490]">{o.wai.reason ?? "Not reachable"} · Wai messaged {ago(o.wai.at)}</span>}
         {o.call === "cancelled" && <span className="ml-auto rounded-md bg-[#fdeceb] px-1.5 py-px font-semibold text-[#b42318]">Cancelled</span>}
         {d.manager && o.assignee && o.call !== "confirmed" && o.call !== "cancelled" && (
           <select aria-label="Assigned to" className="ml-auto h-6 rounded-md border border-rule bg-white px-1 text-[11.5px]" value={d.board.team.find((t) => t.name === o.assignee)?.id ?? ""} onChange={(e) => f.submit({ intent: "reassign", orderId: o.id, member: e.target.value }, { method: "post" })}>
@@ -478,6 +482,13 @@ function OrderCall({ o, d, onDone, onNext }: { o: O; d: D; onDone: (r: Res, outc
           {phone && <a href={`https://wa.me/91${phone}`} target="_blank" rel="noreferrer" aria-label="WhatsApp"><Icon name="chat" className="h-5 w-5" /></a>}
           {dial.data?.error && <p role="alert" className="text-xs text-red-700">{dial.data.error}</p>}
         </div>
+        {(o.brief || o.earlier.length > 0) && (
+          <div className="rounded-lg bg-[#f0f7ff] px-3 py-2 text-[12.5px] text-[#1e3a5f]">
+            <p className="text-[11px] font-semibold uppercase tracking-wide text-[#1a56db]">Before you call</p>
+            {o.brief && <p className="mt-0.5 whitespace-pre-line">{o.brief}</p>}
+            {o.earlier.map((e) => <p key={e.name} className="mt-0.5">Earlier order {e.name} was cancelled: {e.reason}</p>)}
+          </div>
+        )}
         <p className="text-[13px] leading-snug"><Icon name="route" className="mr-1 inline h-3.5 w-3.5 text-ink-faint" />{[c.address1, c.address2, c.city, c.state, c.pincode].filter(Boolean).join(", ")}
           {o.status !== "cancelled" && <button type="button" onClick={() => setPanel(panel === "address" ? null : "address")} className="ml-1.5 text-[12px] font-medium text-[#005bd3]">Edit</button>}</p>
         <p className="text-[12.5px] text-ink-soft"><Icon name="bag" className="mr-1 inline h-3.5 w-3.5 text-ink-faint" />{items}</p>
@@ -523,6 +534,17 @@ function OrderCall({ o, d, onDone, onNext }: { o: O; d: D; onDone: (r: Res, outc
             <input value={note} onChange={(e) => setNote(e.target.value)} maxLength={300} placeholder="Note (optional): e.g. didn't pick up, asked to call later" className="input mt-2 h-8 text-[12.5px]" />
           </div>
         )}
+        {panel === "noanswer" && (
+          <div className="rounded-xl bg-[#e0f2f1] p-3">
+            <p className="text-[12.5px] font-medium text-[#0e5a66]">Couldn't talk? Wai will message them on WhatsApp and confirm or cancel from their reply.</p>
+            <div className="mt-2 flex flex-wrap gap-1.5">
+              {d.noAnswer.map((r) => (
+                <button key={r.key} type="button" disabled={busy} onClick={() => send("no_answer", { reason: r.key })} className="rounded-lg bg-white px-3 py-1.5 text-[12.5px] font-medium shadow-[0_0_0_1px_#a7d8d4] hover:bg-[#f3fbfa]">{r.label}</button>
+              ))}
+            </div>
+          </div>
+        )}
+        {panel === "ask" && <AskWai orderId={o.id} />}
         {panel === "cancel" && (
           <div className="rounded-xl bg-[#fdeceb] p-3">
             <p className="text-[12.5px] font-medium text-[#8e1f0b]">Why is it cancelled?</p>
@@ -538,14 +560,59 @@ function OrderCall({ o, d, onDone, onNext }: { o: O; d: D; onDone: (r: Res, outc
       </div>
 
       {o.status !== "cancelled" && (
-        <div className="grid grid-cols-[1.3fr_1fr_1fr_auto] gap-1.5 border-t border-rule bg-[#fafafa] p-2">
+        <div className="grid grid-cols-[1.3fr_1fr_1fr_1fr_auto] gap-1.5 border-t border-rule bg-[#fafafa] p-2">
           <button type="button" disabled={busy || o.call === "confirmed"} onClick={() => send("confirmed")} className="flex h-10 items-center justify-center gap-1.5 rounded-xl bg-[#1f8f5f] text-[13px] font-semibold text-white active:scale-[.98] disabled:opacity-60"><Icon name="check" className="h-4 w-4" />{o.call === "confirmed" ? "Confirmed ✓" : "Confirmed"}</button>
           <button type="button" disabled={busy} onClick={() => setPanel(panel === "follow" ? null : "follow")} aria-expanded={panel === "follow"} className={`flex h-10 items-center justify-center gap-1 rounded-xl text-[13px] font-semibold ${panel === "follow" ? "bg-[#5b6cf0] text-white" : "bg-white text-[#3442b8] shadow-[inset_0_0_0_1px_#d5d9fb]"}`}><Icon name="clock" className="h-4 w-4" />Follow-up</button>
+          <button type="button" disabled={busy || o.call === "confirmed" || o.call === "wai"} onClick={() => setPanel(panel === "noanswer" ? null : "noanswer")} aria-expanded={panel === "noanswer"} className={`flex h-10 items-center justify-center gap-1 rounded-xl text-[13px] font-semibold disabled:opacity-50 ${panel === "noanswer" ? "bg-[#0e7490] text-white" : "bg-white text-[#0e7490] shadow-[inset_0_0_0_1px_#a7d8d4]"}`}><Icon name="phone" className="h-4 w-4" />No answer</button>
           <button type="button" disabled={busy} onClick={() => setPanel(panel === "cancel" ? null : "cancel")} aria-expanded={panel === "cancel"} className={`flex h-10 items-center justify-center gap-1 rounded-xl text-[13px] font-semibold ${panel === "cancel" ? "bg-[#c5280c] text-white" : "bg-white text-[#b42318] shadow-[inset_0_0_0_1px_#f3c7c2]"}`}><Icon name="close" className="h-4 w-4" />Cancel</button>
+          <button type="button" onClick={() => setPanel(panel === "ask" ? null : "ask")} aria-label="Ask Wai" title="Ask Wai what to tell the customer" className={`col-start-5 row-start-2 flex h-10 w-10 items-center justify-center rounded-xl text-[12px] font-bold ${panel === "ask" ? "bg-[#0e7490] text-white" : "bg-white text-[#0e7490] shadow-[inset_0_0_0_1px_#a7d8d4]"}`}>Wai</button>
           <button type="button" onClick={() => setPanel(panel === "notes" ? null : "notes")} aria-label="Notes" className={`flex h-10 w-10 items-center justify-center rounded-xl ${panel === "notes" ? "bg-ink text-white" : "bg-white text-ink-soft shadow-[inset_0_0_0_1px_#e3e3e3]"}`}><Icon name="book" className="h-4 w-4" /></button>
         </div>
       )}
     </li>
+  );
+}
+
+/** Caller asks Wai what to say to a customer's question (same rules and training as Wai on WhatsApp). */
+function AskWai({ orderId }: { orderId: string }) {
+  const f = useFetcher<{ answer?: string; error?: string | null }>();
+  return (
+    <f.Form method="post" className="space-y-2 rounded-xl bg-[#e0f2f1] p-3">
+      <input type="hidden" name="intent" value="ask-wai" /><input type="hidden" name="orderId" value={orderId} />
+      <p className="text-[12.5px] font-medium text-[#0e5a66]">Customer asked something on the call? Ask Wai what to say.</p>
+      <div className="flex gap-2">
+        <input name="q" required maxLength={600} placeholder="e.g. warranty kitne din ki hai? / return kaise hoga?" className="input h-9 flex-1 text-[13px]" />
+        <button className="btn-primary h-9 px-3 text-[13px]" disabled={f.state !== "idle"}>{f.state !== "idle" ? "…" : "Ask"}</button>
+      </div>
+      {f.data?.answer && <p className="whitespace-pre-line rounded-lg bg-white px-3 py-2 text-[13px]">{f.data.answer}</p>}
+      {f.data?.error && <p className="text-[12px] text-[#b42318]">{f.data.error}</p>}
+    </f.Form>
+  );
+}
+
+/** Today's calling report: each caller and Wai, and how the orders each confirmed turned out (last 30 days). */
+function CallReport({ r, manager }: { r: NonNullable<D["report"]>; manager: boolean }) {
+  return (
+    <details className="panel rounded-xl p-4">
+      <summary className="cursor-pointer text-sm font-semibold">{manager ? "Calling report" : "My report"} · {new Date(`${r.day}T12:00:00+05:30`).toLocaleDateString("en-IN", { day: "numeric", month: "short" })}</summary>
+      <div className="mt-3 overflow-x-auto">
+        <table className="w-full min-w-[640px] text-[12.5px]">
+          <thead><tr className="text-left text-[11.5px] text-ink-soft"><th className="py-1">Who</th><th className="text-right">Confirmed</th><th className="text-right">Cancelled</th><th className="text-right">Wrong no.</th><th className="text-right">No answer → Wai</th><th className="text-right">Follow-up</th><th className="text-right" title="Orders they confirmed in the last 30 days that went to the courier">Shipped (30 d)</th><th className="text-right">Delivered</th><th className="text-right">RTO</th><th className="text-right">Delivered %</th></tr></thead>
+          <tbody>
+            {r.rows.map((x) => (
+              <tr key={x.key} className="border-t border-rule">
+                <td className="py-1.5 font-medium">{x.name}{x.reasons.length > 0 && <span className="block text-[11px] font-normal text-ink-faint">{x.reasons.map(([k, n]) => `${k} ${n}`).join(" · ")}</span>}</td>
+                <td className="num text-right text-[#1f6f4a]">{x.confirmed}</td><td className="num text-right text-[#b42318]">{x.cancelled}</td><td className="num text-right">{x.wrong}</td>
+                <td className="num text-right">{x.noAnswer}</td><td className="num text-right">{x.followUp}</td><td className="num text-right">{x.shipped30}</td>
+                <td className="num text-right text-[#1f6f4a]">{x.delivered30}</td><td className="num text-right text-[#b42318]">{x.rto30}</td>
+                <td className="num text-right font-semibold">{x.delivered30 + x.rto30 ? `${x.deliveredPct}%` : "–"}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      <p className="mt-2 text-[11.5px] text-ink-faint">Delivered % counts only parcels that finished (delivered or returned). Pick a single day above to see that day.</p>
+    </details>
   );
 }
 

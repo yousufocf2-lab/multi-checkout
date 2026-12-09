@@ -862,6 +862,13 @@
       "when": 1798231200000,
       "tag": "0122_incentive_targets",
       "breakpoints": true
+    },
+    {
+      "idx": 123,
+      "version": "7",
+      "when": 1798318800000,
+      "tag": "0123_wai_calls",
+      "breakpoints": true
     }
   ]
 }

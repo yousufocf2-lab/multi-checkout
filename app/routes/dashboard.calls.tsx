@@ -80,6 +80,7 @@ function merge(parts: { store: Store; p: OrdersPayload }[]): OrdersPayload {
     activity,
     board: { ...first.board, counts, team: [...team.values()], orders: orderList, pagination: { page, pages, total, offset: 0 } },
     teammate: null,
+    report: mergeReports(parts.map(({ p }) => p.report)),
   };
 }
 
@@ -115,6 +116,25 @@ export async function action({ request, context }: ActionFunctionArgs) {
     last = await storeAction({ request: req, params: { id: storeCode(storeId) }, context });
   }
   return last!;
+}
+
+/** Each caller's (and Wai's) numbers added up across the stores. */
+function mergeReports(list: OrdersPayload["report"][]): OrdersPayload["report"] {
+  const ok = list.filter((r): r is NonNullable<typeof r> => r != null);
+  if (!ok.length) return null;
+  type Row = NonNullable<OrdersPayload["report"]>["rows"][number];
+  const by = new Map<string, Row>();
+  for (const r of ok.flatMap((x) => x.rows)) {
+    const had = by.get(r.key);
+    if (!had) { by.set(r.key, { ...r, reasons: [...r.reasons] }); continue; }
+    const reasons = new Map(had.reasons);
+    for (const [k, n] of r.reasons) reasons.set(k, (reasons.get(k) ?? 0) + n);
+    const delivered30 = had.delivered30 + r.delivered30, rto30 = had.rto30 + r.rto30;
+    by.set(r.key, { ...had, confirmed: had.confirmed + r.confirmed, cancelled: had.cancelled + r.cancelled, wrong: had.wrong + r.wrong, noAnswer: had.noAnswer + r.noAnswer, followUp: had.followUp + r.followUp,
+      reasons: [...reasons.entries()].sort((a, b) => b[1] - a[1]).slice(0, 4), shipped30: had.shipped30 + r.shipped30, delivered30, rto30,
+      deliveredPct: delivered30 + rto30 ? Math.round((delivered30 / (delivered30 + rto30)) * 100) : 0 });
+  }
+  return { day: ok[0].day, rows: [...by.values()] };
 }
 
 export default function AllStoresCalls() {

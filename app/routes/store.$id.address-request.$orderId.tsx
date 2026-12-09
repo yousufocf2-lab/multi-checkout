@@ -132,6 +132,8 @@ export default function AddressRequest() {
       <section className="panel space-y-3 p-4">
         <h2 className="text-[15px] font-semibold">What the customer asked</h2>
         <p className="rounded-lg bg-[#fff6ed] px-3 py-2 text-[13.5px] text-[#93370d]">“{d.req.text}”</p>
+        {d.req.byWai && <p className="rounded-lg bg-[#ecfdf3] px-3 py-2 text-[13px] text-[#067647]">Wai changed the address itself from the customer's location pin (the order has the tag “Address changed by Wai”). Check it below and fix anything if needed.</p>}
+        {d.req.map && <a href={d.req.map} target="_blank" rel="noreferrer" className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-[#e8f0fe] px-3 text-[13px] font-semibold text-[#1a56db]"><Icon name="route" className="h-4 w-4" />Customer's location · open in Google Maps</a>}
         {change.length > 0 && (
           <div className="space-y-1.5">
             <p className="text-[12px] font-medium text-ink-soft">Suggested change</p>
@@ -175,7 +177,8 @@ export default function AddressRequest() {
         <div className="mt-2 max-h-[420px] space-y-1.5 overflow-y-auto rounded-xl bg-[#efeae2] p-3">
           {d.messages.length ? d.messages.map((m) => (
             <div key={m.id} className={`max-w-[85%] rounded-lg px-2.5 py-1.5 text-[13px] shadow-sm ${m.dir === "in" ? "bg-white" : "ml-auto bg-[#d9fdd3]"}`}>
-              <p className="whitespace-pre-wrap break-words">{m.body}</p>
+              <p className="whitespace-pre-wrap break-words">{m.body.split(/(https?:\/\/\S+)/g).map((part, i) => /^https?:\/\//.test(part)
+                ? <a key={i} href={part} target="_blank" rel="noreferrer" className="font-medium text-[#1a56db] underline">{/maps\.google/.test(part) ? "📍 Open in Google Maps" : part}</a> : part)}</p>
               <p className="mt-0.5 text-right text-[10.5px] text-ink-faint">{m.dir === "out" && m.by ? `${m.by} · ` : ""}{time(m.at)}</p>
             </div>
           )) : <p className="text-[13px] text-ink-faint">No chat messages.</p>}

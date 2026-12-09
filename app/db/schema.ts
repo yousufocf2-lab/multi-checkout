@@ -895,7 +895,7 @@ export type AiSettings = { on?: boolean; daily?: number; monthly?: number };
 export type CallHook = { token: string; provider: "superfone"; createdAt: string; lastAt?: string; count?: number };
 /** Wai replying to customers on the store's own WhatsApp number. */
 export type WaAi = { on: boolean; handoffMemberId: number | null; info: string; prepayPct?: number; products?: { id: string; title: string; image: string | null }[]; updatedAt?: string };
-export type ConvAi = { handoff?: { reason: string; note: string; at: string; memberId: number | null; soft?: boolean } | null; doneAt?: string; /** A manager stopped Wai for this customer (until they turn it back on). */ blocked?: { by: string; at: string } | null; /** A person turned Wai back on: automatic stops only count what happens after this. */ allowedAt?: string; /** Customer tapped "Place order" on an abandoned checkout with details missing: Wai is collecting them. */ collect?: { sessionId: string; at: string }; /** Their earlier order was cancelled on a call and they ordered again: Wai asks once, gently, why it was cancelled. */ cancelAsk?: { order: string; orderId: string; asked?: boolean; answered?: boolean } | null };
+export type ConvAi = { handoff?: { reason: string; note: string; at: string; memberId: number | null; soft?: boolean } | null; doneAt?: string; /** A manager stopped Wai for this customer (until they turn it back on). */ blocked?: { by: string; at: string } | null; /** A person turned Wai back on: automatic stops only count what happens after this. */ allowedAt?: string; /** Customer tapped "Place order" on an abandoned checkout with details missing: Wai is collecting them. */ collect?: { sessionId: string; at: string }; /** Their earlier order was cancelled on a call and they ordered again: Wai asks once, gently, why it was cancelled. */ cancelAsk?: { order: string; orderId: string; asked?: boolean; answered?: boolean } | null; /** Wai messaged them first about an order (couldn't reach them on a call, follow-up time, failed delivery, parcel going back). */ reach?: { orderId: string; order: string; kind: "nudge" | "wrong" | "followup" | "ndr" | "rto"; reason?: string; at: string } | null };
 /** id: Meta media id (customer's file, or one the team uploaded); url: a public file Wai sent by link. */
 export type WaMedia = { id: string; type: "image" | "video" | "audio" | "document" | "sticker"; mime?: string; filename?: string; url?: string };
 /** Wai talks to everyone in every store as the Growpefy founder's "digital avatar", using his own intro. */
@@ -1101,10 +1101,12 @@ export const orders = pgTable(
     // Calling team (order confirmation by phone)
     assignedTo: integer("assigned_to"), // team_members.id
     assignedAt: timestamp("assigned_at", { withTimezone: true }),
-    callStatus: text("call_status").$type<"confirmed" | "follow_up" | "cancelled">(),
+    callStatus: text("call_status").$type<"confirmed" | "follow_up" | "cancelled" | "wai">(), // wai = caller couldn't reach them, Wai is talking on WhatsApp
     callAt: timestamp("call_at", { withTimezone: true }),
     callBy: text("call_by"),
     followUpAt: timestamp("follow_up_at", { withTimezone: true }),
+    waiCall: jsonb("wai_call").$type<WaiCall>(), // Wai's WhatsApp message for this order (not reachable, wrong number, follow-up reminder, NDR, RTO)
+    callBrief: text("call_brief"), // short note for the caller from the customer's WhatsApp chat
     callAttempts: integer("call_attempts").notNull().default(0),
     confirmAt: timestamp("confirm_at", { withTimezone: true }),
     waMessageId: text("wa_message_id"),
@@ -1284,7 +1286,14 @@ export type OrderRoute = {
 /** Inbox and Wai rules by store: customers with a delivered order are hidden from the inbox (no Wai), or Wai stops after delivery. */
 /** The customer asked Wai to change the delivery address. memberIds: who was alerted (manager + caller). */
 export type AddressChange = { address1?: string; address2?: string; city?: string; state?: string; pincode?: string };
-export type OrderAddrRequest = { at: string; status: "open" | "done" | "closed"; memberIds: number[]; convId: number | null; text: string; change: AddressChange; doneAt?: string; doneBy?: string };
+export type OrderAddrRequest = { at: string; status: "open" | "done" | "closed"; memberIds: number[]; convId: number | null; text: string; change: AddressChange; doneAt?: string; doneBy?: string; /** the customer's 📍 location pin, as a Google Maps link */ map?: string; /** Wai changed it itself from the pin */ byWai?: boolean };
+/** Wai messaged the customer about this order. kind: nudge = caller couldn't reach them; wrong = caller was told it's
+ *  not the buyer's number; followup = the call-back time came; ndr = delivery failed; rto = parcel is going back. */
+export type WaiCall = {
+  kind: "nudge" | "wrong" | "followup" | "ndr" | "rto"; reason?: string; at: string; memberId?: number | null; by?: string;
+  sent?: "chat" | "template" | null; error?: string; repliedAt?: string; wantsCall?: string; outcome?: "confirmed" | "cancelled" | "back_to_caller" | "call_asked";
+  day?: string; // ndr: the IST day it was sent for
+};
 export type OrderRevive = { at: string; status: "open" | "restored" | "closed"; memberId: number | null; convId: number; message: string; doneAt?: string; doneBy?: string };
 export type InboxRules = { hideDelivered?: number[]; stopWaiDelivered?: number[]; waiRules?: { text: string; storeIds: number[] } };
 export type SpecialLogic = { storeConnect?: { groups?: StoreConnectGroup[] }; orderRoute?: OrderRoute; orderRoutes?: OrderRoute[]; inboxRules?: InboxRules };

@@ -62,13 +62,15 @@ export async function assignCalls(store: Store) {
   const ids = team.map((m) => m.id);
   const limited = team.some((m) => m.products.length);
   // Every order of the last 14 days gets a caller, also ones already shipped or prepaid, so the team sees all of them
-  const rows = await db.select({ id: orders.id, assignedTo: orders.assignedTo, callStatus: orders.callStatus, items: orders.items, createdAt: orders.createdAt,
+  const rows = await db.select({ id: orders.id, assignedTo: orders.assignedTo, callStatus: orders.callStatus, callBy: orders.callBy, items: orders.items, createdAt: orders.createdAt,
     name: orders.shopifyOrderName, customer: orders.customer, total: orders.total, paymentMethod: orders.paymentMethod, awb: orders.awb }).from(orders)
     .where(and(eq(orders.storeId, store.id), inArray(orders.status, ["paid", "cod_placed"]), gte(orders.createdAt, new Date(Date.now() - WINDOW_DAYS * 86400_000))))
     .orderBy(asc(orders.createdAt)).limit(1000);
   const limitedIds = new Set(team.filter((m) => m.products.length).map((m) => m.id));
   const drop: string[] = [];
   const waiting = rows.flatMap((o) => {
+    // Confirmed by Wai on WhatsApp: no caller needed
+    if (o.callStatus === "confirmed" && o.callBy === "Wai" && o.assignedTo == null) return [];
     const pool = limited ? eligibleFor(o.items, team) : team;
     if (!pool.length) {
       // Nobody may call it (only product-limited callers, and it isn't their product): take it off their list until called
@@ -100,9 +102,9 @@ export async function assignCalls(store: Store) {
 
 const istStart = () => { const d = new Date(Date.now() + 5.5 * 3600_000); d.setUTCHours(0, 0, 0, 0); return new Date(d.getTime() - 5.5 * 3600_000); };
 
-type Mine = Pick<Order, "id" | "shopifyOrderName" | "createdAt" | "paymentMethod" | "status" | "total" | "subtotal" | "shipping" | "advance" | "amountPaid" | "items" | "customer" | "confirmStatus" | "callStatus" | "followUpAt" | "staffNote" | "customerNote" | "callAt" | "callBy" | "assignedTo" | "timeline" | "awb" | "courier" | "manualTags" | "deliverOn">;
+type Mine = Pick<Order, "id" | "shopifyOrderName" | "createdAt" | "paymentMethod" | "status" | "total" | "subtotal" | "shipping" | "advance" | "amountPaid" | "items" | "customer" | "confirmStatus" | "callStatus" | "followUpAt" | "staffNote" | "customerNote" | "callAt" | "callBy" | "assignedTo" | "timeline" | "awb" | "courier" | "manualTags" | "deliverOn" | "callBrief" | "waiCall">;
 
-export const CALL_TABS = ["to_call", "follow_up", "confirmed", "cancelled", "shipped", "all"] as const;
+export const CALL_TABS = ["to_call", "follow_up", "wai", "confirmed", "cancelled", "shipped", "all"] as const;
 export type CallTab = (typeof CALL_TABS)[number];
 
 /**
@@ -114,6 +116,7 @@ const bucket = sql<CallTab>`case
   when ${orders.callStatus} = 'confirmed' then 'confirmed'
   when ${orders.callStatus} = 'cancelled' or ${orders.status} = 'cancelled' then 'cancelled'
   when ${orders.callStatus} = 'follow_up' then 'follow_up'
+  when ${orders.callStatus} = 'wai' then 'wai'
   else 'to_call' end`; // a WhatsApp "confirm" doesn't move the order: it stays in To call (with a double tick) until the team calls
 
 /**
@@ -131,7 +134,8 @@ export async function callBoard(store: Store, me: number | null, tab: CallTab, s
   // Orders nobody has acted on yet stay on the board whatever dates are picked, so a caller can't forget them:
   // not called yet (and not shipped) from the last 14 days, and every follow-up from the last 30 days.
   const carried = sql`((${bucket} = 'to_call' and ${orders.status} in ('paid','cod_placed') and ${orders.awb} is null and ${orders.courierRef} is null and ${orders.createdAt} >= now() - interval '14 days')
-    or (${bucket} = 'follow_up' and ${orders.status} in ('paid','cod_placed') and ${orders.createdAt} >= now() - interval '30 days'))`;
+    or (${bucket} = 'follow_up' and ${orders.status} in ('paid','cod_placed') and ${orders.createdAt} >= now() - interval '30 days')
+    or (${bucket} = 'wai' and ${orders.status} in ('paid','cod_placed') and ${orders.createdAt} >= now() - interval '14 days'))`;
   // The day an order belongs to in each tab
   const when = sql`(case
     when ${bucket} = 'confirmed' then coalesce(${orders.callAt}, ${orders.createdAt})
@@ -149,6 +153,7 @@ export async function callBoard(store: Store, me: number | null, tab: CallTab, s
     total: orders.total, subtotal: orders.subtotal, shipping: orders.shipping, advance: orders.advance, amountPaid: orders.amountPaid, items: orders.items, customer: orders.customer, confirmStatus: orders.confirmStatus,
     callStatus: orders.callStatus, followUpAt: orders.followUpAt, staffNote: orders.staffNote, customerNote: orders.customerNote, deliverOn: orders.deliverOn,
     callAt: orders.callAt, callBy: orders.callBy, assignedTo: orders.assignedTo, timeline: orders.timeline, awb: orders.awb, courier: orders.courier,
+    callBrief: orders.callBrief, waiCall: orders.waiCall,
   };
   const term = query.replace(/[\\%_]/g, "\\$&");
   const mobile = query.replace(/\D/g, "").replace(/^(91|0)(?=\d{10}$)/, "");
@@ -190,6 +195,12 @@ export async function callBoard(store: Store, me: number | null, tab: CallTab, s
   const byM = new Map(stats.map((r) => [r.m, r]));
 
   const nameOf = new Map(team.map((t) => [t.id, t.name]));
+  // A short note from the customer's WhatsApp chat for the caller (made in the background, shows on the next refresh)
+  void import("./wai-calls.server").then((w) => w.makeBriefs(store, list.filter((o) => o.tab === "to_call" || o.tab === "follow_up").map((o) => ({ id: o.id, phone: String(o.customer?.phone ?? "").replace(/\D/g, "").slice(-10), brief: o.callBrief })))).catch(() => {});
+  // Their earlier cancelled orders (why), for the note
+  const phones = [...new Set(list.map((o) => String(o.customer?.phone ?? "").replace(/\D/g, "").slice(-10)).filter((p) => p.length === 10))];
+  const before = phones.length ? await db.select({ phone: sql<string>`right(regexp_replace(coalesce(${orders.customer}->>'phone', ''), '\D', '', 'g'), 10)`, id: orders.id, name: orders.shopifyOrderName, reason: orders.cancelReason, at: orders.createdAt })
+    .from(orders).where(and(eq(orders.storeId, store.id), eq(orders.status, "cancelled"), sql`right(regexp_replace(coalesce(${orders.customer}->>'phone', ''), '\D', '', 'g'), 10) in (${sql.join(phones.map((p) => sql`${p}`), sql`, `)})`)).limit(200) : [];
   // Network risk: this mobile number's returns on every store, and the courier's record on this pincode / hub
   const risks = await riskFor(store.id, list.map((o) => ({ id: o.id, phone: o.customer.phone, pin: o.customer.pincode, courier: o.courier }))).catch(() => new Map());
   const full = (o: Mine & { tab: CallTab }) => ({
@@ -205,10 +216,15 @@ export async function callBoard(store: Store, me: number | null, tab: CallTab, s
     shipped: o.awb ? { awb: o.awb, courier: o.courier } : null,
     assignee: o.assignedTo != null ? nameOf.get(o.assignedTo) ?? "Former member" : null,
     log: (o.timeline ?? []).slice(-4).reverse() as OrderEvent[],
+    brief: o.callBrief || null,
+    wai: o.waiCall && o.tab === "wai" ? { reason: o.waiCall.reason ?? null, at: o.waiCall.at, sent: o.waiCall.sent ?? null } : null,
+    byWai: o.callBy === "Wai" && o.callStatus === "confirmed",
+    earlier: before.filter((b) => b.id !== o.id && b.at < o.createdAt && b.phone === String(o.customer?.phone ?? "").replace(/\D/g, "").slice(-10)).slice(0, 2)
+      .map((b) => ({ name: b.name ?? `#${b.id.slice(-6).toUpperCase()}`, reason: (b.reason ?? "").replace(/^Cancelled on call:?\s*/i, "") || "no reason" })),
   });
   return {
     me, team: team.map((t) => ({ ...t, ...(byM.get(t.id) ?? { waiting: 0, follow: 0, confirmed: 0, cancelled: 0 }), you: t.id === me })),
-    counts: { to_call: n.to_call ?? 0, follow_up: n.follow_up ?? 0, confirmed: n.confirmed ?? 0, cancelled: n.cancelled ?? 0, shipped: ship.n, all },
+    counts: { to_call: n.to_call ?? 0, follow_up: n.follow_up ?? 0, wai: n.wai ?? 0, confirmed: n.confirmed ?? 0, cancelled: n.cancelled ?? 0, shipped: ship.n, all },
     orders: list.map(full),
     pagination: { page, pages, total, offset },
   };
@@ -266,6 +282,8 @@ export async function recordCall(store: Store, orderId: string, me: number | nul
   if (act.kind === "cancelled" && o.paymentMethod === "cod") {
     await cancelOrders(store, [o.id], { refund: false, reason: `Cancelled on call${act.reason ? `: ${act.reason}` : ""}`, by });
   }
+  // Wrong number: Wai asks once on WhatsApp whether they placed it (a reply brings it back to the caller; no reply, nothing more)
+  if (act.kind === "cancelled" && /wrong number/i.test(act.reason ?? "")) await import("./wai-calls.server").then((w) => w.wrongNumberCheck(store, o.id, by)).catch((e) => console.error("[calls] wrong number", e instanceof Error ? e.message : e));
   // Confirmed on the call: send it to the courier straight away (the store's shipping rule still decides)
   if (act.kind === "confirmed") void import("./auto-ship.server").then((m) => m.shipNowIfReady(store.id, o.id)).catch((e) => console.error("[auto-ship] now", e));
   return { ok: act.kind === "confirmed" ? "Order confirmed." : act.kind === "follow_up" ? "Moved to follow-up." : o.paymentMethod === "cod" ? "Order cancelled." : "Marked cancelled. The owner will cancel and refund this paid order." };
