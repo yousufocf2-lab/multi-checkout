@@ -13,10 +13,10 @@ const PLACED = ["paid", "cod_placed", "cancelled"];
 const LIVE_REV = sql<string>`coalesce(sum(${orderValueSql} - ${orders.refunded}) filter (where ${orders.status} <> 'cancelled'), 0)`;
 
 export type Bucket = {
-  key: string; label: string; longLabel: string; prepaid: number; cod: number; orders: number; sessions: number;
+  key: string; label: string; longLabel: string; prepaid: number; cod: number; orders: number; sessions: number; visitors: number;
   adSpend: number | null; metaSpend: number | null; googleSpend: number | null;
   // Same position in the previous period (null for "All time"), for the dotted comparison line
-  prev: { revenue: number; orders: number; sessions: number } | null;
+  prev: { revenue: number; orders: number; sessions: number; visitors: number } | null;
 };
 
 export type Overview = {
@@ -51,7 +51,7 @@ export type Overview = {
     googlePurchases: number | null;
   };
   ads: ReturnType<typeof compare>;
-  previous: { revenue: number; orders: number; sessions: number } | null;
+  previous: { revenue: number; orders: number; sessions: number; visitors: number } | null;
   buckets: Bucket[];
   topProducts: { title: string; image: string | null; quantity: number; revenue: number }[];
   recent: { id: string; storeName: string; name: string; city: string; method: string; status: string; total: number; createdAt: string }[];
@@ -94,6 +94,12 @@ export async function loadOverview(storeList: Store[], range: Range): Promise<Ov
 
   const days = Math.round((to.getTime() - from.getTime()) / 86400_000);
   const prevFrom = new Date(from.getTime() - days * 86400_000);
+  // Website visitors (unique browser sessions on the store's own website), per bucket
+  const fmt = granularity === "hour" ? "YYYY-MM-DD HH24" : granularity === "day" ? "YYYY-MM-DD" : "YYYY-MM";
+  const visitorsBy = async (a: Date, b: Date) => empty ? [] : (await db.execute<{ bucket: string; n: number }>(sql`
+    select to_char(created_at at time zone 'Asia/Kolkata', ${sql.raw(`'${fmt}'`)}) as bucket, (count(distinct visitor_id) + count(*) filter (where visitor_id is null))::int as n
+    from storefront_vitals where store_id in (${sql.join(ids.map((i) => sql`${i}`), sql`, `)}) and created_at >= ${a.toISOString()}::timestamptz and created_at < ${b.toISOString()}::timestamptz
+    group by 1`)) as unknown as { bucket: string; n: number }[];
 
   const [rows, failed, sessions, prev, top, recent, abandonedRows, refundRows] = await Promise.all([
     db
@@ -168,7 +174,8 @@ export async function loadOverview(storeList: Store[], range: Range): Promise<Ov
       .groupBy(sessionBucket),
   ]);
   const prevAt = new Map(prevKeys.map((k, i) => [k, i]));
-  const prevSeries = prevKeys.map(() => ({ revenue: 0, orders: 0, sessions: 0 }));
+  const prevSeries = prevKeys.map(() => ({ revenue: 0, orders: 0, sessions: 0, visitors: 0 }));
+  if (range.preset !== "max") for (const r of await visitorsBy(prevFrom, from)) { const i = prevAt.get(r.bucket); if (i != null) prevSeries[i].visitors += Number(r.n); }
   for (const r of prevOrderRows) { const i = prevAt.get(r.bucket); if (i != null) { prevSeries[i].revenue += Number(r.revenue) / 100; prevSeries[i].orders += r.count; } }
   for (const r of prevSessionRows) { const i = prevAt.get(r.bucket); if (i != null) prevSeries[i].sessions += r.n; }
 
@@ -195,8 +202,8 @@ export async function loadOverview(storeList: Store[], range: Range): Promise<Ov
 
   const keys = bucketKeys(range, granularity);
   const map = new Map<string, Bucket>(
-    keys.map((k, i) => [k, { key: k, label: bucketLabel(k, granularity), longLabel: bucketLabel(k, granularity, true), prepaid: 0, cod: 0, orders: 0, sessions: 0,
-      prev: range.preset === "max" ? null : (prevSeries[i] ?? { revenue: 0, orders: 0, sessions: 0 }),
+    keys.map((k, i) => [k, { key: k, label: bucketLabel(k, granularity), longLabel: bucketLabel(k, granularity, true), prepaid: 0, cod: 0, orders: 0, sessions: 0, visitors: 0,
+      prev: range.preset === "max" ? null : (prevSeries[i] ?? { revenue: 0, orders: 0, sessions: 0, visitors: 0 }),
       adSpend: adStores.length && granularity !== "hour" ? 0 : null,
       metaSpend: metaSpend != null && granularity !== "hour" ? 0 : null,
       googleSpend: googleSpend != null && granularity !== "hour" ? 0 : null }]),
@@ -260,11 +267,9 @@ export async function loadOverview(storeList: Store[], range: Range): Promise<Ov
   const storeName = new Map(storeList.map((s) => [s.id, s.name]));
   let sessionCount = 0;
   for (const r of sessions) { sessionCount += r.n; const b = map.get(r.bucket); if (b) b.sessions += r.n; }
-  // Website visitors (unique browser sessions on the store's own website)
-  const [vis] = empty ? [{ n: 0 }] : (await db.execute<{ n: number }>(sql`
-    select (count(distinct visitor_id) + count(*) filter (where visitor_id is null))::int as n from storefront_vitals
-    where store_id in (${sql.join(ids.map((i) => sql`${i}`), sql`, `)}) and created_at >= ${from.toISOString()}::timestamptz and created_at < ${to.toISOString()}::timestamptz`)) as unknown as { n: number }[];
-  const visitors = Number(vis?.n ?? 0);
+  let visitors = 0;
+  for (const r of await visitorsBy(from, to)) { visitors += Number(r.n); const b = map.get(r.bucket); if (b) b.visitors += Number(r.n); }
+
   const siteOrders = totals.orders - totals.nativeOrders;
 
   return {
@@ -287,7 +292,7 @@ export async function loadOverview(storeList: Store[], range: Range): Promise<Ov
       metaPurchases, metaSpend, googleSpend, googlePurchases,
     },
     ads,
-    previous: prev ? { revenue: Number(prev[0]?.revenue ?? 0) / 100, orders: prev[0]?.n ?? 0, sessions: prevSeries.reduce((a, x) => a + x.sessions, 0) } : null,
+    previous: prev ? { revenue: Number(prev[0]?.revenue ?? 0) / 100, orders: prev[0]?.n ?? 0, sessions: prevSeries.reduce((a, x) => a + x.sessions, 0), visitors: prevSeries.reduce((a, x) => a + x.visitors, 0) } : null,
     buckets: [...map.values()],
     topProducts: (top as unknown as { title: string; image: string | null; quantity: number; revenue: string }[]).map((t) => ({
       title: t.title, image: t.image, quantity: Number(t.quantity), revenue: Number(t.revenue) / 100,
