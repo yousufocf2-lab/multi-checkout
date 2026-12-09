@@ -143,7 +143,7 @@ export async function abandonedFor(store: Store, phone: string) {
   const p = digits(phone);
   if (p.length !== 10) return null;
   const rows = await db.select().from(checkoutSessions).where(and(eq(checkoutSessions.storeId, store.id),
-    sql`right(regexp_replace(coalesce(${checkoutSessions.customer}->>'phone', ''), '\D', '', 'g'), 10) = ${p}`,
+    sql`right(regexp_replace(coalesce(${checkoutSessions.customer}->>'phone', ''), '\\D', '', 'g'), 10) = ${p}`,
     sql`${checkoutSessions.updatedAt} > now() - interval '7 days'`,
     sql`coalesce(${checkoutSessions.callStatus}, '') not in ('not_interested', 'converted')`,
   )).orderBy(sql`${checkoutSessions.updatedAt} desc`).limit(5);

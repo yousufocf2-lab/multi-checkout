@@ -32,7 +32,7 @@ export async function makeStandIn(source: Store, routed: Order) {
       if (!s?.cartSnapshot?.length || !s.items?.length) continue;
       // Not someone who already has an order with us (here or on a linked store)
       const [has] = await db.select({ id: orders.id }).from(orders).where(and(inArray(orders.storeId, storeIds),
-        sql`right(regexp_replace(coalesce(${orders.customer}->>'phone', ''), '\D', '', 'g'), 10) = ${phone}`)).limit(1);
+        sql`right(regexp_replace(coalesce(${orders.customer}->>'phone', ''), '\\D', '', 'g'), 10) = ${phone}`)).limit(1);
       if (has) continue;
       const lines: OrderLine[] = s.cartSnapshot.map((l, i) => ({
         variantId: s.items[i]?.variantId ?? "", title: l.title, variantTitle: l.variantTitle, image: l.image,

@@ -225,10 +225,12 @@ function OrdersSearchFilter({ filters, products, tags, deliveryOptions, clearAll
     </Form>
     {open && <>
       <button type="button" aria-label="Close filters" onClick={() => { setOpen(false); setField(null); }} className="fixed inset-0 z-40 cursor-default bg-black/10 sm:bg-transparent" />
-      <div className="absolute left-0 top-full z-50 mt-1 max-h-[68dvh] w-full min-w-[min(420px,calc(100vw-32px))] max-w-[560px] overflow-y-auto overscroll-contain rounded-xl border border-rule bg-surface p-2 shadow-[0_14px_40px_-16px_rgba(0,0,0,.3)]">
+      {/* On a phone the search box sits on the right half: the panel opens from its right edge so it stays on screen */}
+      <div className="absolute right-0 top-full z-50 mt-1 max-h-[68dvh] w-full min-w-[min(420px,calc(100vw-32px))] max-w-[min(560px,calc(100vw-32px))] overflow-y-auto sm:left-0 sm:right-auto overscroll-contain rounded-xl border border-rule bg-surface p-2 shadow-[0_14px_40px_-16px_rgba(0,0,0,.3)]">
         {!chosen ? <>
           <p className="px-2 py-1.5 text-[11px] font-semibold uppercase tracking-wide text-ink-faint">Add a filter</p>
-          <input autoFocus value={filterText} onChange={(e) => setFilterText(e.target.value)} placeholder="Find a filter" className="input mb-1 text-[12px]" />
+          <p className="px-2 pb-1.5 text-[11.5px] text-ink-faint">Or just type in the search box to find an order.</p>
+          <input value={filterText} onChange={(e) => setFilterText(e.target.value)} placeholder="Find a filter" className="input mb-1 text-[12px]" />
           <div className="space-y-0.5">{fields.filter((x) => x.label.toLowerCase().includes(filterText.toLowerCase())).map((x) => <button type="button" key={x.key} onClick={() => { setField(x.key); setOperator("is"); }} className="flex w-full items-center justify-between rounded-lg px-2.5 py-2 text-left text-[12.5px] text-ink hover:bg-paper"><span>{x.label}</span><Icon name="chevron" className="h-3.5 w-3.5 -rotate-90 text-ink-faint" /></button>)}</div>
           {params.get("min") || params.get("max") ? <button type="button" onClick={() => { clearOne("min"); clearOne("max"); }} className="mt-1 flex w-full items-center justify-between rounded-lg px-2.5 py-2 text-left text-[12.5px] hover:bg-paper">Order total: {params.get("min") ? `₹${params.get("min")}` : "Any"} – {params.get("max") ? `₹${params.get("max")}` : "Any"}<Icon name="close" className="h-3.5 w-3.5" /></button> : null}
         </> : <>

@@ -125,13 +125,24 @@ function searchWhere(raw: string): SQL {
   return parts.length ? and(...parts)! : sql`true`;
 }
 
+/**
+ * One store: newest order number on top (an order numbered later, e.g. one moved over from an old website, sits by its
+ * number, not by when the customer first placed it). Numbers are never changed. Several stores, or failed / pending
+ * payments (no number yet): by time.
+ */
+function listOrder(scope: Store[], params: URLSearchParams) {
+  const st = params.get("status") ?? "";
+  if (scope.length !== 1 || st === "failed" || st === "pending") return [desc(orders.createdAt)];
+  return [sql`nullif(regexp_replace(coalesce(${orders.shopifyOrderName}, ''), '\\D', '', 'g'), '')::numeric desc nulls last`, desc(orders.createdAt)];
+}
+
 export async function loadOrders(scope: Store[], params: URLSearchParams) {
   const page = Math.max(1, Number(params.get("page")) || 1);
   const ids = scope.map((s) => s.id);
   const { where, filters } = await orderFilters(scope, params);
   const [rows, [sum], products, tagRows] = await Promise.all([
     db.select({ order: orders, store: { platform: stores.platform, smartCheckout: stores.smartCheckout } }).from(orders)
-      .innerJoin(stores, eq(stores.id, orders.storeId)).where(where).orderBy(desc(orders.createdAt)).limit(PAGE + 1).offset((page - 1) * PAGE),
+      .innerJoin(stores, eq(stores.id, orders.storeId)).where(where).orderBy(...listOrder(scope, params)).limit(PAGE + 1).offset((page - 1) * PAGE),
     db.select({
       n: sql<number>`count(*)::int`,
       value: sql<string>`coalesce(sum(${amountCol} - ${orders.refunded}) filter (where ${orders.status} <> 'cancelled'), 0)`,

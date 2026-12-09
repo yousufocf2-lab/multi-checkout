@@ -6,7 +6,7 @@
 //   upset, asks for a return/refund, keeps going off-topic or repeats the same question. Wai then stays quiet in that
 //   chat until the person marks it done in the inbox. Wai also stays quiet for 2 hours after a person replies.
 // - Only inside the customer's 24-hour window (replies to their message), so Meta charges nothing for the replies.
-import { and, desc, eq, inArray, sql } from "drizzle-orm";
+import { and, desc, eq, gt, inArray, isNull, sql } from "drizzle-orm";
 import { catalogItems, catalogVariants, checkoutSessions, db, orders, stores, waConversations, waMessages, type ConvAi, type Store, type WaAi, type WaMedia } from "~/db.server";
 import { aiModel, aiReady } from "./ai.server";
 import { recordAiUsage } from "./ai-usage.server";
@@ -107,6 +107,11 @@ const TOOLS = [
     },
   },
   {
+    name: "cancel_reason",
+    description: "Only when THEIR EARLIER ORDER WAS CANCELLED ON A CALL is in your instructions and the customer tells you why it was cancelled (e.g. 'call hi nahi aaya', 'maine mana kiya tha', 'price zyada laga'). Saves it as feedback.",
+    input_schema: { type: "object", properties: { reason: { type: "string", description: "Their reason, short, in their words" } }, required: ["reason"] },
+  },
+  {
     name: "delivery_issue",
     description: "A customer has a DELIVERY PROBLEM with an order that is already with the courier: rider didn't call / didn't come, marked failed (NDR) but nobody came, still not delivered, wants it today, angry about the delivery, threatens complaint/FIR, or wants to cancel because of the delay. Sends it at once to the delivery manager with a courier ticket. Use this instead of handoff for these; you keep chatting. (A simple 'kab aayega' with nothing wrong: just give the tracking.)",
     input_schema: {
@@ -205,7 +210,7 @@ async function productsFor(store: Store) {
   const list = sql.join(picked.map((id) => sql`${id}`), sql`, `);
   const items = await db.select().from(catalogItems)
     .where(and(eq(catalogItems.storeId, store.id), eq(catalogItems.status, "active"),
-      picked.length ? sql`(${catalogItems.id}::text in (${list}) or regexp_replace(coalesce(${catalogItems.sourceId}, ''), '\D', '', 'g') in (${list}))` : undefined))
+      picked.length ? sql`(${catalogItems.id}::text in (${list}) or regexp_replace(coalesce(${catalogItems.sourceId}, ''), '\\D', '', 'g') in (${list}))` : undefined))
     .orderBy(desc(catalogItems.createdAt)).limit(picked.length ? 20 : 15);
   // A Shopify store whose products live in Shopify (not in Growpefy's catalogue): read them from Shopify
   if (!items.length && store.shopDomain) {
@@ -497,6 +502,36 @@ export async function setHandoff(storeId: number, convId: number, reason: string
 }
 
 /** A manager stops Wai for this customer for good (by = their name), or lets it reply again (by = null). */
+const CANCEL_RULE = "Rule: order cancelled on a call";
+
+/** The customer ordered again after an order was cancelled on a call: Wai is back on, and may ask once why the old one was cancelled. */
+async function resumeAfterReorder(store: Store, conv: typeof waConversations.$inferSelect) {
+  const since = conv.ai?.blocked?.at ? new Date(conv.ai.blocked.at) : new Date(0);
+  const mine = sql`right(regexp_replace(${orders.customer}->>'phone', '\\D', '', 'g'), 10) = ${conv.phone.slice(-10)}`;
+  const [fresh] = await db.select({ id: orders.id, name: orders.shopifyOrderName }).from(orders)
+    .where(and(eq(orders.storeId, store.id), mine, inArray(orders.status, ["cod_placed", "paid"]), isNull(orders.cancelledAt), gt(orders.createdAt, since)))
+    .orderBy(desc(orders.createdAt)).limit(1);
+  if (!fresh) return false;
+  const [old] = await db.select({ id: orders.id, name: orders.shopifyOrderName }).from(orders)
+    .where(and(eq(orders.storeId, store.id), mine, eq(orders.callStatus, "cancelled"))).orderBy(desc(orders.callAt)).limit(1);
+  const patch: ConvAi = { blocked: null, allowedAt: new Date().toISOString(), cancelAsk: old ? { order: (old.name ?? old.id.slice(-6)).replace(/^#/, ""), orderId: old.id } : null };
+  await db.update(waConversations).set({ ai: sql`coalesce(${waConversations.ai}, '{}'::jsonb) || ${JSON.stringify(patch)}::jsonb` }).where(eq(waConversations.id, conv.id));
+  console.log(`[wa-ai] store ${store.id} conv ${conv.id}: ordered again (${fresh.name}), Wai is back on`);
+  return true;
+}
+
+/** The customer told us why their earlier order was cancelled: kept on that order (feedback on the calls). */
+async function saveCancelReason(store: Store, conv: typeof waConversations.$inferSelect, reason: string) {
+  const ask = conv.ai?.cancelAsk;
+  if (!ask?.orderId) return { error: "Nothing to save." };
+  const text = `Customer on WhatsApp, why this order was cancelled: "${reason.trim().slice(0, 300)}"`;
+  await db.update(orders).set({ timeline: sql`${orders.timeline} || ${JSON.stringify([{ at: new Date().toISOString(), by: WAI_SENDER, text }])}::jsonb` })
+    .where(and(eq(orders.id, ask.orderId), eq(orders.storeId, store.id)));
+  await db.update(waConversations).set({ ai: sql`jsonb_set(coalesce(${waConversations.ai}, '{}'::jsonb), '{cancelAsk,answered}', 'true'::jsonb)` }).where(eq(waConversations.id, conv.id));
+  console.log(`[wa-ai] store ${store.id}: cancel reason for ${ask.order}: ${reason.slice(0, 120)}`);
+  return { saved: true, tell: "Thank them briefly. Don't argue or defend the caller. Carry on with their new order." };
+}
+
 export async function setWaiBlocked(storeId: number, convId: number, by: string | null) {
   const patch: ConvAi = by ? { blocked: { by: by.slice(0, 80), at: new Date().toISOString() } } : { blocked: null, allowedAt: new Date().toISOString() };
   await db.update(waConversations).set({ ai: sql`coalesce(${waConversations.ai}, '{}'::jsonb) || ${JSON.stringify(patch)}::jsonb` }).where(and(eq(waConversations.id, convId), eq(waConversations.storeId, storeId)));
@@ -544,16 +579,22 @@ async function lookupOrder(store: Store, num: string) {
 /** Called after a customer message on the store's own number was saved. Runs in the background. */
 export function queueWaAi(store: Store, conv: Conv, waMessageId: string) {
   // (the line is checked again after the wait, from the saved conversation)
-  if (!waAiActive(store) || conv.ai?.blocked || (conv.ai?.handoff && !conv.ai.handoff.soft)) return;
+  // (stopped because an order was cancelled on a call: checked again there, the customer may have ordered again since)
+  if (!waAiActive(store) || (conv.ai?.blocked && conv.ai.blocked.by !== CANCEL_RULE) || (conv.ai?.handoff && !conv.ai.handoff.soft)) return;
   setTimeout(() => { replyWithAi(store.id, conv.id, waMessageId).catch((e) => console.error("[wa-ai]", e instanceof Error ? e.message : e)); }, WAIT_MS).unref?.();
 }
 
 async function replyWithAi(storeId: number, convId: number, waMessageId: string) {
   const [store] = await db.select().from(stores).where(eq(stores.id, storeId)).limit(1);
-  const [conv] = await db.select().from(waConversations).where(eq(waConversations.id, convId)).limit(1);
+  let [conv] = await db.select().from(waConversations).where(eq(waConversations.id, convId)).limit(1);
   if (!store || !conv || !waAiActive(store) || !lineOk(store, conv.line)) return;
   // An order cancelled on a call that the customer now wants after all goes back to the caller (also while Wai is off)
   if (await checkRevive(store, conv)) return;
+  // Stopped because an order was cancelled on a call, and the customer has ordered again since: Wai talks about the new order
+  if (conv.ai?.blocked?.by === CANCEL_RULE && await resumeAfterReorder(store, conv)) {
+    [conv] = await db.select().from(waConversations).where(eq(waConversations.id, convId)).limit(1);
+    if (!conv) return;
+  }
   if (conv.ai?.blocked || (conv.ai?.handoff && !conv.ai.handoff.soft)) return;
   if (await waiAutoStopped(store, conv)) return; // delivered / cancelled-on-call rules
   const recent = await db.select().from(waMessages).where(eq(waMessages.conversationId, conv.id)).orderBy(desc(waMessages.id)).limit(30);
@@ -631,6 +672,15 @@ ${ab.product} · ${ab.amount} · Cash on Delivery${ab.missing.length ? ` · stil
 - When they clearly say yes, call place_abandoned_order. If something is missing it tells you: ask for it one thing at a time (for the address, ask for their current location first) and save it with save_checkout_details.
 - Never place it without a clear yes.`;
   }
+  // Their earlier order was cancelled on a call and they ordered again: ask once, gently, why
+  const cAsk = conv.ai?.cancelAsk;
+  if (cAsk && !cAsk.answered) system += cAsk.asked ? `
+
+THEIR EARLIER ORDER ${cAsk.order} WAS CANCELLED ON A CALL. You already asked why. If they now tell you, call cancel_reason. Never ask again; talk about their new order.` : `
+
+THEIR EARLIER ORDER ${cAsk.order} WAS CANCELLED ON A CALL, and they have ordered again. Talk about their NEW (latest) order.
+- In this reply, after answering what they asked, ask once, gently: "Aapka pichhla order ${cAsk.order} cancel dikh raha hai. Kya main jaan sakta hun cancel hone ki kya wajah rahi? (Aapka feedback humare liye zaroori hai 🙏)"
+- If they answer, call cancel_reason with their reason. If they ignore it or don't want to say, never ask again and don't push.`;
   // Chat so far (oldest first), merged into alternating turns
   const turns: Msg[] = [];
   for (const m of [...recent].reverse()) {
@@ -658,6 +708,9 @@ ${ab.product} · ${ab.amount} · Cash on Delivery${ab.missing.length ? ` · stil
       const { text: said, mood } = takeMood(raw);
       if (mood) await flagMood(store.id, conv.phone, mood).catch((e) => console.error("[wa-ai] mood", e instanceof Error ? e.message : e));
       const text = /\[\[quiet\]\]/i.test(said) ? "" : said; // the customer only said ok / no / thanks: stay quiet
+      if (text && cAsk && !cAsk.asked && !cAsk.answered) {
+        await db.update(waConversations).set({ ai: sql`jsonb_set(coalesce(${waConversations.ai}, '{}'::jsonb), '{cancelAsk,asked}', 'true'::jsonb)` }).where(eq(waConversations.id, conv.id));
+      }
       if (text) {
         const sentR = await out({ type: "text", text: { body: text.slice(0, 4000), preview_url: true } }, { kind: "text", body: text.slice(0, 4000) });
         if (!sentR.id) console.error(`[wa-ai] store ${store.id}: reply not sent: ${sentR.error}`);
@@ -693,6 +746,8 @@ ${ab.product} · ${ab.amount} · Cash on Delivery${ab.missing.length ? ` · stil
         } else if (c.name === "save_checkout_details") {
           const [cur] = await db.select({ ai: waConversations.ai }).from(waConversations).where(eq(waConversations.id, conv.id)).limit(1);
           res = cur?.ai?.collect ? await saveCheckoutDetails(store, conv.phone, cur.ai.collect.sessionId, c.input) : { error: "No order is being placed right now." };
+        } else if (c.name === "cancel_reason") {
+          res = await saveCancelReason(store, conv, String(c.input.reason ?? ""));
         } else if (c.name === "delivery_issue") {
           res = await reportDeliveryIssue(store, conv, c.input as never);
         } else if (c.name === "cancel_order") {
@@ -769,6 +824,10 @@ export async function previewWaAi(store: Store, history: { role: "user" | "assis
       if (c.name === "save_checkout_details") {
         actions.push(`Would save the customer's details: ${Object.entries(c.input).map(([k, v]) => `${k}: ${String(v)}`).join(", ")}`);
         return { type: "tool_result", tool_use_id: c.id, content: JSON.stringify({ placed: true, order: "#TEST", amount: "₹1,899" }) };
+      }
+      if (c.name === "cancel_reason") {
+        actions.push(`Would save why the earlier order was cancelled: ${String(c.input.reason ?? "")}`);
+        return { type: "tool_result", tool_use_id: c.id, content: JSON.stringify({ saved: true }) };
       }
       if (c.name === "delivery_issue") {
         actions.push(`Would send a delivery complaint to the delivery manager: ${String(c.input.summary ?? "")}`);
