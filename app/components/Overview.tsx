@@ -181,7 +181,13 @@ export function OverviewView({ data, showStoreColumn, adsHref, leaders }: { data
           <dl className="grid grid-cols-3 gap-2 sm:gap-3">
             <Glass label="Orders" value={t.orders.toLocaleString("en-IN")} />
             <Glass label="Avg. order" value={inr(t.aov)} />
-            <Glass label="Conversion" value={t.conversion == null ? "—" : `${(t.conversion * 100).toFixed(1)}%`} />
+            <Glass label="Conversion" value={t.conversion == null ? "—" : `${(t.conversion * 100).toFixed(1)}%`}
+              tip={<>
+                <b className="block">Website conversion</b>
+                {t.visitors ? <>{(t.orders - t.nativeOrders).toLocaleString("en-IN")} orders from {t.visitors.toLocaleString("en-IN")} website visitors</> : <>No website visits recorded in this period</>}
+                <b className="mt-2 block">Checkout conversion</b>
+                {t.checkoutConversion == null ? "No checkouts opened" : <>{(t.checkoutConversion * 100).toFixed(1)}% · {(t.orders - t.nativeOrders).toLocaleString("en-IN")} orders from {t.sessions.toLocaleString("en-IN")} checkouts opened</>}
+              </>} />
           </dl>
         </div>
       </section>
@@ -274,11 +280,16 @@ export function OverviewView({ data, showStoreColumn, adsHref, leaders }: { data
   );
 }
 
-function Glass({ label, value }: { label: string; value: string }) {
+function Glass({ label, value, tip }: { label: string; value: string; tip?: React.ReactNode }) {
   return (
-    <div className="min-w-0 rounded-xl bg-white/10 px-3 py-2.5 ring-1 ring-white/15 backdrop-blur">
-      <dt className="truncate text-[11px] text-white/70">{label}</dt>
+    <div tabIndex={tip ? 0 : undefined} className={`group relative min-w-0 rounded-xl bg-white/10 px-3 py-2.5 ring-1 ring-white/15 backdrop-blur ${tip ? "cursor-help outline-none" : ""}`}>
+      <dt className="truncate text-[11px] text-white/70">{label}{tip && <span aria-hidden className="ml-1 text-white/50">ⓘ</span>}</dt>
       <dd className="num mt-0.5 truncate text-base font-semibold sm:text-lg">{value}</dd>
+      {tip && (
+        <div role="tooltip" className="pointer-events-none absolute bottom-full right-0 z-30 mb-2 w-64 rounded-lg bg-[#0e1714] px-3 py-2.5 text-[12px] font-normal leading-snug text-white/85 opacity-0 shadow-lg ring-1 ring-white/10 transition group-hover:opacity-100 group-focus:opacity-100">
+          {tip}
+        </div>
+      )}
     </div>
   );
 }

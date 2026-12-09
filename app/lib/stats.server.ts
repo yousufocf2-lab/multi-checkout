@@ -39,7 +39,9 @@ export type Overview = {
     sessions: number;
     nativeOrders: number; // orders from the store's own Shopify checkout (profit dashboard stores), included above
     nativeRevenue: number;
-    conversion: number | null; // 0..1, Growpefy checkout only
+    conversion: number | null; // 0..1: orders ÷ website visitors (Growpefy storefront)
+    visitors: number; // website visitor sessions (Growpefy storefront)
+    checkoutConversion: number | null; // 0..1: orders ÷ checkouts opened
     adSpend: number | null; // null = no ad account connected
     roas: number | null;
     costPerOrder: number | null;
@@ -258,6 +260,12 @@ export async function loadOverview(storeList: Store[], range: Range): Promise<Ov
   const storeName = new Map(storeList.map((s) => [s.id, s.name]));
   let sessionCount = 0;
   for (const r of sessions) { sessionCount += r.n; const b = map.get(r.bucket); if (b) b.sessions += r.n; }
+  // Website visitors (unique browser sessions on the store's own website)
+  const [vis] = empty ? [{ n: 0 }] : (await db.execute<{ n: number }>(sql`
+    select (count(distinct visitor_id) + count(*) filter (where visitor_id is null))::int as n from storefront_vitals
+    where store_id in (${sql.join(ids.map((i) => sql`${i}`), sql`, `)}) and created_at >= ${from.toISOString()}::timestamptz and created_at < ${to.toISOString()}::timestamptz`)) as unknown as { n: number }[];
+  const visitors = Number(vis?.n ?? 0);
+  const siteOrders = totals.orders - totals.nativeOrders;
 
   return {
     range,
@@ -270,7 +278,9 @@ export async function loadOverview(storeList: Store[], range: Range): Promise<Ov
       abandoned: Number(abandonedRows[0]?.n ?? 0),
       abandonedValue: Number(abandonedRows[0]?.value ?? 0) / 100,
       refunded: Number(refundRows[0]?.v ?? 0) / 100,
-      conversion: sessionCount ? Math.min(1, (totals.orders - totals.nativeOrders) / sessionCount) : null,
+      conversion: visitors ? Math.min(1, siteOrders / visitors) : null,
+      visitors,
+      checkoutConversion: sessionCount ? Math.min(1, siteOrders / sessionCount) : null,
       adSpend,
       roas: adSpend ? totals.revenue / adSpend : null,
       costPerOrder: adSpend != null && totals.orders ? adSpend / totals.orders : null,
