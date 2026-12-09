@@ -10,7 +10,7 @@ import { db, incentiveRules, orders, stores, usageBills, waMessages, wallets, wa
 import { ratesFor } from "./wallet.server";
 import { accountFor } from "./subscription-billing.server";
 import { planById } from "./plans";
-import { incentives, istDay, orderProductCost, packingCost, productCosts, salaryBook, salaryFor } from "./costs.server";
+import { incentives, istDay, orderProductCost, packingCost, productCosts, salaryBook, salaryFor, MONTHLY_RULES } from "./costs.server";
 import { addDays, type Range } from "./dates";
 import { fetchSpend } from "./meta.server";
 import { codAmount } from "./store-fulfil.server";
@@ -136,7 +136,7 @@ export async function pnl(store: Store, range: Range, opts: { all?: boolean } = 
   // Salaries day by day from each member's salary history, this store's share only
   const salaryPaise = team.book ? Math.round(team.list.reduce((a, m) => a + salaryFor(team.book!, m.id, range.since, range.until) * m.share, 0)) : 0;
   // "% of batch profit" incentives (paid on each month's batch of confirmed orders) for this store and these days
-  const batchRules = rules.filter((r) => r.type === "batch_profit_pct" && r.fromDate <= range.until && (!r.toDate || r.toDate >= range.since));
+  const batchRules = rules.filter((r) => (MONTHLY_RULES as readonly string[]).includes(r.type) && r.fromDate <= range.until && (!r.toDate || r.toDate >= range.since));
   const batchNote = new Map<number, string[]>();
   if (batchRules.length) {
     const { batchIncentiveForRange } = await import("./payroll.server");
@@ -147,7 +147,7 @@ export async function pnl(store: Store, range: Range, opts: { all?: boolean } = 
       console.log(`[pnl] store ${store.id} member ${id} ${range.since}..${range.until}: batch incentive ${b.paise} · ${b.notes.join(" · ")}`);
       const cur = inc.get(id) ?? { paise: 0, lines: [] };
       cur.paise += b.paise;
-      cur.lines.push({ rule: "% of batch profit", orders: 0, paise: b.paise });
+      cur.lines.push({ rule: "Monthly incentive (batch / target)", orders: 0, paise: b.paise });
       inc.set(id, cur);
     }
   }
@@ -218,7 +218,7 @@ export async function pnl(store: Store, range: Range, opts: { all?: boolean } = 
     adsError: store.metaAdAccountId ? spend?.error ?? null : "Connect Meta ads to include ad spend.",
     missingCosts: missing, noProductCost: noCost,
     team: team.list.map((m) => ({ ...m, share: Math.round(m.share * 100), earned: inc.get(m.id) ?? null,
-      rules: rules.filter((r) => r.memberId === m.id).map((r) => ({ id: r.id, type: r.type, amount: r.amount, product: r.productLabel, scope: r.scope, from: r.fromDate, to: r.toDate })) })),
+      rules: rules.filter((r) => r.memberId === m.id).map((r) => ({ id: r.id, type: r.type, amount: r.amount, target: r.target, product: r.productLabel, scope: r.scope, from: r.fromDate, to: r.toDate })) })),
     incentiveBy: [...inc.entries()].map(([id, v]) => ({ name: nameOf.get(id) ?? "Member", ...v })),
     list: opts.all ? list : list.slice(0, 500), listTotal: list.length,
   };

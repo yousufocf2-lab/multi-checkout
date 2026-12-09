@@ -1667,14 +1667,21 @@ export const costHistory = pgTable("cost_history", {
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
 }, (t) => [index("cost_history_ref_idx").on(t.storeId, t.kind, t.ref, t.fromDate)]);
 
+/**
+ * delivery_target: X% (amount) of the profit of the deliveries above a delivery-% target, on the month's batch.
+ * profit_target: X% of the profit above a profit-% target (profit ÷ everything the store put in, salaries included).
+ */
+export type IncentiveType = "per_delivered" | "per_unit" | "profit_pct" | "batch_profit_pct" | "delivery_target" | "profit_target";
 /** Incentive rules: per delivered order, per delivered unit of a product, or a % of profit; on the member's own
  * orders (they confirmed them) or all of the store's. Amount is paise, or basis points for profit_pct. */
 export const incentiveRules = pgTable("incentive_rules", {
   id: serial("id").primaryKey(),
   storeId: integer("store_id").notNull().references(() => stores.id, { onDelete: "cascade" }),
   memberId: integer("member_id").notNull().references(() => teamMembers.id, { onDelete: "cascade" }),
-  type: text("type").$type<"per_delivered" | "per_unit" | "profit_pct" | "batch_profit_pct">().notNull(), // batch_profit_pct: % of the profit of the orders they confirmed in a month (all costs)
+  type: text("type").$type<IncentiveType>().notNull(), // batch_profit_pct: % of the profit of the orders they confirmed in a month (all costs)
   amount: integer("amount").notNull(),
+  /** Target rules: the target in basis points (3000 = 30% delivered / 45% profit); the incentive (amount) is paid only above it. */
+  target: integer("target"),
   productRef: text("product_ref"),
   productLabel: text("product_label"),
   scope: text("scope").$type<"theirs" | "all">().notNull().default("theirs"),

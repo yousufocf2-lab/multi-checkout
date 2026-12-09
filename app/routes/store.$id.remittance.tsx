@@ -1,6 +1,7 @@
 // Shipping → P&L Analytics: what shipped orders cost (ads per shipped order, shipping / RTO, packing, salaries) and
 // earned (delivered value), COD expected from the courier, and the delivered-value view (COD vs prepaid).
 import type { ActionFunctionArgs, LoaderFunctionArgs } from "@remix-run/node";
+import type { IncentiveType } from "~/db/schema";
 import { json } from "@remix-run/node";
 import { Link, useFetcher, useLoaderData, useNavigate, useSearchParams } from "@remix-run/react";
 import { useEffect, useRef, useState } from "react";
@@ -110,16 +111,19 @@ export async function action({ request, params }: ActionFunctionArgs) {
   }
   if (intent === "rule-add") {
     const m = await member(); const from = day("from");
-    const type = String(fd.get("type")) as "per_delivered" | "per_unit" | "profit_pct" | "batch_profit_pct";
+    const type = String(fd.get("type")) as IncentiveType;
     if (!m) return bad("Team member not found.");
-    if (!["per_delivered", "per_unit", "profit_pct", "batch_profit_pct"].includes(type)) return bad("Pick how the incentive is paid.");
+    if (!["per_delivered", "per_unit", "profit_pct", "batch_profit_pct", "delivery_target", "profit_target"].includes(type)) return bad("Pick how the incentive is paid.");
     const raw = Number(String(fd.get("amount") ?? "").replace(/[,₹%\s]/g, ""));
-    const pct = type === "profit_pct" || type === "batch_profit_pct";
+    const pct = type !== "per_delivered" && type !== "per_unit";
+    const isTarget = type === "delivery_target" || type === "profit_target";
+    const tgt = Number(String(fd.get("target") ?? "").replace(/[,%\s]/g, ""));
+    if (isTarget && (!Number.isFinite(tgt) || tgt < 0 || (type === "delivery_target" && tgt > 100) || tgt > 1000)) return bad(type === "delivery_target" ? "Enter the delivery target % (0–100)." : "Enter the profit target %.");
     if (!Number.isFinite(raw) || raw <= 0 || (pct && raw > 100)) return bad(pct ? "Enter a % between 0 and 100." : "Enter the amount.");
     const product = String(fd.get("product") ?? "");
     if (type === "per_unit" && !product) return bad("Pick the product.");
     await db.insert(incentiveRules).values({
-      storeId: store.id, memberId: m.id, type, amount: Math.round(raw * 100), fromDate: from ?? istDay(new Date()), toDate: day("to"),
+      storeId: store.id, memberId: m.id, type, amount: Math.round(raw * 100), target: isTarget ? Math.round(tgt * 100) : null, fromDate: from ?? istDay(new Date()), toDate: day("to"),
       productRef: type === "per_unit" ? product : null, productLabel: type === "per_unit" ? String(fd.get("productLabel") ?? "").slice(0, 120) || null : null,
       scope: fd.get("scope") === "all" ? "all" : "theirs",
     });
@@ -546,7 +550,15 @@ function TeamPay({ d }: { d: LD }) {
   );
 }
 
-const RULE = { per_delivered: "₹ per delivered order", per_unit: "₹ per delivered unit of a product", profit_pct: "% of profit (sale − product cost − shipping)", batch_profit_pct: "% of their monthly batch profit (all costs)" } as const;
+const RULE = {
+  per_delivered: "₹ per delivered order", per_unit: "₹ per delivered unit of a product", profit_pct: "% of profit (sale − product cost − shipping)", batch_profit_pct: "% of their monthly batch profit (all costs)",
+  delivery_target: "Delivery % target: % of the profit of deliveries above it", profit_target: "Profit % target: % of the profit above it",
+} as const;
+const ruleText = (r: { type: string; amount: number; target?: number | null; product?: string | null }) =>
+  r.type === "delivery_target" ? `${r.amount / 100}% of the profit of deliveries above ${(r.target ?? 0) / 100}% delivered`
+    : r.type === "profit_target" ? `${r.amount / 100}% of the profit above ${(r.target ?? 0) / 100}% profit`
+      : r.type === "batch_profit_pct" ? `${r.amount / 100}% of batch profit` : r.type === "profit_pct" ? `${r.amount / 100}% of profit`
+        : `₹${r.amount / 100} ${r.type === "per_unit" ? `per unit${r.product ? ` of ${r.product}` : ""}` : "per delivered order"}`;
 function MemberPay({ m, d }: { m: LD["pnl"]["team"][number]; d: LD }) {
   const sal = useFetcher<{ ok: string | null; error: string | null }>();
   const left = useFetcher<{ ok: string | null; error: string | null }>();
@@ -593,7 +605,7 @@ function MemberPay({ m, d }: { m: LD["pnl"]["team"][number]; d: LD }) {
           <ul className="space-y-1">
             {m.rules.map((r) => (
               <li key={r.id} className="flex flex-wrap items-center gap-2 text-[12.5px]">
-                <span className="font-medium">{r.type === "batch_profit_pct" ? `${r.amount / 100}% of batch profit` : r.type === "profit_pct" ? `${r.amount / 100}% of profit` : `₹${r.amount / 100} ${r.type === "per_unit" ? `per unit${r.product ? ` of ${r.product}` : ""}` : "per delivered order"}`}</span>
+                <span className="font-medium">{ruleText(r)}</span>
                 <span className="text-ink-faint">{r.scope === "all" ? "all store orders" : "orders they confirmed"} · from {dmy(r.from)}{r.to ? ` to ${dmy(r.to)}` : ""}</span>
                 {!r.to && <button type="button" onClick={() => act.submit({ intent: "rule-end", id: String(r.id), to: d.today }, { method: "post" })} className="text-[12px] text-[#005bd3] hover:underline">End today</button>}
                 <button type="button" onClick={() => { if (confirm("Remove this rule? Past incentive from it won't be counted.")) act.submit({ intent: "rule-delete", id: String(r.id) }, { method: "post" }); }} className="text-[12px] text-ink-faint hover:text-[#b42318]">Remove</button>
@@ -611,12 +623,21 @@ function MemberPay({ m, d }: { m: LD["pnl"]["team"][number]; d: LD }) {
               <select name="product" value={prod} onChange={(e) => setProd(e.target.value)} className="input h-9 w-56">{d.products.map((p) => <option key={p.id} value={`gp:${p.id}`}>{p.title}</option>)}</select>
               <input type="hidden" name="productLabel" value={d.products.find((p) => `gp:${p.id}` === prod)?.title ?? ""} /></label>
           )}
-          <label className="text-[11px]"><span className="block text-ink-soft">{type === "profit_pct" || type === "batch_profit_pct" ? "%" : "₹"}</span><input name="amount" inputMode="decimal" required className="input h-9 w-20" /></label>
+          {(type === "delivery_target" || type === "profit_target") && (
+            <label className="text-[11px]"><span className="block text-ink-soft">{type === "delivery_target" ? "Target: % delivered" : "Target: % profit"}</span><input name="target" inputMode="decimal" required placeholder={type === "delivery_target" ? "30" : "45"} className="input h-9 w-24" /></label>
+          )}
+          <label className="text-[11px]"><span className="block text-ink-soft">{type === "per_delivered" || type === "per_unit" ? "₹" : type === "delivery_target" || type === "profit_target" ? "Incentive % above it" : "%"}</span><input name="amount" inputMode="decimal" required placeholder={type === "profit_target" ? "2" : ""} className="input h-9 w-24" /></label>
           <label className="text-[11px]"><span className="block text-ink-soft">On</span>
             <select name="scope" className="input h-9 w-44"><option value="theirs">Orders they confirmed</option><option value="all">All store orders</option></select></label>
           <label className="text-[11px]"><span className="block text-ink-soft">From</span><input name="from" type="date" defaultValue={`${d.today.slice(0, 8)}01`} className="input h-9 w-36" /></label>
           <button type="submit" className="btn-secondary h-9 px-3 text-[12.5px]" disabled={rule.state !== "idle"}>Add rule</button>
         </rule.Form>
+        {(type === "delivery_target" || type === "profit_target") && (
+          <p className="text-[11.5px] leading-snug text-ink-soft">{type === "delivery_target"
+            ? "Each month: of the orders shipped, the target % must be delivered. Paid only on the deliveries above it: incentive % of their profit (sale − product − shipping − packing − ads). E.g. 150 shipped, 30% target = 45; 60 delivered → 15 extra × profit × %."
+            : "Each month: profit ÷ everything put in (product, shipping, packing, ads, Growpefy, team salaries). Paid only on the profit above the target. E.g. put in ₹1,00,000, back ₹2,00,000 → profit ₹1,00,000; target 45% = ₹45,000; 2% of ₹55,000 = ₹1,100."}
+            {" "}Pick “All store orders” for the person doing out-for-delivery: every order the callers confirm counts for them.</p>
+        )}
         <Msg f={rule} />
       </div>
     </li>

@@ -169,7 +169,9 @@ async function unpaidLeaveDays(memberIds: number[]) {
   return out;
 }
 
-export const RULE_LABEL = { per_delivered: "per delivered order", per_unit: "per delivered unit", profit_pct: "% of profit", batch_profit_pct: "% of batch profit" } as const;
+export const RULE_LABEL = { per_delivered: "per delivered order", per_unit: "per delivered unit", profit_pct: "% of profit", batch_profit_pct: "% of batch profit", delivery_target: "% of profit above a delivery target", profit_target: "% of profit above a profit target" } as const;
+/** Rules paid on the month's batch (payroll), not per delivery. */
+export const MONTHLY_RULES = ["batch_profit_pct", "delivery_target", "profit_target"] as const;
 
 /** Incentive earned on a store in a range, per member, from orders delivered in the range.
  *  "theirs" = orders the member confirmed on call; "all" = every order of the store.
@@ -189,7 +191,7 @@ export async function incentives(store: Store, range: Range, memberIds?: number[
   ]);
   const nameOf = new Map(team.map((t) => [t.id, t.name.trim().toLowerCase()]));
   for (const r of rules) {
-    if (r.type === "batch_profit_pct") continue; // paid on the month's batch of confirmed orders (payroll), not per delivery
+    if ((MONTHLY_RULES as readonly string[]).includes(r.type)) continue; // paid on the month's batch of confirmed orders (payroll), not per delivery
     const s = r.fromDate > range.since ? r.fromDate : range.since;
     const e = r.toDate && r.toDate < range.until ? r.toDate : range.until;
     const mine = rows.filter((o) => {
