@@ -86,7 +86,7 @@ export async function ofdBoard(store: Store, me: number | null, tab: OfdTab, fro
   const match = query ? or(
     sql`${orders.shopifyOrderName} ilike ${`%${term}%`}`, sql`${orders.awb} ilike ${`%${term}%`}`,
     sql`concat_ws(' ', ${orders.customer}->>'firstName', ${orders.customer}->>'lastName') ilike ${`%${term}%`}`,
-    digits.length >= 5 ? sql`${orders.customer}->>'phone' like ${`%${digits.slice(-10)}%`}` : undefined,
+    digits.length >= 5 ? sql`regexp_replace(coalesce(${orders.customer}->>'phone', ''), '\\D', '', 'g') like ${`%${digits.slice(-10)}%`}` : undefined,
   ) : undefined;
   const scopeFor = (t: OfdTab) => (t === "to_call" || t === "follow_up" || t === "ndr" ? and(live, sql`${bucket} = ${t}`) : t === "all" ? base : and(base, sql`${bucket} = ${t}`));
   const [liveCounts, rangeCounts] = await Promise.all([
@@ -108,7 +108,8 @@ export async function ofdBoard(store: Store, me: number | null, tab: OfdTab, fro
     timeline: orders.timeline, tab: bucket, wa: orders.waAlerts,
     // the caller's own note on their last follow-up ("call after 5, at work")
     followNote: sql<string | null>`(select e.note from ofd_call_events e where e.order_id = "orders"."id" and e.outcome = 'follow_up' order by e.created_at desc limit 1)`,
-  }).from(orders).where(and(scopeFor(tab), match))
+  // Searching: every parcel of theirs that went out for delivery, whatever the tab or dates
+  }).from(orders).where(match ? and(eq(orders.storeId, store.id), isNotNull(orders.ofdAt), me == null ? undefined : eq(orders.ofdAssignedTo, me), match) : scopeFor(tab))
     // Fresh parcels (1st attempt) first, then 2nd, 3rd… attempts
     .orderBy(asc(orders.ofdAttempts), tab === "follow_up" ? sql`${orders.ofdFollowUpAt} asc nulls last` : desc(orders.ofdAt), desc(orders.id)).limit(200);
 

@@ -106,7 +106,7 @@ export async function ticketBoard(store: Store, filter: TicketFilter, query = ""
   }).from(ofdTickets).innerJoin(orders, eq(orders.id, ofdTickets.orderId))
     .where(and(eq(ofdTickets.storeId, store.id), eq(ofdTickets.status, filter), query ? sql`(${orders.shopifyOrderName} ilike ${`%${term}%`} or ${orders.awb} ilike ${`%${term}%`}
       or concat_ws(' ', ${orders.customer}->>'firstName', ${orders.customer}->>'lastName') ilike ${`%${term}%`}
-      ${digits.length >= 5 ? sql`or ${orders.customer}->>'phone' like ${`%${digits.slice(-10)}%`}` : sql``})` : undefined))
+      ${digits.length >= 5 ? sql`or regexp_replace(coalesce(${orders.customer}->>'phone', ''), '\\D', '', 'g') like ${`%${digits.slice(-10)}%`}` : sql``})` : undefined))
     .orderBy(desc(ofdTickets.createdAt)).limit(200);
   const c = Object.fromEntries(counts.map((x) => [x.s, x.n])) as Partial<Record<TicketFilter, number>>;
   return {

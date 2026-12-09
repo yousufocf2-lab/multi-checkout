@@ -2,6 +2,7 @@
 // Follow-up or Denied. Failed deliveries (NDR) can be sent for a re-attempt one by one or all at once.
 // The charts show what happened next: of the customers who said ready / denied, how many took the parcel.
 import { Form, Link, useFetcher, useSearchParams } from "@remix-run/react";
+import { liveSearch } from "~/lib/live-search";
 import { useEffect, useRef, useState } from "react";
 import { Icon } from "~/components/Icons";
 import { RangePicker } from "~/components/Overview";
@@ -66,7 +67,7 @@ export function OfdCalls({ data, tab, manager, query, range, onToast }: { data: 
             <input type="hidden" name="mode" value="ofd" />
             <div className="relative min-w-0 flex-1">
               <Icon name="search" className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-ink-faint" />
-              <input className="input h-9 min-w-0 !pl-9" aria-label="Search parcels" name="q" defaultValue={query} placeholder="Order, AWB, name or mobile" />
+              <input className="input h-9 min-w-0 !pl-9" aria-label="Search parcels" name="q" onChange={liveSearch} defaultValue={query} placeholder="Order, AWB, name or mobile" />
             </div>
             <button type="submit" className="btn-secondary">Search</button>
           </Form>

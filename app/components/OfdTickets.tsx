@@ -1,6 +1,7 @@
 // Courier tickets: the box on a delivery-day card (write the customer's problem, AI makes the English ticket)
 // and the Tickets tab (Open → Raised → Solved, copy each part into the courier's form).
 import { Link, useFetcher, useSearchParams } from "@remix-run/react";
+import { liveSearch } from "~/lib/live-search";
 import { useEffect, useState } from "react";
 import { Icon } from "~/components/Icons";
 
@@ -88,7 +89,7 @@ export function TicketList({ data, filter, query, onToast }: { data: Board; filt
         </div>
         <form method="get" className="flex items-center gap-2">
           <input type="hidden" name="mode" value="tickets" /><input type="hidden" name="t" value={filter} />
-          <input name="q" defaultValue={query} placeholder="Order, AWB, name or mobile" className="input h-9 w-56 text-[13px] max-sm:text-[16px]" />
+          <input name="q" defaultValue={query} onChange={liveSearch} placeholder="Order, AWB, name or mobile" className="input h-9 w-56 text-[13px] max-sm:text-[16px]" />
         </form>
       </header>
       <nav className="mt-2 flex gap-1 overflow-x-auto border-b border-rule px-2">

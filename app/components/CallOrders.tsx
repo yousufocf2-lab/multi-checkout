@@ -1,6 +1,7 @@
 // Order confirmation: the Orders board (queue, call sheet, team). Used by a store's calling page and by the
 // All stores calling page, which shows a caller's orders from every store they work on in one list.
 import { shipDayFor } from "~/lib/delivery-window";
+import { liveSearch } from "~/lib/live-search";
 import { Form, Link, useFetcher, useRevalidator, useSearchParams, type useLoaderData } from "@remix-run/react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Icon } from "~/components/Icons";
@@ -148,7 +149,7 @@ export function OrdersPage({ d }: { d: D }) {
             <input name="tab" type="hidden" value={d.tab === "team" ? "all" : d.tab} />
             <div className="relative min-w-0 flex-1">
               <Icon name="search" className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-ink-faint" />
-              <input className="input h-9 min-w-0 !pl-9" aria-label="Search orders" name="q" defaultValue={d.query} placeholder="Order number, name or mobile" />
+              <input className="input h-9 min-w-0 !pl-9" aria-label="Search orders" name="q" onChange={liveSearch} defaultValue={d.query} placeholder="Order number, name or mobile" />
             </div>
             <button type="submit" className="btn-secondary">Search</button>
           </Form>

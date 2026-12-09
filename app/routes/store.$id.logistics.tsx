@@ -1,4 +1,5 @@
 import type { ActionFunctionArgs, LoaderFunctionArgs } from "@remix-run/node";
+import { liveSearch } from "~/lib/live-search";
 import { platformName, storeConnected } from "~/lib/platform.server";
 import { json } from "@remix-run/node";
 import { Form, Link, useActionData, useFetcher, useLoaderData, useNavigation, useRevalidator, useSearchParams } from "@remix-run/react";
@@ -856,7 +857,7 @@ function Shipments({ d, onPackage }: { d: D; onPackage: () => void }) {
         <h2 className="mr-auto text-[15px] font-semibold">Shipments</h2>
         <form onSubmit={(e) => { e.preventDefault(); go({ q: String(new FormData(e.currentTarget).get("q") ?? ""), page: null }); }} className="relative">
           <Icon name="search" className="pointer-events-none absolute left-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-ink-faint" />
-          <input name="q" defaultValue={sh.q} placeholder="Order, AWB or phone" aria-label="Search shipments" className="input h-9 w-56 !pl-8 text-[13px]" />
+          <input name="q" defaultValue={sh.q} onChange={liveSearch} placeholder="Order, AWB or phone" aria-label="Search shipments" className="input h-9 w-56 !pl-8 text-[13px]" />
         </form>
       </div>
       <div className="flex gap-1 overflow-x-auto border-b border-rule px-4" role="tablist">

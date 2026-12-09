@@ -513,7 +513,7 @@ export async function shipmentList(storeId: number, opts: { filter: ShipFilter; 
     eq(orders.storeId, storeId), isNotNull(orders.awb),
     inWindow(opts.window),
     opts.filter === "flipped" ? flipped : opts.filter !== "all" ? eq(orders.shipStatus, opts.filter) : undefined,
-    q ? or(sql`${orders.awb} ilike ${`%${q}%`}`, sql`${orders.shopifyOrderName} ilike ${`%${q}%`}`, sql`${orders.customer}->>'phone' like ${`%${q}%`}`) : undefined,
+    q ? or(sql`${orders.awb} ilike ${`%${q}%`}`, sql`${orders.shopifyOrderName} ilike ${`%${q}%`}`, sql`regexp_replace(coalesce(${orders.customer}->>'phone', ''), '\\D', '', 'g') like ${`%${q.replace(/\D/g, "").slice(-10) || q}%`}`) : undefined,
   );
   const rows = await db.select({
     id: orders.id, name: orders.shopifyOrderName, customer: orders.customer, method: orders.paymentMethod, total: orders.total,

@@ -2,6 +2,7 @@
 // to call the customer, fill in what they left out, change the cart (quantity, price, add / remove products) and
 // place the order. A placed order is already confirmed, so it goes to the courier straight away.
 import { Form, Link, useFetcher, useSearchParams } from "@remix-run/react";
+import { liveSearch } from "~/lib/live-search";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Icon } from "~/components/Icons";
 import { belowFloor, QuickOff } from "~/components/QuickOff";
@@ -63,7 +64,7 @@ export function AbandonedCalls({ data, tab, manager, capped, query, onToast }: {
             <input name="tab" type="hidden" value={tab === "team" ? "all" : tab} />
             <div className="relative min-w-0 flex-1">
               <Icon name="search" className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-ink-faint" />
-              <input className="input h-9 min-w-0 !pl-9" aria-label="Search checkouts" name="q" defaultValue={query} placeholder="Name, city or mobile" />
+              <input className="input h-9 min-w-0 !pl-9" aria-label="Search checkouts" name="q" onChange={liveSearch} defaultValue={query} placeholder="Name, city or mobile" />
             </div>
             <button type="submit" className="btn-secondary">Search</button>
           </Form>
