@@ -1,4 +1,6 @@
 import type { ActionFunctionArgs, LoaderFunctionArgs } from "@remix-run/node";
+import { handleCartButton } from "~/lib/cart-whatsapp.server";
+import { handleWhatsappReply } from "~/lib/rto.server";
 import { db, stores } from "~/db.server";
 import { eq } from "drizzle-orm";
 import { inboundBody, inboundMedia, updateStatus, type InboundMessage } from "~/lib/inbox.server";
@@ -67,6 +69,14 @@ export async function action({ request, params }: ActionFunctionArgs) {
         // A button on the delivery-day check (only once per message: a Meta retry is a duplicate and returns null)
         if (conv && msg.type === "button" && msg.button?.payload?.startsWith("ofd:")) {
           try { await handleCheckReply(s, phone, msg.button.payload); } catch (err) { console.error("[wa-alerts] reply:", err instanceof Error ? err.message : err); }
+        }
+        // Confirm / Cancel (order ask, stand-in permission) and Place order / Cancel order, sent from this number
+        else if (conv && msg.type === "button" && /^(gp|ac):/.test(msg.button?.payload ?? "")) {
+          const payload = msg.button!.payload!;
+          try {
+            if (payload.startsWith("ac:")) await handleCartButton(payload, String(msg.from ?? ""), s);
+            else await handleWhatsappReply(msg as never, s);
+          } catch (err) { console.error("[wa-own] button:", err instanceof Error ? err.message : err); }
         }
         // Wai answers the customer (if the store turned it on); not for delivery-check buttons
         else if (conv) queueWaAi(s, conv, msg.id);

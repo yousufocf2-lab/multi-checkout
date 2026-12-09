@@ -17,6 +17,7 @@ import { chargeUsage } from "./wallet.server";
 import { GP_LANG, GP_T, gpTemplateApproved } from "./wa-gp-templates.server";
 import { waImageUrl } from "./wa-img";
 import { addressFromPin } from "./pin-address.server";
+import { ownReply, ownTemplate, sendOwnTemplate, withoutStoreName } from "./store-wa.server";
 
 export const RECOVERED_TAG = "Abandoned recovered by WhatsApp";
 type Session = typeof checkoutSessions.$inferSelect;
@@ -69,20 +70,26 @@ async function send(phone: string, template: unknown) {
 /** The order made in place of a routed one asks its customer to confirm. Never throws. */
 export async function sendPermissionAsk(store: Store, o: Order) {
   try {
-    if (!store.confirmEnabled || !store.confirmWhatsapp || !waApproved(store)) return;
-    if (!(await gpTemplateApproved(GP_T.permission))) { console.log(`[permission] template not approved yet, order ${o.id}`); return; }
+    if (!store.confirmEnabled || !store.confirmWhatsapp) return;
+    const own = await ownTemplate(store, "permission");
+    if (!own && !waApproved(store)) return;
+    if (!own && !(await gpTemplateApproved(GP_T.permission))) { console.log(`[permission] template not approved yet, order ${o.id}`); return; }
     const phone = digits(o.customer.phone);
     if (!/^[6-9]\d{9}$/.test(phone)) return;
     const img = waImageUrl(o.items[0]?.image) ?? `${(process.env.APP_URL ?? "").replace(/\/+$/, "")}/wa/signup-welcome.jpg`;
-    const r = await send(phone, { name: GP_T.permission, language: { code: GP_LANG }, components: [
+    const components = [
       { type: "header", parameters: [{ type: "image", image: { link: img } }] },
       { type: "body", parameters: [t(o.customer.firstName || "there"), t(productOf(o.items), 80), t(o.shopifyOrderName ?? o.id.slice(-6).toUpperCase()), t(formatINR(o.total)), t(store.name)] },
       ...(["confirm", "cancel"] as const).map((a, i) => ({ type: "button", sub_type: "quick_reply", index: String(i), parameters: [{ type: "payload", payload: `gp:${a}:${o.id}` }] })),
-    ] });
+    ];
+    // From the store's own number when its template is approved there (Meta bills the store), else Growpefy's
+    const r = own
+      ? await sendOwnTemplate(store, phone, own, withoutStoreName(components)).then((x) => (x.id ? { id: x.id } as const : { error: x.error ?? "failed" } as const))
+      : await send(phone, { name: GP_T.permission, language: { code: GP_LANG }, components });
     if ("error" in r) { console.error(`[permission] ${o.id}:`, r.error); return; }
     await db.update(orders).set({ waMessageId: r.id, confirmStatus: "sent" }).where(eq(orders.id, o.id));
-    const tx = await chargeUsage(store.id, "wa_confirm", `order:${o.id}`, `Order confirmation · ${o.shopifyOrderName ?? o.id.slice(0, 10)}`);
-    await logOutbound(store.id, phone, { kind: "template", orderId: o.id, waMessageId: r.id, chargedPaise: tx?.chargedPaise ?? 0, name: `${o.customer.firstName} ${o.customer.lastName}`.trim(),
+    const tx = own ? null : await chargeUsage(store.id, "wa_confirm", `order:${o.id}`, `Order confirmation · ${o.shopifyOrderName ?? o.id.slice(0, 10)}`);
+    await logOutbound(store.id, phone, { kind: "template", orderId: o.id, waMessageId: r.id, chargedPaise: tx?.chargedPaise ?? 0, ...(own ? { line: "own" as const } : {}), name: `${o.customer.firstName} ${o.customer.lastName}`.trim(),
       body: `Order confirmation · ${o.shopifyOrderName ?? o.id} · ${formatINR(o.total)} · Cash on Delivery\n[✅ Confirm order]  [❌ Cancel order]`, media: { id: "", type: "image", url: img } }).catch(() => {});
   } catch (e) { console.error(`[permission] ${o.id}:`, e instanceof Error ? e.message : e); }
 }
@@ -90,17 +97,23 @@ export async function sendPermissionAsk(store: Store, o: Order) {
 // ---------------- abandoned checkout: Place order / Cancel order ----------------
 
 /** Abandoned checkout message with Place order / Cancel order (when its template is approved). null = use the old one. */
-export async function sendCartRecover(store: Store, s: Session) {
-  if (!(await gpTemplateApproved(GP_T.recover))) return null;
+export async function sendCartRecover(store: Store, s: Session): Promise<{ id: string; own?: boolean } | { error: string } | null> {
+  const own = await ownTemplate(store, "recover");
+  if (!own && !(await gpTemplateApproved(GP_T.recover))) return null;
   const { lines, subtotal } = linesOf(s);
   if (!lines.length) return null;
   const c = customerOf(s);
   const img = waImageUrl(lines[0].image) ?? `${(process.env.APP_URL ?? "").replace(/\/+$/, "")}/wa/signup-welcome.jpg`;
-  return send(c.phone, { name: GP_T.recover, language: { code: GP_LANG }, components: [
+  const components = [
     { type: "header", parameters: [{ type: "image", image: { link: img } }] },
     { type: "body", parameters: [t(c.firstName || "there"), t(productOf(lines), 80), t(formatINR(subtotal)), t(store.name)] },
     ...(["place", "cancel"] as const).map((a, i) => ({ type: "button", sub_type: "quick_reply", index: String(i), parameters: [{ type: "payload", payload: `ac:${a}:${s.id}` }] })),
-  ] });
+  ];
+  if (own) {
+    const r = await sendOwnTemplate(store, digits(c.phone), own, withoutStoreName(components));
+    return r.id ? { id: r.id, own: true } : { error: r.error ?? "failed" };
+  }
+  return send(c.phone, { name: GP_T.recover, language: { code: GP_LANG }, components });
 }
 
 /** Makes the order from the checkout (all details there). Normal order in every way, tagged as recovered. */
@@ -173,7 +186,7 @@ export async function placeAbandonedForWai(store: Store, phone: string, convId: 
 }
 
 /** A button on the abandoned-checkout message. Returns true when handled. */
-export async function handleCartButton(payload: string, fromRaw: string) {
+export async function handleCartButton(payload: string, fromRaw: string, ownStore?: Store) {
   const m = /^ac:(place|cancel):(.+)$/.exec(payload);
   if (!m) return false;
   const [s] = await db.select().from(checkoutSessions).where(eq(checkoutSessions.id, m[2])).limit(1);
@@ -182,8 +195,10 @@ export async function handleCartButton(payload: string, fromRaw: string) {
   if (from !== digits(s.customer?.phone)) return true;
   const [store] = await db.select().from(stores).where(eq(stores.id, s.storeId)).limit(1);
   if (!store) return true;
+  if (ownStore && ownStore.id !== store.id) return true;
   const wa = await messaging();
-  const reply = (text: string) => sendWhatsappText(wa, `91${from}`, text, { storeId: store.id, orderId: "" });
+  // The answer goes from the number they tapped on
+  const reply = (text: string) => (ownStore ? ownReply(ownStore, from, text) : sendWhatsappText(wa, `91${from}`, text, { storeId: store.id, orderId: "" }));
   if (m[1] === "cancel") {
     await db.update(checkoutSessions).set({ callStatus: "not_interested", callNote: "Said no on WhatsApp", updatedAt: new Date() }).where(eq(checkoutSessions.id, s.id));
     await reply("Theek hai, koi baat nahi. Kabhi bhi zaroorat ho to isi WhatsApp par message kar dijiye. 🙏");

@@ -54,8 +54,11 @@ export const recoveryBase = () => {
 export async function sendRecovery(store: Store, s: SessionRow, step: number) {
   try {
     const m = await messaging();
-    if (!m.waPhoneNumberId || !m.waToken || !m.waRecoveryTemplate) return false;
-    if (!waApproved(store) || !(await canUse(store.id, "wa_recovery"))) return false;
+    const own = Boolean(await import("./store-wa.server").then((x) => x.ownTemplate(store, "recover")).catch(() => null));
+    if (!own) {
+      if (!m.waPhoneNumberId || !m.waToken || !m.waRecoveryTemplate) return false;
+      if (!waApproved(store) || !(await canUse(store.id, "wa_recovery"))) return false;
+    }
     // claim this step first so two runs never send the same message twice
     const [claimed] = await db.update(checkoutSessions).set({ recoveryAt: new Date() })
       .where(and(eq(checkoutSessions.id, s.id), eq(checkoutSessions.recoverySent, step),
@@ -66,11 +69,12 @@ export async function sendRecovery(store: Store, s: SessionRow, step: number) {
     const phone = String(c.phone);
     // The Place order / Cancel order message (photo, product, amount), once Meta approved it
     const rec = await import("./cart-whatsapp.server").then((x) => x.sendCartRecover(store, s)).catch(() => null);
+    if (!rec && own) return false; // own number but nothing to send (empty cart)
     if (rec) {
       if ("error" in rec) { console.error(`[recovery] ${s.id}:`, rec.error); return false; }
       await db.update(checkoutSessions).set({ recoverySent: step + 1, recoveryAt: new Date() }).where(eq(checkoutSessions.id, s.id));
-      const tx = await chargeUsage(store.id, "wa_recovery", `rec:${s.id}:${step + 1}`, `Abandoned cart · message ${step + 1}`);
-      await logOutbound(store.id, phone, { kind: "template", waMessageId: rec.id, chargedPaise: tx?.chargedPaise ?? 0, name: [c.firstName, c.lastName].filter(Boolean).join(" "),
+      const tx = "own" in rec && rec.own ? null : await chargeUsage(store.id, "wa_recovery", `rec:${s.id}:${step + 1}`, `Abandoned cart · message ${step + 1}`);
+      await logOutbound(store.id, phone, { kind: "template", waMessageId: rec.id, chargedPaise: tx?.chargedPaise ?? 0, ...("own" in rec && rec.own ? { line: "own" as const } : {}), name: [c.firstName, c.lastName].filter(Boolean).join(" "),
         body: `Abandoned cart · ${itemsText(s)}\n[🛒 Place order]  [❌ Cancel order]` }).catch(() => {});
       return true;
     }

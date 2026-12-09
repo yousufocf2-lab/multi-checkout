@@ -11,7 +11,7 @@ import { aiReady } from "~/lib/ai.server";
 import { can, requireStore, requireViewer } from "~/lib/auth.server";
 import { storeCode } from "~/lib/store-code";
 import { connectOwn, disconnectOwn, ownConnected, ownHealth, saveOwnFollowup } from "~/lib/wa-own.server";
-import { createOwnTemplates, ownTemplateStatus } from "~/lib/wa-gp-templates.server";
+import { clearOwnApproved, createOwnTemplates, ownTemplateStatus } from "~/lib/wa-gp-templates.server";
 import { sendAlertTest } from "~/lib/wa-alerts.server";
 import { ProductPicker, parsePicked } from "~/components/ProductPicker";
 import { storePath } from "~/lib/store-code";
@@ -101,6 +101,7 @@ export async function action({ request, params }: ActionFunctionArgs) {
       const site = store.storefrontDomainStatus === "live" && store.storefrontDomain ? `https://${store.storefrontDomain}` : base;
       try {
         const st = await createOwnTemplates(store, site, `${base}/wa/signup-welcome.jpg`);
+        clearOwnApproved(store.id);
         const bad = Object.entries(st).filter(([, v]) => v.startsWith("Error"));
         return bad.length ? res(null, `Some templates couldn't be made: ${bad.map(([k, v]) => `${k}: ${v.replace(/^Error: /, "")}`).join(" · ")}`) : res(`Templates sent to Meta: ${Object.entries(st).map(([k, v]) => `${k} ${v}`).join(" · ")}. Meta usually approves them in minutes.`);
       } catch (e) { return res(null, e instanceof Error ? e.message : "Couldn't create the templates"); }
@@ -471,7 +472,7 @@ function OrderAlerts({ d }: { d: D }) {
   const a = d.own.alerts;
   const [on, setOn] = useState(a.on);
   const steps = [
-    ...(d.confirmAsk ? [{ k: "Confirm or cancel", when: "Right after the order is placed, with Confirm and Cancel buttons (from Growpefy's number)", banner: "bannerAsk", url: a.banners.ask ?? null }] : []),
+    ...(d.confirmAsk ? [{ k: "Confirm or cancel", when: "Right after the order is placed, with Confirm and Cancel buttons", banner: "bannerAsk", url: a.banners.ask ?? null }] : []),
     { k: "Confirmed", when: "When the order is confirmed (call, or paid online)", banner: "bannerConfirmed", url: a.banners.confirmed },
     { k: "Shipped", when: "When the courier picks it up, with tracking", banner: "bannerShipped", url: a.banners.shipped },
     { k: "In your city", when: "Once, when it reaches the delivery centre", banner: null, url: null },
@@ -516,10 +517,10 @@ function OrderAlerts({ d }: { d: D }) {
               <span className="min-w-0 flex-1 font-medium">Message templates on your number</span>
               {d.canSettings && <button type="submit" name="intent" value="ownTemplates" formNoValidate className="btn-secondary h-8 px-3 text-[12.5px]">Create all templates</button>}
             </div>
-            <p className="mt-1 text-[11.5px] text-ink-soft">One tap makes the 5 order-alert templates on your WhatsApp account. Meta reviews them, usually within minutes.</p>
+            <p className="mt-1 text-[11.5px] text-ink-soft">One tap makes all 8 message templates on your WhatsApp account: the 5 order alerts, the Confirm / Cancel ask after an order, the order-permission ask and the abandoned-checkout Place order message. Meta reviews them, usually within minutes. Each message goes from your number as soon as its template is approved (until then, from Growpefy's).</p>
             {d.templates && (d.templates.error
               ? <p className="mt-1 text-[11.5px] text-bad">{d.templates.error}</p>
-              : <ul className="mt-1.5 flex flex-wrap gap-1.5">{["fp_order_confirmed", "fp_order_shipped", "fp_order_in_city", "fp_out_for_delivery", "fp_ofd_check"].map((n) => (
+              : <ul className="mt-1.5 flex flex-wrap gap-1.5">{["fp_order_confirm_ask", "fp_order_confirmed", "fp_order_shipped", "fp_order_in_city", "fp_out_for_delivery", "fp_ofd_check", "fp_order_permission", "fp_cart_recover"].map((n) => (
                   <li key={n} className={`rounded-full px-2 py-0.5 text-[11px] ${d.templates![n]?.startsWith("APPROVED") ? "bg-emerald-50 text-good" : d.templates![n] ? "bg-amber-50 text-[#8a5a00]" : "bg-paper-sunk text-ink-faint"}`}>{n} · {d.templates![n] ?? "not made"}</li>))}</ul>)}
           </div>
         )}

@@ -1,4 +1,6 @@
 import { recordOrderForCod } from "./cod.server";
+import { ownReply, ownTemplate, sendOwnTemplate } from "./store-wa.server";
+import { waImageUrl } from "./wa-img";
 import { and, count, desc, eq, gt, inArray, isNotNull, isNull, or } from "drizzle-orm";
 import crypto from "node:crypto";
 import { blockedCustomers, checkoutOtps, db, orders, stores, walletTransactions, type MessagingSettings, type Order, type Store } from "~/db.server";
@@ -365,13 +367,32 @@ export async function verifyOtp(sessionId: string, phone: string, code: string):
 export async function sendOrderConfirmation(store: Store, order: Order) {
   try {
     if (!store.confirmEnabled || !store.confirmWhatsapp) return;
-    if (!waApproved(store)) return; // Growpefy's WhatsApp only for verified stores
     if (!(order.paymentMethod === "prepaid" ? store.confirmWaPrepaid : store.confirmWaCod)) return;
     if (order.status !== "paid" && order.status !== "cod_placed") return;
     if (order.callStatus === "confirmed") return; // placed and confirmed on a call (abandoned checkout): nothing to ask
     if (order.confirmStatus === "confirmed") return; // the customer already said yes (Place order on WhatsApp)
     const phone = order.customer.phone;
     if (!/^[6-9]\d{9}$/.test(phone)) return;
+    const payText0 = order.paymentMethod === "cod" ? "Cash on Delivery" : order.paymentMethod === "partial" ? `${formatINR(order.amountPaid ?? order.advance ?? 0)} paid, ${formatINR(order.total - (order.advance ?? 0))} on delivery` : "Paid online";
+    // The store's own number (its own approved template): sent from there, billed by Meta to the store
+    const own = await ownTemplate(store, "ask");
+    if (own) {
+      if (order.waMessageId) return; // once per order
+      const img = store.waOwn?.alerts?.banners?.ask ?? waImageUrl(order.items[0]?.image) ?? `${(process.env.APP_URL ?? "").replace(/\/+$/, "")}/wa/signup-welcome.jpg`;
+      const r = await sendOwnTemplate(store, phone, own, [
+        { type: "header", parameters: [{ type: "image", image: { link: img } }] },
+        { type: "body", parameters: [order.customer.firstName || "there", order.shopifyOrderName || order.id.slice(0, 10).toUpperCase(), formatINR(order.total), payText0].map((text) => ({ type: "text", text: String(text).slice(0, 200) })) },
+        ...(["confirm", "cancel"] as const).map((a, i) => ({ type: "button", sub_type: "quick_reply", index: String(i), parameters: [{ type: "payload", payload: `gp:${a}:${order.id}` }] })),
+      ]);
+      if (!r.id) { console.error(`[whatsapp] order ${order.id}: own-number confirm failed: ${r.error}`); return; }
+      await db.update(orders).set({ waMessageId: r.id, confirmStatus: "sent" }).where(eq(orders.id, order.id));
+      await logOutbound(store.id, phone, {
+        kind: "template", orderId: order.id, waMessageId: r.id, line: "own", name: `${order.customer.firstName} ${order.customer.lastName}`.trim(),
+        body: `Order confirmation · ${order.shopifyOrderName ?? order.id} · ${formatINR(order.total)} · ${payText0}\n[✅ Confirm order]  [❌ Cancel order]`, media: { id: "", type: "image", url: img },
+      }).catch((e) => console.error("[inbox] log:", e));
+      return;
+    }
+    if (!waApproved(store)) return; // Growpefy's WhatsApp only for verified stores
     const m = await messaging();
     if (!waReady(m)) return;
     // Once per order: the ledger entry is the record that it was sent
@@ -459,7 +480,8 @@ export function verifyMetaSignature(raw: string, header: string | null, appSecre
   return got.length === expected.length && crypto.timingSafeEqual(Buffer.from(got), Buffer.from(expected));
 }
 
-export async function sendWhatsappText(m: MessagingSettings, to: string, text: string, log?: { storeId: number; orderId: string }) {
+export async function sendWhatsappText(m: MessagingSettings, to: string, text: string, log?: { storeId: number; orderId: string }) { return sendWhatsappTextGp(m, to, text, log); }
+async function sendWhatsappTextGp(m: MessagingSettings, to: string, text: string, log?: { storeId: number; orderId: string }) {
   try {
     const res = await fetch(`https://graph.facebook.com/v21.0/${m.waPhoneNumberId}/messages`, {
       method: "POST",
@@ -486,7 +508,7 @@ type WaMessage = {
  * One customer reply from the webhook. Button payload "gp:confirm:<orderId>" / "gp:cancel:<orderId>";
  * if the payload is missing, the replied-to message id or the button text is used.
  */
-export async function handleWhatsappReply(msg: WaMessage) {
+export async function handleWhatsappReply(msg: WaMessage, ownStore?: Store) {
   const payload = msg.button?.payload ?? msg.interactive?.button_reply?.id ?? "";
   const text = (msg.button?.text ?? msg.interactive?.button_reply?.title ?? "").toLowerCase();
   let action: "confirm" | "cancel" | null = null;
@@ -507,7 +529,15 @@ export async function handleWhatsappReply(msg: WaMessage) {
 
   const [store] = await db.select().from(stores).where(eq(stores.id, row.storeId)).limit(1);
   if (!store) return { handled: false as const };
-  const m = await messaging();
+  if (ownStore && ownStore.id !== store.id) return { handled: false as const };
+  const m0 = await messaging();
+  // The answer goes from the number they tapped on (the store's own, or Growpefy's)
+  const m = ownStore ? null : m0;
+  const sendWhatsappText = async (_m: unknown, _to: string, text: string, log?: { storeId: number; orderId: string }) => {
+    if (ownStore) return ownReply(ownStore, row.customer.phone, text, log?.orderId ?? row.id);
+    return sendWhatsappTextGp(m0, `91${row.customer.phone}`, text, log);
+  };
+  void m;
   const status = action === "confirm" ? "confirmed" : "cancelled";
   const ref = row.shopifyOrderName ?? row.id;
   if (row.confirmStatus === status) return { handled: true as const, status, repeat: true };

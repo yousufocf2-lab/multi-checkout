@@ -110,8 +110,12 @@ export async function createGpTemplates(wabaId: string, base: string, sampleImag
 // ---------------- a store's own WhatsApp number ----------------
 // Same five order alerts, named fp_… (what wa-alerts sends on the store's own number), with the store's name written
 // into the text instead of a variable.
-export const OWN_T = { confirmed: "fp_order_confirmed", shipped: "fp_order_shipped", city: "fp_order_in_city", ofd: "fp_out_for_delivery", check: "fp_ofd_check" } as const;
-// (the permission and cart templates go from Growpefy's number only)
+// Plus the Confirm / Cancel ask, the stand-in permission ask and the abandoned-checkout Place order message:
+// a store with its own number sends every message from it.
+export const OWN_T = {
+  confirmed: "fp_order_confirmed", shipped: "fp_order_shipped", city: "fp_order_in_city", ofd: "fp_out_for_delivery", check: "fp_ofd_check",
+  ask: "fp_order_confirm_ask", permission: "fp_order_permission", recover: "fp_cart_recover",
+} as const;
 
 function ownDefs(base: string, handle: string, storeName: string) {
   const byGp = new Map(defs(base, handle).map((d) => [d.name, d]));
@@ -161,6 +165,15 @@ export async function createOwnTemplates(store: Store, base: string, sampleImage
   }
   return out;
 }
+
+const ownApproved = new Map<number, { at: number; v: Record<string, string> }>();
+/** Is this fp_ template approved on the store's own number? (cached 10 minutes) */
+export async function ownTemplateApproved(store: Store, name: string) {
+  let c = ownApproved.get(store.id);
+  if (!c || Date.now() - c.at > 10 * 60_000) { c = { at: Date.now(), v: await ownTemplateStatus(store).catch(() => ({})) }; ownApproved.set(store.id, c); }
+  return (c.v[name] ?? "").startsWith("APPROVED");
+}
+export const clearOwnApproved = (storeId: number) => ownApproved.delete(storeId);
 
 let approved: { at: number; v: Record<string, string> } | null = null;
 /** Is this gp_ template approved on Growpefy's number? (cached 10 minutes) */
