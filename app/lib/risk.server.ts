@@ -1,4 +1,5 @@
 // Delivery risk from every store's shipments on Growpefy (like GoKwik's network):
+import { stateName } from "./states";
 //   • customer – the same mobile number's returns across all stores (no store names are shown)
 //   • area – how a courier does on a pincode and on its delivery centre (hub), network-wide
 // Nothing is blocked automatically: stores see the flag and decide.
@@ -103,22 +104,26 @@ export async function reportCard(storeId: number) {
     days: sql<number | null>`round(avg(extract(epoch from (${orders.deliveredAt} - ${orders.shippedAt})) / 86400) filter (where ${orders.shipStatus} = 'delivered' and ${orders.deliveredAt} is not null and ${orders.shippedAt} is not null)::numeric, 1)::float`,
   };
   const [hubs, pins, n] = await Promise.all([
-    db.select({ ...cols, k: orders.hub }).from(orders).where(and(base, isNotNull(orders.hub))).groupBy(sql`1`, orders.hub),
-    db.select({ ...cols, k: sql<string>`${orders.customer}->>'pincode'`, city: sql<string>`max(${orders.customer}->>'city')` }).from(orders).where(base).groupBy(sql`1`, sql`${orders.customer}->>'pincode'`),
+    // City / state: the most common one among the shipments there
+    db.select({ ...cols, k: orders.hub, city: sql<string>`mode() within group (order by initcap(trim(${orders.customer}->>'city')))`, state: sql<string>`mode() within group (order by ${orders.customer}->>'state')` })
+      .from(orders).where(and(base, isNotNull(orders.hub))).groupBy(sql`1`, orders.hub),
+    db.select({ ...cols, k: sql<string>`${orders.customer}->>'pincode'`, city: sql<string>`mode() within group (order by initcap(trim(${orders.customer}->>'city')))`, state: sql<string>`mode() within group (order by ${orders.customer}->>'state')` })
+      .from(orders).where(base).groupBy(sql`1`, sql`${orders.customer}->>'pincode'`),
     network(),
   ]);
-  const row = (x: { c: string; k: string; d: number; r: number; days: number | null; city?: string }, netStat?: Stat) => {
+  const row = (x: { c: string; k: string; d: number; r: number; days: number | null; city?: string | null; state?: string | null }, netStat?: Stat) => {
     const total = x.d + x.r;
     const nt = netStat ? netStat.d + netStat.r : 0;
     return {
-      courier: x.c.replace(/^./, (m) => m.toUpperCase()), key: x.k, city: x.city ?? null, total, delivered: x.d, rto: x.r,
+      courier: x.c.replace(/^./, (m) => m.toUpperCase()), key: x.k, city: x.city || null, state: x.state ? (x.state.length <= 3 ? stateName(x.state) || x.state : x.state) : null, total, delivered: x.d, rto: x.r,
       rate: total ? Math.round((x.d / total) * 100) : 0, days: x.days, netTotal: nt, netRate: nt ? Math.round((netStat!.d / nt) * 100) : null,
       flag: netStat ? areaLevel(netStat, 20) : null,
     };
   };
-  const sort = <T extends { rto: number; total: number }>(a: T[]) => a.sort((x, y) => y.rto - x.rto || y.total - x.total);
+  // Best delivery first (the page can sort any column); the busiest places when it's a tie
+  const sort = <T extends { rate: number; total: number }>(a: T[]) => a.sort((x, y) => y.rate - x.rate || y.total - x.total);
   return {
-    hubs: sort(hubs.filter((h) => h.k).map((h) => row({ ...h, k: h.k! }, n.hub.get(`${h.c}:${h.k}`)))).slice(0, 100),
-    pins: sort(pins.filter((p) => p.k).map((p) => row(p, n.pin.get(`${p.c}:${p.k}`)))).slice(0, 100),
+    hubs: sort(hubs.filter((h) => h.k).map((h) => row({ ...h, k: h.k! }, n.hub.get(`${h.c}:${h.k}`)))).slice(0, 500),
+    pins: sort(pins.filter((p) => p.k).map((p) => row(p, n.pin.get(`${p.c}:${p.k}`)))).slice(0, 500),
   };
 }
