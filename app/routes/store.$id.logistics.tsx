@@ -49,7 +49,7 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
     storeId: store.id,
     labelsOk: isPrincipal(viewer), // shipping labels: owner / super admin only, never team logins
     pushOk: isPrincipal(viewer), // courier webhook token: owner / super admin only
-    report: await reportCard(store.id).catch(() => ({ hubs: [], pins: [] })),
+    report: await reportCard(store.id).catch(() => ({ hubs: [], pins: [], cities: [], states: [] })),
     pkg: { ...(store.package ?? {}), pickupPin: store.package?.pickupPin ?? (await pickupPin(store)) ?? "" },
     pushUrl: pushEndpoint(),
     me: { name: viewer.name, email: viewer.email.includes("@") ? viewer.email : "" },
@@ -460,57 +460,58 @@ function PackageSettings({ d }: { d: D }) {
   );
 }
 
-/** Delivery report card: the store's own results by delivery centre and pincode (90 days), next to the network's. Any column sorts; best delivery first. */
-type RKey = "place" | "city" | "state" | "total" | "rate" | "rto" | "days" | "net";
-const R_COLS: { k: RKey; label: string; num?: boolean }[] = [
-  { k: "place", label: "" }, { k: "city", label: "City" }, { k: "state", label: "State" }, { k: "total", label: "Shipments", num: true },
-  { k: "rate", label: "Delivered", num: true }, { k: "rto", label: "RTO", num: true }, { k: "days", label: "Avg days", num: true }, { k: "net", label: "All stores", num: true },
+/** Delivery report card: the store's own results (90 days) by delivery centre, pincode, city and state, next to the network's. Best delivery first; any column sorts. */
+type RTab = "hubs" | "pins" | "cities" | "states";
+const R_TABS: { k: RTab; label: string; col: string }[] = [
+  { k: "hubs", label: "Delivery centres", col: "Delivery centre" }, { k: "pins", label: "Pincodes", col: "Pincode" },
+  { k: "cities", label: "Cities", col: "City" }, { k: "states", label: "States", col: "State" },
 ];
+type RKey = "place" | "total" | "rate" | "rto" | "days" | "net";
 function ReportCard({ d }: { d: D }) {
-  const [tab, setTab] = useState<"hubs" | "pins">("hubs");
+  const [tab, setTab] = useState<RTab>("hubs");
   const [all, setAll] = useState(false);
   const [by, setBy] = useState<{ k: RKey; desc: boolean }>({ k: "rate", desc: true });
   type Row = NonNullable<(typeof d.report.hubs)[number]>;
-  const val = (r: Row, k: RKey): number | string => k === "place" ? r.key : k === "city" ? (r.city ?? "") : k === "state" ? (r.state ?? "") : k === "total" ? r.total : k === "rate" ? r.rate : k === "rto" ? r.rto : k === "days" ? (r.days ?? -1) : (r.netRate ?? -1);
-  const rows = [...(tab === "hubs" ? d.report.hubs : d.report.pins)].filter((r): r is Row => Boolean(r)).sort((x, y) => {
+  const val = (r: Row, k: RKey): number | string => k === "place" ? r.key : k === "total" ? r.total : k === "rate" ? r.rate : k === "rto" ? r.rto : k === "days" ? (r.days ?? -1) : (r.netRate ?? -1);
+  const rows = [...((d.report[tab] ?? []) as Row[])].filter(Boolean).sort((x, y) => {
     const a = val(x, by.k), b = val(y, by.k);
     const c = typeof a === "number" && typeof b === "number" ? a - b : String(a).localeCompare(String(b));
     return (by.desc ? -c : c) || y.total - x.total;
   });
   const shown = all ? rows : rows.slice(0, 10);
-  const head = (c: (typeof R_COLS)[number]) => {
-    const on = by.k === c.k;
+  const t = R_TABS.find((x) => x.k === tab)!;
+  const head = (k: RKey, label: string, cls: string) => {
+    const on = by.k === k;
     return (
-      <th key={c.k} className={`py-2 font-medium ${c.k === "place" ? "px-5" : c.k === "net" ? "px-5 text-right" : c.num ? "px-3 text-right" : "px-3"}`}>
-        <button type="button" onClick={() => setBy(on ? { k: c.k, desc: !by.desc } : { k: c.k, desc: Boolean(c.num) })} className={`inline-flex items-center gap-1 hover:text-ink ${on ? "text-ink" : ""}`}>
-          {c.k === "place" ? (tab === "hubs" ? "Delivery centre" : "Pincode") : c.label}{on && <span aria-hidden>{by.desc ? "↓" : "↑"}</span>}
+      <th className={`py-2 font-medium ${cls}`}>
+        <button type="button" onClick={() => setBy(on ? { k, desc: !by.desc } : { k, desc: k !== "place" })} className={`inline-flex items-center gap-1 hover:text-ink ${on ? "text-ink" : ""}`}>
+          {label}{on && <span aria-hidden>{by.desc ? "↓" : "↑"}</span>}
         </button>
       </th>
     );
   };
-  const what = by.k === "rate" ? (by.desc ? "Best delivery first" : "Worst delivery first") : `Sorted by ${(R_COLS.find((c) => c.k === by.k)?.label || (tab === "hubs" ? "delivery centre" : "pincode")).toLowerCase()}`;
   return (
     <section className="panel overflow-hidden">
       <div className="flex flex-wrap items-center justify-between gap-3 px-5 pb-2 pt-4">
         <div>
           <h2 className="text-[15px] font-semibold">Delivery report card</h2>
-          <p className="text-[12px] text-ink-soft">Your last 90 days by {tab === "hubs" ? "delivery centre" : "pincode"}, next to every Growpefy store's result on the same courier. {what}; tap a column to sort.</p>
+          <p className="text-[12px] text-ink-soft">Your last 90 days by {t.col.toLowerCase()}, next to every Growpefy store's result on the same courier. {by.k === "rate" ? (by.desc ? "Best delivery first" : "Worst delivery first") : "Tap Delivered to sort by delivery"}; any column sorts.</p>
         </div>
-        <div className="inline-flex rounded-lg bg-black/[.05] p-0.5 text-[12.5px] font-semibold">
-          {(["hubs", "pins"] as const).map((t) => <button key={t} type="button" onClick={() => { setTab(t); setAll(false); }} className={`rounded-md px-3 py-1 ${tab === t ? "bg-white shadow-sm" : "text-ink-soft"}`}>{t === "hubs" ? "Delivery centres" : "Pincodes"}</button>)}
+        <div className="inline-flex flex-wrap rounded-lg bg-black/[.05] p-0.5 text-[12.5px] font-semibold">
+          {R_TABS.map((x) => <button key={x.k} type="button" onClick={() => { setTab(x.k); setAll(false); }} className={`rounded-md px-3 py-1 ${tab === x.k ? "bg-white shadow-sm" : "text-ink-soft"}`}>{x.label}</button>)}
         </div>
       </div>
       <div className="overflow-x-auto">
-        <table className="w-full min-w-[820px] text-[12.5px]">
+        <table className="w-full min-w-[640px] text-[12.5px]">
           <thead><tr className="border-y border-rule bg-[#fafafa] text-left text-[11.5px] text-ink-soft">
-            {R_COLS.slice(0, 3).map(head)}<th className="px-3 py-2 font-medium">Courier</th>{R_COLS.slice(3).map(head)}
+            {head("place", t.col, "px-5")}<th className="px-3 py-2 font-medium">Courier</th>
+            {head("total", "Shipments", "px-3 text-right")}{head("rate", "Delivered", "px-3 text-right")}{head("rto", "RTO", "px-3 text-right")}
+            {head("days", "Avg days", "px-3 text-right")}{head("net", "All stores", "px-5 text-right")}
           </tr></thead>
           <tbody className="divide-y divide-rule">
-            {shown.map((r) => r && (
+            {shown.map((r) => (
               <tr key={`${r.courier}-${r.key}`}>
-                <td className="px-5 py-2 font-medium">{tab === "hubs" ? r.key.replace(/_/g, " ") : r.key}</td>
-                <td className="px-3">{r.city ?? "—"}</td>
-                <td className="px-3 text-ink-soft">{r.state ?? "—"}</td>
+                <td className="px-5 py-2"><span className="font-medium">{tab === "hubs" ? r.key.replace(/_/g, " ") : r.key}</span>{(tab === "pins" || tab === "hubs") && r.city && <span className="ml-1.5 text-ink-faint">{r.city}</span>}{tab === "cities" && r.state && <span className="ml-1.5 text-ink-faint">{r.state}</span>}</td>
                 <td className="px-3">{r.courier}</td>
                 <td className="num px-3 text-right">{r.total}</td>
                 <td className={`num px-3 text-right font-medium ${r.rate < 40 ? "text-[#b42318]" : r.rate < 55 ? "text-[#b54708]" : "text-[#067647]"}`}>{r.rate}%</td>

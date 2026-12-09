@@ -45,6 +45,26 @@ async function network() {
   return net!;
 }
 
+/** Every Growpefy store's results by city and by state, per courier (180 days, cached 6 hours). */
+let places: { at: number; city: Map<string, Stat>; state: Map<string, Stat> } | null = null;
+async function networkPlaces() {
+  if (places && Date.now() - places.at < 6 * 3600_000) return places;
+  const rows = await db.select({
+    c: sql<string>`lower(split_part(${orders.courier}, ' ', 1))`, city: sql<string>`lower(trim(${orders.customer}->>'city'))`, state: sql<string>`${orders.customer}->>'state'`,
+    d: sql<number>`count(*) filter (where ${orders.shipStatus} = 'delivered')::int`,
+    r: sql<number>`count(*) filter (where ${orders.shipStatus} in ('rto', 'rto_transit', 'returned'))::int`,
+  }).from(orders).where(and(isNotNull(orders.awb), gt(orders.createdAt, new Date(Date.now() - 180 * 86400_000)), inArray(orders.shipStatus, FINAL)))
+    .groupBy(sql`1`, sql`2`, sql`3`);
+  const city = new Map<string, Stat>(), state = new Map<string, Stat>();
+  for (const x of rows) {
+    const add = (m: Map<string, Stat>, k: string) => { const s = m.get(k) ?? { d: 0, r: 0 }; s.d += x.d; s.r += x.r; m.set(k, s); };
+    if (x.city) add(city, `${x.c}:${x.city}`);
+    if (x.state) add(state, `${x.c}:${x.state}`);
+  }
+  places = { at: Date.now(), city, state };
+  return places;
+}
+
 function areaLevel(s: Stat, min: number): Level | null {
   const n = s.d + s.r;
   if (n < min) return null;
@@ -103,13 +123,17 @@ export async function reportCard(storeId: number) {
     r: sql<number>`count(*) filter (where ${orders.shipStatus} in ('rto', 'rto_transit', 'returned'))::int`,
     days: sql<number | null>`round(avg(extract(epoch from (${orders.deliveredAt} - ${orders.shippedAt})) / 86400) filter (where ${orders.shipStatus} = 'delivered' and ${orders.deliveredAt} is not null and ${orders.shippedAt} is not null)::numeric, 1)::float`,
   };
-  const [hubs, pins, n] = await Promise.all([
+  const [hubs, pins, n, cities, states, np] = await Promise.all([
     // City / state: the most common one among the shipments there
     db.select({ ...cols, k: orders.hub, city: sql<string>`mode() within group (order by initcap(trim(${orders.customer}->>'city')))`, state: sql<string>`mode() within group (order by ${orders.customer}->>'state')` })
       .from(orders).where(and(base, isNotNull(orders.hub))).groupBy(sql`1`, orders.hub),
     db.select({ ...cols, k: sql<string>`${orders.customer}->>'pincode'`, city: sql<string>`mode() within group (order by initcap(trim(${orders.customer}->>'city')))`, state: sql<string>`mode() within group (order by ${orders.customer}->>'state')` })
       .from(orders).where(base).groupBy(sql`1`, sql`${orders.customer}->>'pincode'`),
     network(),
+    db.select({ ...cols, k: sql<string>`mode() within group (order by initcap(trim(${orders.customer}->>'city')))`, n: sql<string>`lower(trim(${orders.customer}->>'city'))`, state: sql<string>`mode() within group (order by ${orders.customer}->>'state')` })
+      .from(orders).where(base).groupBy(sql`1`, sql`lower(trim(${orders.customer}->>'city'))`),
+    db.select({ ...cols, k: sql<string>`${orders.customer}->>'state'` }).from(orders).where(base).groupBy(sql`1`, sql`${orders.customer}->>'state'`),
+    networkPlaces(),
   ]);
   const row = (x: { c: string; k: string; d: number; r: number; days: number | null; city?: string | null; state?: string | null }, netStat?: Stat) => {
     const total = x.d + x.r;
@@ -125,5 +149,7 @@ export async function reportCard(storeId: number) {
   return {
     hubs: sort(hubs.filter((h) => h.k).map((h) => row({ ...h, k: h.k! }, n.hub.get(`${h.c}:${h.k}`)))).slice(0, 500),
     pins: sort(pins.filter((p) => p.k).map((p) => row(p, n.pin.get(`${p.c}:${p.k}`)))).slice(0, 500),
+    cities: sort(cities.filter((c) => c.k && c.n).map((c) => row({ ...c, city: null }, np.city.get(`${c.c}:${c.n}`)))).slice(0, 500),
+    states: sort(states.filter((s) => s.k).map((s) => ({ ...row(s, np.state.get(`${s.c}:${s.k}`)), key: s.k.length <= 3 ? stateName(s.k) || s.k : s.k, state: null }))).slice(0, 500),
   };
 }
