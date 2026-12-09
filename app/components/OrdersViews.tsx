@@ -178,10 +178,13 @@ function OrdersSearchFilter({ filters, products, tags, deliveryOptions, clearAll
   const [params] = useSearchParams();
   const navigate = useNavigate();
   const location = useLocation();
-  useEffect(() => { setQuery(filters.q); }, [filters.q]);
+  // The page reloads while they're still typing: never overwrite the box then (letters got lost: "Bareilly" → "areilly").
+  // Only take the URL's search when the box isn't being typed in (Clear, back button, a link).
+  const box = useRef<HTMLInputElement>(null);
+  useEffect(() => { if (document.activeElement !== box.current) setQuery(filters.q); }, [filters.q]);
   useEffect(() => {
-    if (query === filters.q) return;
-    const timer = setTimeout(() => { const p = new URLSearchParams(params); query ? p.set("q", query) : p.delete("q"); p.delete("page"); navigate(`${location.pathname}?${p}`, { replace: true, preventScrollReset: true }); }, 350);
+    if (query.trim() === filters.q.trim()) return;
+    const timer = setTimeout(() => { const p = new URLSearchParams(params); query.trim() ? p.set("q", query.trim()) : p.delete("q"); p.delete("page"); navigate(`${location.pathname}?${p}`, { replace: true, preventScrollReset: true }); }, 500);
     return () => clearTimeout(timer);
   }, [query, filters.q, params, navigate, location.pathname]);
   const fields = [
@@ -219,7 +222,7 @@ function OrdersSearchFilter({ filters, products, tags, deliveryOptions, clearAll
     <Form method="get" className="flex min-h-8 min-w-0 items-center gap-2 rounded-lg border border-rule bg-surface px-2.5 focus-within:border-[#626873] focus-within:ring-2 focus-within:ring-black/5" onSubmit={(e) => { e.preventDefault(); const p = new URLSearchParams(params); query ? p.set("q", query) : p.delete("q"); p.delete("page"); navigate(`${location.pathname}?${p}`, { preventScrollReset: true }); }}>
       {[...params.entries()].filter(([k]) => !["q", "page"].includes(k)).map(([k, v], i) => <input key={k + i} type="hidden" name={k} value={v} />)}
       <Icon name="search" className="h-4 w-4 shrink-0 text-ink-faint" />
-      <input type="search" name="q" value={query} onChange={(e) => { setQuery(e.target.value); if (e.target.value) { setOpen(false); setField(null); } }} placeholder="Search order no., phone, name, product, pincode, tag, ₹ amount…" onFocus={() => { if (!query) setOpen(true); }} className="relative z-50 h-8 min-w-0 flex-1 border-0 bg-transparent text-[12.5px] text-ink outline-none placeholder:text-ink-faint" aria-label="Search and filter orders" />
+      <input ref={box} type="search" name="q" value={query} autoComplete="off" autoCorrect="off" spellCheck={false} enterKeyHint="search" onChange={(e) => { setQuery(e.target.value); if (e.target.value) { setOpen(false); setField(null); } }} placeholder="Search order no., phone, name, product, pincode, tag, ₹ amount…" onFocus={() => { if (!query) setOpen(true); }} className="relative z-50 h-8 min-w-0 flex-1 border-0 bg-transparent text-[12.5px] text-ink outline-none placeholder:text-ink-faint" aria-label="Search and filter orders" />
       {!!active.length && <span className="hidden items-center gap-1 lg:flex">{active.map(([k, label]) => { const summary = `${label} ${params.get(`${k}_not`) === "1" ? "is not" : "is"} ${valueLabel(k, params.get(k) ?? "")}`; return <button type="button" key={k} onClick={() => clearOne(k)} className="inline-flex max-w-40 items-center gap-1 rounded-md bg-paper-sunk px-1.5 py-0.5 text-[11px] text-ink" title={summary}><span className="truncate">{summary}</span><Icon name="close" className="h-3 w-3 shrink-0" /></button>; })}</span>}
       {(activeCount > 0 || filters.q) && <Link to={clearAll} preventScrollReset className="whitespace-nowrap text-[11px] font-medium text-ink-soft hover:text-ink">Clear</Link>}
     </Form>
