@@ -33,7 +33,12 @@ const catCache = new Map<number, Cat>();
 async function catalogText(store: Store) {
   const hit = catCache.get(store.id);
   if (hit && Date.now() - hit.at < 5 * 60_000) return hit.text;
-  const items = await db.select().from(catalogItems).where(and(eq(catalogItems.storeId, store.id), eq(catalogItems.status, "active"))).orderBy(desc(catalogItems.createdAt)).limit(60);
+  // Best sellers of the last 60 days first, then the newest (a big catalogue can't all fit)
+  const all = await db.select().from(catalogItems).where(and(eq(catalogItems.storeId, store.id), eq(catalogItems.status, "active"))).orderBy(desc(catalogItems.createdAt)).limit(300);
+  const sold = await db.execute<{ pid: string; n: number }>(sql`select l->>'productId' as pid, sum((l->>'quantity')::int)::int as n from orders o, jsonb_array_elements(o.items) l
+    where o.store_id = ${store.id} and o.created_at > now() - interval '60 days' group by 1`).then((r) => r as unknown as { pid: string; n: number }[]).catch(() => []);
+  const n = new Map(sold.map((r) => [r.pid, Number(r.n)]));
+  const items = all.map((i, k) => ({ i, k, s: n.get(`${GP_PREFIX}${i.id}`) ?? 0 })).sort((a, b) => b.s - a.s || a.k - b.k).slice(0, 45).map((x) => x.i);
   const vars = items.length ? await db.select().from(catalogVariants).where(inArray(catalogVariants.itemId, items.map((i) => i.id))).orderBy(asc(catalogVariants.position)) : [];
   const text = items.map((i) => {
     const ex = (i.extra ?? {}) as { site?: { subtitle?: string; usp?: string[]; specs?: { label: string; value: string }[]; faqs?: { q: string; a: string }[] } };
