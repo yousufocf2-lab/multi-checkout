@@ -120,8 +120,8 @@ const TOOLS = [
       properties: {
         order: { type: "string", description: "Order number from THIS CUSTOMER'S ORDERS (optional if only one is with the courier)" },
         kind: { type: "string", enum: ["no_call", "not_delivered", "fake_ndr", "wants_today", "address", "delay", "wants_cancel", "reschedule", "stop_rto", "other"] },
-        summary: { type: "string", description: "One or two lines for the delivery manager (Hinglish ok): what happened, in the customer's words" },
-        wants: { type: "string", description: "What the customer wants, short (e.g. 'delivery today, rider must call first')" },
+        summary: { type: "string", description: "One or two short lines for the delivery manager in simple Hindi written in Latin letters (Hinglish, e.g. 'Customer keh raha hai ki wo ghar par hi tha, koi call nahi aaya'): what happened, in the customer's words" },
+        wants: { type: "string", description: "What the customer wants, short, in Hinglish (e.g. 'aaj hi delivery, rider pehle call kare')" },
         angry: { type: "boolean" },
         ticket: { type: "string", description: "The complaint to the courier company in professional, polite English, 2–5 sentences: what the customer reports (facts only, with the date), that their phone is reachable, and the exact request (e.g. 'Please instruct the delivery agent to call the customer and deliver today; do not mark it undelivered without a genuine attempt'). Don't include AWB, name, phone or address: they're added." },
       },

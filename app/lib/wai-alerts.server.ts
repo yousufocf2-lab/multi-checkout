@@ -36,7 +36,7 @@ async function summarise(store: Store, o: { id: string; name: string | null; wc:
       headers: { "x-api-key": process.env.ANTHROPIC_API_KEY!, "anthropic-version": "2023-06-01", "content-type": "application/json" },
       body: JSON.stringify({
         model: aiModel(), max_tokens: 160,
-        system: `You brief the delivery manager of an Indian online store. A parcel ${o.wc.kind === "rto" ? "is going back to us (RTO)" : "failed delivery (NDR)"}; the courier marked: "${courierSaid(o.wc.reason) || "no reason"}". From the WhatsApp chat below, write ONE or TWO short English lines: what the customer says really happened / wants (when they are available, address detail, whether they still want it) and what Wai told them or did. Plain text, no names of staff, no greeting.`,
+        system: `You brief the delivery manager of an Indian online store. A parcel ${o.wc.kind === "rto" ? "is going back to us (RTO)" : "failed delivery (NDR)"}; the courier marked: "${courierSaid(o.wc.reason) || "no reason"}". From the WhatsApp chat below, write ONE or TWO short lines in simple Hindi written in Latin letters (Hinglish, like "Customer keh raha hai ki wo ghar par tha, kal 11 baje ke baad delivery chahiye. Wai ne bataya ki delivery manager courier se baat karenge."): what the customer says really happened / wants (when they are available, address detail, whether they still want it) and what Wai told them or did. Plain text, no names of staff, no greeting.`,
         messages: [{ role: "user", content: chat }],
       }),
       signal: AbortSignal.timeout(25_000),
@@ -60,7 +60,7 @@ async function summarise(store: Store, o: { id: string; name: string | null; wc:
 
 export type WaiAlert = {
   key: string; kind: "complaint" | "no_reply" | "asked" | "replied" | "not_sent"; about: "ndr" | "rto" | "other";
-  storeId: number; store: string; orderId: string; name: string; customer: string; phone: string; city: string;
+  storeId: number; store: string; orderId: string; orderLink: string; name: string; customer: string; phone: string; city: string;
   said: string; text: string; summary?: string; at: string; chat: string | null; link: string; issueId?: number; ticket?: string[]; late?: boolean;
 };
 
@@ -87,7 +87,7 @@ export async function waiAlerts(viewer: Viewer): Promise<WaiAlert[]> {
     const withIssue = new Set(issues.map((i) => i.orderId));
     for (const i of issues) {
       out.push({
-        key: `i${i.id}`, kind: "complaint", about: "other", storeId: store.id, store: store.name, orderId: i.orderId, name: i.name, customer: i.customer, phone: i.phone, city: i.city,
+        key: `i${i.id}`, kind: "complaint", about: "other", storeId: store.id, store: store.name, orderId: i.orderId, orderLink: `/dashboard/orders/${encodeURIComponent(i.orderId)}`, name: i.name, customer: i.customer, phone: i.phone, city: i.city,
         said: courierSaid(i.ndrReason), text: `${i.kind}: ${i.summary}${i.wants ? ` · Wants: ${i.wants}` : ""}`, at: i.at,
         chat: i.convId ? `${base}/inbox?c=${i.convId}` : null, link: `${base}/calls?mode=alerts`, issueId: i.id, ticket: i.ticket, late: i.late,
       });
@@ -116,7 +116,7 @@ export async function waiAlerts(viewer: Viewer): Promise<WaiAlert[]> {
         : kind === "replied" ? (o.wc.summary ? "The customer replied:" : "The customer replied. Summary coming…")
         : about === "rto" ? "Wai asked if they still want it. Waiting for their reply." : "Wai told them what the delivery boy said and asked if it's true. Waiting for their reply.";
       out.push({
-        key: `o${o.id}`, kind, about, storeId: store.id, store: store.name, orderId: o.id, name: nameOf(o), customer: [o.customer.firstName, o.customer.lastName].filter(Boolean).join(" "),
+        key: `o${o.id}`, kind, about, storeId: store.id, store: store.name, orderId: o.id, orderLink: `/dashboard/orders/${encodeURIComponent(o.id)}`, name: nameOf(o), customer: [o.customer.firstName, o.customer.lastName].filter(Boolean).join(" "),
         phone, city: o.customer.city ?? "", said, text, ...(replied && o.wc.summary ? { summary: o.wc.summary } : {}), at: o.wc.at, chat: conv ? `${base}/inbox?c=${conv.id}` : null, link: `${base}/calls?mode=alerts`,
       });
     }

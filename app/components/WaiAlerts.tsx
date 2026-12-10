@@ -10,7 +10,7 @@ import { WaiLogo } from "./Wai";
 
 type A = {
   key: string; kind: "complaint" | "no_reply" | "asked" | "replied" | "not_sent"; about: "ndr" | "rto" | "other";
-  storeId: number; store: string; orderId: string; name: string; customer: string; phone: string; city: string;
+  storeId: number; store: string; orderId: string; orderLink: string; name: string; customer: string; phone: string; city: string;
   said: string; text: string; summary?: string; at: string; chat: string | null; link: string; issueId?: number; ticket?: string[]; late?: boolean;
 };
 type Due = { id: string; kind?: "confirm" | "ofd"; name: string; customer: string; city: string; total: number; cod: boolean; followUpAt: string; note: string; items: string; link: string };
@@ -57,7 +57,8 @@ export function WaiAlerts({ followUps = true }: { followUps?: boolean }) {
   const [items, setItems] = useState<A[]>([]);
   const [due, setDue] = useState<Due[]>([]);
   const [open, setOpen] = useState(false);
-  const [tab, setTab] = useState<Tab>("follow");
+  const [tab, setTab] = useState<Tab>("delivery");
+  const [opened, setOpened] = useState<Set<string>>(new Set()); // ticket parts read in full
   const [bump, setBump] = useState(0);
   const [msg, setMsg] = useState<string | null>(null);
   const [copied, setCopied] = useState<string | null>(null);
@@ -131,8 +132,8 @@ export function WaiAlerts({ followUps = true }: { followUps?: boolean }) {
 
   const urgent = dueList.length + items.filter((a) => a.kind === "complaint" || a.kind === "no_reply" || a.kind === "not_sent").length;
   const tabs: { id: Tab; label: string; n: number }[] = [
+    ...(items.length ? [{ id: "delivery" as const, label: "OFD/NDR", n: items.length }] : []),
     ...(dueList.length ? [{ id: "follow" as const, label: "Follow-ups", n: dueList.length }] : []),
-    ...(items.length ? [{ id: "delivery" as const, label: "Deliveries", n: items.length }] : []),
   ];
 
   return (
@@ -233,20 +234,31 @@ export function WaiAlerts({ followUps = true }: { followUps?: boolean }) {
                       {a.late && <span className="rounded-full bg-[#d92d20] px-2 py-0.5 text-[10.5px] font-bold text-white">LATE</span>}
                       <span className="ml-auto shrink-0 text-[11px] text-ink-faint">{ago(a.at)}</span>
                     </div>
-                    <p className="mt-1.5 text-[13.5px] font-semibold">{a.name.replace(/^#/, "")} · {a.customer || "Customer"}<span className="font-normal text-ink-faint"> · {a.city}</span></p>
+                    <p className="mt-1.5 text-[13.5px] font-semibold">
+                      <Link to={a.orderLink} onClick={() => setOpen(false)} className="underline-offset-2 hover:text-pine hover:underline">{a.name.replace(/^#/, "")}</Link> · {a.customer || "Customer"}<span className="font-normal text-ink-faint"> · {a.city}</span>
+                    </p>
                     {a.said && <p className="text-[12.5px] text-ink-soft">Courier marked: <b className="text-ink">{a.said}</b></p>}
                     <p className="mt-0.5 text-[12.5px]">{a.text}</p>
                     {a.summary && <p className="mt-1 rounded-lg bg-[#eff8ff] px-2.5 py-1.5 text-[12.5px] text-[#1e3a5f]">💬 {a.summary}</p>}
                     {a.ticket && a.ticket.length > 0 && (
                       <div className="mt-2 space-y-1.5">
-                        {a.ticket.map((t, i) => (
-                          <div key={i} className="rounded-lg bg-[#f6f6f7] p-2 text-[12px]">
-                            <p className="whitespace-pre-wrap">{t}</p>
-                            <button type="button" onClick={() => copyPart(a, t, i)} className="mt-1.5 inline-flex h-7 items-center gap-1 rounded-md bg-[#0e1714] px-2.5 text-[11.5px] font-semibold text-white">
-                              <Icon name={copied === `${a.key}-${i}` ? "check" : "copy"} className="h-3.5 w-3.5" />{copied === `${a.key}-${i}` ? "Copied" : a.ticket!.length > 1 ? `Copy part ${i + 1}` : "Copy ticket"}
-                            </button>
-                          </div>
-                        ))}
+                        <p className="text-[11px] font-semibold uppercase tracking-wide text-ink-faint">Courier ticket{a.ticket.length > 1 ? ` · ${a.ticket.length} parts` : ""}</p>
+                        {a.ticket.map((t, i) => {
+                          const k = `${a.key}-${i}`, full = opened.has(k);
+                          return (
+                            <div key={i} className="flex items-start gap-2 rounded-lg bg-[#f6f6f7] p-2 text-[12px]">
+                              <div className="min-w-0 flex-1">
+                                <p className={full ? "whitespace-pre-wrap" : "truncate"}>{t}</p>
+                                <button type="button" onClick={() => setOpened((x) => { const n = new Set(x); if (full) n.delete(k); else n.add(k); return n; })}
+                                  className="mt-0.5 text-[11.5px] font-semibold text-pine hover:underline">{full ? "Show less" : "Read more"}</button>
+                              </div>
+                              <button type="button" onClick={() => copyPart(a, t, i)} title={a.ticket!.length > 1 ? `Copy part ${i + 1}` : "Copy ticket"}
+                                className="inline-flex h-7 shrink-0 items-center gap-1 rounded-md bg-[#0e1714] px-2.5 text-[11.5px] font-semibold text-white">
+                                <Icon name={copied === k ? "check" : "copy"} className="h-3.5 w-3.5" />{copied === k ? "Copied" : a.ticket!.length > 1 ? `Copy ${i + 1}` : "Copy"}
+                              </button>
+                            </div>
+                          );
+                        })}
                       </div>
                     )}
                     <div className="mt-2 flex flex-wrap gap-1.5">
