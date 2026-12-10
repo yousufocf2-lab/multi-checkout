@@ -372,6 +372,7 @@ function Thread({ d, onBack, onInfo, showInfo }: { d: D; onBack: () => void; onI
         <button type="button" onClick={onInfo} title="Customer details" aria-label="Customer details" aria-pressed={showInfo}
           className={`grid h-9 w-9 place-items-center rounded-lg transition ${showInfo ? "xl:bg-pine-tint xl:text-pine" : ""} text-ink-soft hover:bg-paper hover:text-ink`}><Icon name="user" className="h-[18px] w-[18px]" /></button>
       </header>
+      <OrderStrip orders={a.orders} onOpen={onInfo} />
       {d.waiOn && (a.blocked ? (
         <div className="flex shrink-0 flex-wrap items-center gap-3 border-b border-rule bg-paper px-4 py-2">
           <img src="/wai-96.png" alt="" className="h-5 w-5 rounded-md opacity-60" />
@@ -500,19 +501,42 @@ function Thread({ d, onBack, onInfo, showInfo }: { d: D; onBack: () => void; onI
   );
 }
 
+/** Colour of an order's status pill. */
+function orderTone(o: { state: string; ship: string | null }) {
+  if (o.state === "Cancelled" || o.ship === "cancelled") return "bg-red-50 text-bad";
+  if (o.ship === "delivered") return "bg-emerald-50 text-good";
+  if (o.ship === "rto" || o.ship === "rto_transit" || o.ship === "returned") return "bg-red-50 text-bad";
+  if (o.ship === "ndr") return "bg-orange-50 text-orange-800";
+  if (o.ship === "out_for_delivery") return "bg-violet-50 text-violet-800";
+  if (o.ship) return "bg-sky-50 text-sky-800";
+  return o.state === "Paid" ? "bg-emerald-50 text-good" : "bg-amber-50 text-amber-800";
+}
+
+/** Phones and tablets: the customer's orders in one thin, scrollable row under the chat header (tap → full details). */
+function OrderStrip({ orders, onOpen }: { orders: { id: string; name: string; total: number; state: string; ship: string | null }[]; onOpen: () => void }) {
+  const delivered = orders.filter((o) => o.ship === "delivered").length;
+  const rto = orders.filter((o) => o.ship === "rto" || o.ship === "rto_transit" || o.ship === "returned").length;
+  return (
+    <button type="button" onClick={onOpen} aria-label="Customer's orders"
+      className="scroll-thin flex shrink-0 items-center gap-1.5 overflow-x-auto border-b border-rule bg-surface px-3 py-1.5 text-left xl:hidden">
+      <span className="shrink-0 text-[11.5px] font-semibold text-ink-soft">
+        {orders.length ? `${orders.length}${orders.length === 10 ? "+" : ""} order${orders.length === 1 ? "" : "s"}` : "No orders yet"}
+        {delivered > 0 && <span className="text-good"> · {delivered} delivered</span>}{rto > 0 && <span className="text-bad"> · {rto} RTO</span>}
+      </span>
+      {orders.slice(0, 4).map((o) => (
+        <span key={o.id} className={`num shrink-0 whitespace-nowrap rounded-full px-2 py-0.5 text-[11px] font-semibold ${orderTone(o)}`}>
+          {o.name} · {rupees(o.total)} · {o.state}
+        </span>
+      ))}
+    </button>
+  );
+}
+
 function Details({ d, sheet }: { d: D; sheet?: boolean }) {
   const a = d.active!;
   const [copied, setCopied] = useState(false);
   const spent = a.orders.filter((o) => o.state !== "Cancelled").reduce((s, o) => s + o.total, 0);
-  const tone = (o: { state: string; ship: string | null }) => {
-    if (o.state === "Cancelled" || o.ship === "cancelled") return "bg-red-50 text-bad";
-    if (o.ship === "delivered") return "bg-emerald-50 text-good";
-    if (o.ship === "rto" || o.ship === "rto_transit" || o.ship === "returned") return "bg-red-50 text-bad";
-    if (o.ship === "ndr") return "bg-orange-50 text-orange-800";
-    if (o.ship === "out_for_delivery") return "bg-violet-50 text-violet-800";
-    if (o.ship) return "bg-sky-50 text-sky-800";
-    return o.state === "Paid" ? "bg-emerald-50 text-good" : "bg-amber-50 text-amber-800";
-  };
+  const tone = orderTone;
   const delivered = a.orders.filter((o) => o.ship === "delivered").length;
   const rto = a.orders.filter((o) => o.ship === "rto" || o.ship === "rto_transit" || o.ship === "returned").length;
   return (

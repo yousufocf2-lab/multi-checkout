@@ -11,6 +11,7 @@
 import { and, desc, eq, gte, inArray, isNotNull, isNull, lt, sql } from "drizzle-orm";
 import { db, orderCallEvents, orders, stores, waConversations, waMessages, type ConvAi, type Order, type Store, type WaiCall } from "~/db.server";
 import { aiModel, aiReady } from "./ai.server";
+import { deliveryWindow } from "./delivery-window";
 import { logOutbound, sendGrowpefy, sendReply, windowOpen } from "./inbox.server";
 import { pushToPeople } from "./push.server";
 import { waApproved } from "./rto.server";
@@ -141,37 +142,125 @@ async function openUnconfirmed(store: Store, phone: string) {
 export const needsConfirm = (o: Pick<Order, "status" | "cancelledAt" | "awb" | "courierRef" | "callStatus" | "paymentMethod">) =>
   o.status === "cod_placed" && !o.cancelledAt && !o.awb && !o.courierRef && (o.callStatus == null || o.callStatus === "follow_up" || o.callStatus === "wai");
 
+async function setConfirmAsk(convId: number, confirmAsk: ConvAi["confirmAsk"]) {
+  await db.update(waConversations).set({ ai: sql`coalesce(${waConversations.ai}, '{}'::jsonb) || ${JSON.stringify({ confirmAsk })}::jsonb` }).where(eq(waConversations.id, convId));
+}
+
+/** Too short to deliver to (e.g. just a town name): Wai asks for the full address before confirming. */
+export function addressTooShort(o: Pick<Order, "customer">) {
+  const line = [o.customer?.address1, o.customer?.address2].filter(Boolean).join(" ").replace(/\s+/g, " ").trim();
+  const words = line.split(/[\s,]+/).filter((w) => w.length > 1).length;
+  return line.length < 20 || words < 3;
+}
+
+const inr = (paise: number) => `₹${Math.round(paise / 100).toLocaleString("en-IN")}`;
+
+/** The order summary Wai sends before confirming: product, price, the expected date, and the question (in bold). */
+export function confirmAskText(o: Order) {
+  const { min, max } = deliveryWindow(o.customer);
+  const by = new Date(Date.now() + IST + (max + 1) * 86400_000);
+  const date = by.toLocaleDateString("en-IN", { timeZone: "UTC", weekday: "short", day: "numeric", month: "short" });
+  const items = o.items.map((l) => `• ${l.title.split("|")[0].trim()}${l.variantTitle ? ` (${l.variantTitle})` : ""}${l.quantity > 1 ? ` × ${l.quantity}` : ""}`).join("\n");
+  const pay = o.paymentMethod === "cod" ? "Cash on Delivery, parcel milne par dena hai" : "Online paid";
+  return `Ji sir 🙏 Aapka order ye raha:
+${items}
+Total: *${inr(o.total)}* (${pay})
+
+Delivery: ship hone ke baad ${min}–${max} din, yaani lagbhag *${date}* tak aapke paas pahunch jayega.
+Zyadatar parcel is date se pehle hi pahunch jaate hain. Kabhi-kabhi thoda zyada samay lag sakta hai, par aisa bahut kam hota hai.
+
+*Sir, to kya main ye order confirm karke ship kar sakta hun?*`;
+}
+
+const ADDRESS_ASK = (o: Order) => `Ji sir 🙏 Aapka order ${nameOf(o)} bhejne ke liye humein aapka poora address chahiye, taaki parcel aaram se aap tak pahunch sake.
+
+Kripya ye likh dijiye: *makaan number, gali / mohalla, area aur koi paas ka landmark* (jaise mandir, school, dukaan).`;
+
+/** Just "ok" (not a clear yes). */
+const isOk = (t: string) => /^(ok+|okay|okey|oky|k+|ok+ (sir|ji|bhai|hai|h))$/i.test(t.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim());
+
+/** Sends the summary (or the address request) in the open chat and remembers it. */
+async function sendAsk(store: Store, convId: number, o: Order, stage: "ask" | "addr") {
+  const r = await sendReply(store, convId, stage === "addr" ? ADDRESS_ASK(o) : confirmAskText(o), WAI);
+  if (r.ok) await setConfirmAsk(convId, { orderId: o.id, at: new Date().toISOString(), stage });
+  return r;
+}
+
 /**
- * Wai's tool: the customer clearly wants their order. Only on what they TYPED (a button tap can be a mistake), and only
- * when they really talked: at least 2 typed messages, or a typed reply to Wai's own message about this order.
+ * Wai's tool: the customer wants their order. Before confirming, Wai always sends the order summary (price, expected
+ * date) with "Sir, to kya main ye order confirm karke ship kar sakta hun?". A typed yes then confirms it. A plain
+ * "OK" gets one "OK se matlab confirm?"; a second "OK" leaves it to the caller. A too-short address is asked first.
+ * A button tap never confirms.
  */
 export async function confirmForCustomer(store: Store, conv: { id: number; phone: string; ai: ConvAi | null }, num: string, why: string) {
   const rows = await openUnconfirmed(store, conv.phone);
   const n = num.replace(/[^0-9A-Za-z]/g, "");
   const o = n ? rows.find((x) => (x.shopifyOrderName ?? "").replace(/[^0-9A-Za-z]/g, "") === n || x.id.slice(-6).toUpperCase() === n.slice(-6).toUpperCase()) : rows[0];
   if (!o) return { error: "No order of this customer is waiting for confirmation (it may already be confirmed or shipped). Just answer them." };
-  const ins = await db.select({ kind: waMessages.kind, body: waMessages.body }).from(waMessages)
-    .where(and(eq(waMessages.conversationId, conv.id), eq(waMessages.direction, "in"), gte(waMessages.createdAt, new Date(Date.now() - 72 * 3600_000))))
-    .orderBy(desc(waMessages.id)).limit(20);
-  if (ins[0]?.kind !== "text") return { error: "Their last message isn't typed (a button tap can be a mistake). Ask them in words whether to confirm the order." };
-  const typed = ins.filter((m) => m.kind === "text").length;
-  const reached = conv.ai?.reach?.orderId === o.id;
-  if (typed < 2 && !reached) return { error: "Ask them once: 'Kya main aapka order confirm kar dun? Confirm hote hi ship ho jayega.' Confirm only on their typed yes." };
+  const [last] = await db.select({ kind: waMessages.kind, body: waMessages.body }).from(waMessages)
+    .where(and(eq(waMessages.conversationId, conv.id), eq(waMessages.direction, "in"))).orderBy(desc(waMessages.id)).limit(1);
+  if (last?.kind !== "text") return { error: "Their last message isn't typed (a button tap can be a mistake). Ask them in words whether to confirm the order." };
+  const ask = conv.ai?.confirmAsk?.orderId === o.id && Date.now() - Date.parse(conv.ai.confirmAsk.at) < 72 * 3600_000 ? conv.ai.confirmAsk : null;
+  if (ask?.toCaller) return { error: "Don't confirm: our executive will call them. Tell them in one line that our team will call shortly to confirm." };
+  if (addressTooShort(o)) {
+    if (ask?.stage === "addr") return { error: "Their address is still too short. If they just gave it, call address_change with the full address first, then confirm_order again. Otherwise ask again for house number, gali/mohalla, area and a landmark." };
+    const r = await sendAsk(store, conv.id, o, "addr");
+    return r.ok ? { sent: true, tell: "The request for their full address was just sent. Reply with exactly [[quiet]]." } : { error: r.error ?? "Couldn't send" };
+  }
+  if (!ask || ask.stage !== "ask") {
+    const r = await sendAsk(store, conv.id, o, "ask");
+    return r.ok ? { sent: true, tell: "The order summary and the question 'confirm karke ship kar sakta hun?' were just sent. Reply with exactly [[quiet]]." } : { error: r.error ?? "Couldn't send" };
+  }
+  if (isOk(last.body)) {
+    if (!ask.okAsked) {
+      await setConfirmAsk(conv.id, { ...ask, okAsked: true });
+      return { error: "They only wrote OK. Don't confirm yet. Ask exactly: 'Sir, kya *OK* se aapka matlab hai ki main aapka order confirm karke ship kar doon? Kripya *Haan* ya *Nahi* likh dijiye 🙏'" };
+    }
+    await setConfirmAsk(conv.id, { ...ask, toCaller: true });
+    return { error: "They wrote OK again. Don't confirm. Tell them in one line that our team will call them shortly to confirm the order." };
+  }
   const now = new Date();
   const tags = [...new Set([...(o.manualTags ?? []), WAI_TAG])];
   const wc = o.waiCall && o.callStatus === "wai" ? { ...o.waiCall, outcome: "confirmed" as const, repliedAt: now.toISOString() } : o.waiCall;
+  // Wai's own confirmation: off every caller's list, and not in any caller's orders or incentive (assignedTo / callBy)
   const [done] = await db.update(orders).set({
     callStatus: "confirmed", callAt: now, callBy: WAI, confirmStatus: "confirmed", followUpAt: null, assignedTo: null, assignedAt: null,
     manualTags: tags, waiCall: wc, updatedAt: now,
-    timeline: sql`${orders.timeline} || ${stamp(`Confirmed by Wai on WhatsApp${why ? `: "${why.slice(0, 160)}"` : ""}`)}::jsonb`,
+    timeline: sql`${orders.timeline} || ${stamp(`Confirmed by Wai on WhatsApp: "${(why || last.body).slice(0, 160)}"`)}::jsonb`,
   }).where(and(eq(orders.id, o.id), eq(orders.storeId, store.id), isNull(orders.cancelledAt), isNull(orders.awb))).returning({ id: orders.id });
   if (!done) return { error: "Couldn't confirm it (it changed meanwhile). Just answer them." };
   await db.update(orderCallEvents).set({ resolvedAt: now }).where(and(eq(orderCallEvents.storeId, store.id), eq(orderCallEvents.orderId, o.id), eq(orderCallEvents.kind, "skip"), isNull(orderCallEvents.resolvedAt)));
   if (o.standInFor) await import("./cod.server").then((m) => m.recordOrderForCod(store.id, o.customer.phone, "cod")).catch(() => {});
+  await setConfirmAsk(conv.id, null);
   if (conv.ai?.reach) await setReach(conv.id, null);
   void import("./auto-ship.server").then((m) => m.shipNowIfReady(store.id, o.id)).catch((e) => console.error("[wai-calls] ship", e));
   console.log(`[wai-calls] store ${store.id}: Wai confirmed ${nameOf(o)}`);
-  return { confirmed: true, order: nameOf(o), tell: "Thank them warmly in one or two lines: the order is confirmed and will be shipped soon (give the delivery time from ORDERS). No call needed." };
+  return { confirmed: true, order: nameOf(o), tell: "Thank them warmly in one or two lines: the order is confirmed and will be shipped soon. No call needed." };
+}
+
+/**
+ * Catch-up: customers who wrote to us in the last 24 hours (the chat is still open) about an order from the last
+ * 3 days that no caller has confirmed yet (not called, or in follow-up / with Wai), where Wai hasn't asked yet:
+ * Wai sends the summary and the confirm question (or asks for the full address first).
+ */
+async function catchUp(store: Store, now: Date) {
+  const convs = await db.select().from(waConversations).where(and(eq(waConversations.storeId, store.id), gte(waConversations.lastInboundAt, new Date(now.getTime() - 23 * 3600_000)))).limit(200);
+  let sent = 0;
+  for (const c of convs) {
+    if (sent >= 15) break;
+    const ai = c.ai;
+    if (ai?.blocked || (ai?.handoff && !ai.handoff.soft)) continue;
+    if (c.line === "own" ? !ownConnected(store.waOwn) : !waApproved(store)) continue;
+    const o = (await openUnconfirmed(store, c.phone)).find((x) => x.status === "cod_placed" && x.createdAt.getTime() > now.getTime() - 3 * 86400_000);
+    if (!o || ai?.confirmAsk?.orderId === o.id) continue;
+    // They typed something after placing it, and no person from the team replied in the last 6 hours
+    const recent = await db.select({ dir: waMessages.direction, kind: waMessages.kind, by: waMessages.sentBy, at: waMessages.createdAt }).from(waMessages)
+      .where(and(eq(waMessages.conversationId, c.id), gte(waMessages.createdAt, o.createdAt))).orderBy(desc(waMessages.id)).limit(40);
+    if (!recent.some((m) => m.dir === "in" && m.kind === "text")) continue;
+    if (recent.some((m) => m.dir === "out" && m.by && m.by !== WAI && m.at.getTime() > now.getTime() - 6 * 3600_000)) continue;
+    const r = await sendAsk(store, c.id, o, addressTooShort(o) ? "addr" : "ask");
+    if (r.ok) { sent++; console.log(`[wai-calls] store ${store.id} order ${nameOf(o)}: catch-up ${addressTooShort(o) ? "address" : "confirm"} question sent`); }
+  }
 }
 
 /** Wai's tool: the customer wants to talk to a person about their order → the caller gets an alert right away. */
@@ -210,6 +299,7 @@ export async function runWaiCalls(now = new Date()) {
 }
 
 async function storePass(store: Store, now: Date) {
+  await catchUp(store, now).catch((e) => console.error(`[wai-calls] catch-up ${store.id}:`, e instanceof Error ? e.message : e));
   const recent = gte(orders.createdAt, new Date(now.getTime() - 30 * 86400_000));
   const base = and(eq(orders.storeId, store.id), recent);
 

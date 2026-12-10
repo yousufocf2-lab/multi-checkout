@@ -100,6 +100,24 @@ export async function requestAddressChange(store: Store, phone: string, convId: 
   if (!Object.keys(change).length) return { error: pin
     ? "Couldn't read an address from their location on the map. Ask them to type the full address (house number, street/area, landmark, pincode)."
     : "Nothing to change yet: there's no location (📍) from them in this chat. Ask them to send their current location (📎 → Location → Send your current location) or type the full new address, then call address_change again." };
+  // Order not confirmed or shipped yet (Wai is getting it ready): Wai writes the fuller address on the order itself
+  if (!o.awb && !o.courierRef && o.status === "cod_placed" && o.callStatus !== "confirmed" && !o.cancelledAt) {
+    const cu = o.customer;
+    const next = { address1: change.address1 ?? cu.address1, address2: change.address2 ?? cu.address2 ?? "", city: change.city ?? cu.city, state: change.state ?? cu.state, pincode: change.pincode ?? cu.pincode };
+    const r = await updateOrderAddress(store, o, {
+      firstName: cu.firstName, lastName: cu.lastName, phone: String(cu.phone ?? "").replace(/\D/g, "").slice(-10), email: cu.email ?? "",
+      address1: next.address1, address2: next.address2, city: next.city, state: next.state, pincode: next.pincode,
+    }, "Wai (customer's message)");
+    if (!("error" in r)) {
+      const now = new Date().toISOString();
+      await db.update(orders).set({
+        manualTags: sql`(select coalesce(jsonb_agg(distinct t), '[]'::jsonb) from jsonb_array_elements_text(${orders.manualTags} || ${JSON.stringify([WAI_ADDRESS_TAG])}::jsonb) t)`,
+        addrRequest: { at: now, status: "done", memberIds: [], convId, text, change, byWai: true, doneAt: now, doneBy: "Wai" },
+      }).where(eq(orders.id, o.id));
+      const full = [next.address1, next.address2, next.city, next.pincode].filter(Boolean).join(", ");
+      return { order: o.shopifyOrderName ?? o.id, changed: true, newAddress: full, tell: "Address saved on the order. If they were about to confirm, call confirm_order now (it sends the summary); otherwise tell them in one line it's updated." };
+    }
+  }
   const [mgrs, caller] = await Promise.all([managersFor(store), callerFor(store, o)]);
   const memberIds = [...new Set([...mgrs, ...(caller ? [caller] : [])])];
   const now = new Date().toISOString();
