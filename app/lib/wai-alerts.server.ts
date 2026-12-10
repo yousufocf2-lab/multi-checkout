@@ -15,6 +15,35 @@ import { aiModel } from "./ai.server";
 import { pushToPeople } from "./push.server";
 import { waMessages, type WaiCall } from "~/db.server";
 
+/** English complaint notes (written before Wai switched to Hinglish): rewritten once in Hinglish. */
+const looksEnglish = (t: string) => / (the|is|and|was|has|not|says|customer is|wants) /i.test(` ${t} `) && !/\b(hai|tha|ki|ke|ka|nahi|chahiye|raha|rahi)\b/i.test(t);
+const translating = new Set<number>();
+async function toHinglish(id: number, summary: string, wants: string) {
+  if (translating.has(id) || !process.env.ANTHROPIC_API_KEY) return;
+  translating.add(id);
+  try {
+    const res = await fetch("https://api.anthropic.com/v1/messages", {
+      method: "POST",
+      headers: { "x-api-key": process.env.ANTHROPIC_API_KEY!, "anthropic-version": "2023-06-01", "content-type": "application/json" },
+      body: JSON.stringify({
+        model: aiModel(), max_tokens: 300,
+        system: "Rewrite both lines in simple Hindi written in Latin letters (Hinglish), short and clear, same meaning. Reply as exactly two lines: first the note, then what the customer wants (or '-' if empty). No labels.",
+        messages: [{ role: "user", content: `${summary}\n${wants || "-"}` }],
+      }),
+      signal: AbortSignal.timeout(25_000),
+    });
+    const j = (await res.json().catch(() => ({}))) as { content?: { type: string; text?: string }[] };
+    const [a, b] = (j.content?.find((x) => x.type === "text")?.text ?? "").trim().split(/\n+/);
+    if (!a) return;
+    const { deliveryIssues } = await import("~/db.server");
+    await db.update(deliveryIssues).set({ summary: a.trim().slice(0, 600), wants: b && b.trim() !== "-" ? b.trim().slice(0, 300) : wants }).where(eq(deliveryIssues.id, id));
+  } catch (e) {
+    console.error("[wai-alerts] hinglish:", e instanceof Error ? e.message : e);
+  } finally {
+    translating.delete(id);
+  }
+}
+
 /** The courier's own words for a failed delivery, as the delivery boy marked it (e.g. "Refused to accept"). */
 const courierSaid = (raw: string | null | undefined) => String(raw ?? "").replace(/\s+/g, " ").trim().slice(0, 120);
 
@@ -86,6 +115,7 @@ export async function waiAlerts(viewer: Viewer): Promise<WaiAlert[]> {
     const issues = await issueBoard(store, me).catch(() => []);
     const withIssue = new Set(issues.map((i) => i.orderId));
     for (const i of issues) {
+      if (looksEnglish(`${i.summary} ${i.wants}`)) void toHinglish(i.id, i.summary, i.wants);
       out.push({
         key: `i${i.id}`, kind: "complaint", about: "other", storeId: store.id, store: store.name, orderId: i.orderId, orderLink: `/dashboard/orders/${encodeURIComponent(i.orderId)}`, name: i.name, customer: i.customer, phone: i.phone, city: i.city,
         said: courierSaid(i.ndrReason), text: `${i.kind}: ${i.summary}${i.wants ? ` · Wants: ${i.wants}` : ""}`, at: i.at,
@@ -109,7 +139,7 @@ export async function waiAlerts(viewer: Viewer): Promise<WaiAlert[]> {
       const kind: WaiAlert["kind"] = !o.wc.sent ? "not_sent" : replied ? "replied" : Date.now() - at > 2 * 3600_000 ? "no_reply" : "asked";
       const said = about === "ndr" ? (o.wc.reason?.startsWith("4 pm") ? "Out for delivery, not delivered by 4 pm" : courierSaid(o.ndrReason) || "No reason given") : `RTO started${o.ndrReason ? ` · last NDR: ${courierSaid(o.ndrReason)}` : ""}`;
       // The customer answered after Wai's message: a short summary for the delivery manager (made once per new reply)
-      if (replied && conv && (!o.wc.summaryAt || Date.parse(o.wc.summaryAt) < conv.lastIn!.getTime()))
+      if (replied && conv && (!o.wc.summaryAt || Date.parse(o.wc.summaryAt) < conv.lastIn!.getTime() || (o.wc.summary && looksEnglish(o.wc.summary))))
         void summarise(store, { id: o.id, name: o.name, wc: o.wc, ofd: o.ofd, customer: [o.customer.firstName, o.customer.lastName].filter(Boolean).join(" ") }, conv.id, conv.lastIn!);
       const text = kind === "not_sent" ? "Wai couldn't message them (WhatsApp chat closed). Please call the customer."
         : kind === "no_reply" ? "No reply to Wai for 2+ hours. Please call the customer."

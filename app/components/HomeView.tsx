@@ -21,14 +21,18 @@ const short = (d: string) => new Date(`${d}T00:00:00Z`).toLocaleDateString("en-I
 const span = (a: string, b: string) => (a === b ? short(a) : `${short(a)} – ${short(b)}`);
 const ratio = (a: number, b: number) => (b ? a / b : null);
 
-type MetricId = "sessions" | "sales" | "orders" | "conversion" | "aov";
+type MetricId = "sessions" | "sales" | "profit" | "orders" | "conversion" | "aov";
+type Profit = { profit: number | null; previous?: number | null; series?: Record<string, number>; prevBy?: Record<string, number>; shipped?: number };
 type Metric = {
   id: MetricId; label: string; tip: string; fmt: (v: number | null) => string; axis: (v: number) => string;
   total: number | null; before: number | null; point: (b: B) => number | null; prevPoint: (b: B) => number | null;
 };
 
-function metrics(d: Data): Metric[] {
+function metrics(d: Data, pr: Profit | null): Metric[] {
   const t = d.totals, p = d.previous;
+  const days = Math.round((Date.parse(`${d.range.until}T00:00:00Z`) - Date.parse(`${d.range.since}T00:00:00Z`)) / 86400_000) + 1;
+  // Same position in the previous period: the hour / day shifted back by the length of the range
+  const prevKey = (k: string) => (k.length >= 10 ? `${addDays(k.slice(0, 10), -days)}${k.slice(10)}` : null);
   const axisInr = (v: number) => (v >= 1e5 ? `₹${(v / 1e5).toFixed(v >= 1e6 ? 0 : 1)}L` : v >= 1000 ? `₹${(v / 1000).toFixed(v >= 1e4 ? 0 : 1)}K` : `₹${Math.round(v)}`);
   const axisNum = (v: number) => (v >= 1000 ? `${(v / 1000).toFixed(1)}K` : String(Math.round(v)));
   return [
@@ -36,6 +40,11 @@ function metrics(d: Data): Metric[] {
       total: t.sessions, before: p?.sessions ?? null, point: (b) => b.sessions, prevPoint: (b) => b.prev?.sessions ?? null },
     { id: "sales", label: "Total sales", tip: "Order value after refunds, all payment methods", fmt: (v) => inr(v), axis: axisInr,
       total: t.revenue, before: p?.revenue ?? null, point: (b) => b.prepaid + b.cod, prevPoint: (b) => b.prev?.revenue ?? null },
+    ...(pr && pr.profit != null ? [{ id: "profit" as const, label: "Profit",
+      tip: `Profit on the orders shipped in these days (as in P&L): delivered value minus product cost, shipping, RTO, packing, ads, team pay and Growpefy charges. ${num(pr.shipped ?? 0)} orders shipped.`,
+      fmt: (v: number | null) => (v == null ? "—" : v < 0 ? `−${inr(-v)}` : inr(v)), axis: axisInr,
+      total: pr.profit, before: pr.previous ?? null,
+      point: (b: B) => pr.series?.[b.key] ?? 0, prevPoint: (b: B) => { const k = prevKey(b.key); return k && pr.prevBy ? pr.prevBy[k] ?? 0 : null; } }] : []),
     { id: "orders", label: "Orders", tip: "Paid and COD orders placed, including ones cancelled later", fmt: (v) => (v == null ? "—" : num(v)), axis: axisNum,
       total: t.orders, before: p?.orders ?? null, point: (b) => b.orders, prevPoint: (b) => b.prev?.orders ?? null },
     { id: "conversion", label: "Conversion rate",
@@ -157,7 +166,17 @@ function MetricChart({ m, buckets, nowLabel, prevLabel }: { m: Metric; buckets: 
 }
 
 function MetricsCard({ data }: { data: Data }) {
-  const list = useMemo(() => metrics(data), [data]);
+  // Profit comes separately (it needs the full P&L), for the same stores and dates as the page
+  const [profit, setProfit] = useState<Profit | null>(null);
+  const qs = typeof window === "undefined" ? "" : window.location.search;
+  useEffect(() => {
+    let live = true;
+    setProfit(null);
+    fetch(`/api/home-profit${qs}`, { credentials: "same-origin", headers: { Accept: "application/json" } })
+      .then((r) => (r.ok ? r.json() : null)).then((j: Profit | null) => { if (live) setProfit(j); }).catch(() => {});
+    return () => { live = false; };
+  }, [qs, data.range.since, data.range.until]);
+  const list = useMemo(() => metrics(data, profit), [data, profit]);
   const [active, setActive] = useState<MetricId>("sales");
   const m = list.find((x) => x.id === active) ?? list[1];
   const r = data.range;
