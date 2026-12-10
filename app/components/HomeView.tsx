@@ -42,7 +42,7 @@ function metrics(d: Data, pr: Profit | null): Metric[] {
       total: t.revenue, before: p?.revenue ?? null, point: (b) => b.prepaid + b.cod, prevPoint: (b) => b.prev?.revenue ?? null },
     ...(pr && pr.profit != null ? [{ id: "profit" as const, label: "Profit",
       tip: `Profit on the orders shipped in these days (as in P&L): delivered value minus product cost, shipping, RTO, packing, ads, team pay and Growpefy charges. ${num(pr.shipped ?? 0)} orders shipped.`,
-      fmt: (v: number | null) => (v == null ? "—" : v < 0 ? `−${inr(-v)}` : inr(v)), axis: axisInr,
+      fmt: (v: number | null) => (v == null ? "—" : v < 0 ? `−${inr(-v)}` : inr(v)), axis: (v: number) => (v < 0 ? `−${axisInr(-v)}` : axisInr(v)),
       total: pr.profit, before: pr.previous ?? null,
       point: (b: B) => pr.series?.[b.key] ?? 0, prevPoint: (b: B) => { const k = prevKey(b.key); return k && pr.prevBy ? pr.prevBy[k] ?? 0 : null; } }] : []),
     { id: "orders", label: "Orders", tip: "Paid and COD orders placed, including ones cancelled later", fmt: (v) => (v == null ? "—" : num(v)), axis: axisNum,
@@ -101,15 +101,20 @@ function MetricChart({ m, buckets, nowLabel, prevLabel }: { m: Metric; buckets: 
   const iw = width - pad.l - pad.r, ih = H - pad.t - pad.b;
   const cur = buckets.map((b) => m.point(b) ?? 0);
   const prev = prevLabel ? buckets.map((b) => m.prevPoint(b)) : [];
-  const max = niceMax(Math.max(0, ...cur, ...prev.map((v) => v ?? 0)));
+  const vals = [...cur, ...prev.map((v) => v ?? 0)];
+  // Profit can go below zero: the scale then runs from a negative floor
+  const low = Math.min(0, ...vals);
+  const max = low < 0 ? Math.max(niceMax(Math.max(0, ...vals)), 0) : niceMax(Math.max(0, ...vals));
+  const min = low < 0 ? -niceMax(-low) : 0;
+  const top = max <= 0 && min < 0 ? 0 : max;
   const n = buckets.length;
   const x = (i: number) => pad.l + (n <= 1 ? iw / 2 : (iw * i) / (n - 1));
-  const y = (v: number) => pad.t + ih - (v / max) * ih;
+  const y = (v: number) => pad.t + ih - ((v - min) / (top - min || 1)) * ih;
   const path = (vals: (number | null)[]) => vals.map((v, i) => `${i ? "L" : "M"}${x(i).toFixed(1)},${y(v ?? 0).toFixed(1)}`).join("");
   const line = path(cur);
   const area = n ? `${line}L${x(n - 1).toFixed(1)},${y(0)}L${x(0).toFixed(1)},${y(0)}Z` : "";
   const every = Math.max(1, Math.ceil(n / Math.max(2, Math.floor(iw / 72))));
-  const ticks = [0, 1 / 3, 2 / 3, 1].map((f) => f * max);
+  const ticks = [0, 1 / 3, 2 / 3, 1].map((f) => min + f * (top - min));
 
   const move = (e: React.MouseEvent<SVGSVGElement>) => {
     const r = e.currentTarget.getBoundingClientRect();
