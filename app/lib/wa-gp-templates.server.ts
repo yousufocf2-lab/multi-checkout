@@ -11,8 +11,8 @@ export const GP_T = {
   // Wai's first message when the chat is closed (24 h): couldn't reach them on a call, wrong number, call-back time, failed delivery, parcel going back
   nudge: "gp_call_missed", wrong: "gp_number_check", reminder: "gp_order_reminder", ndr: "gp_delivery_missed", rto: "gp_order_returning",
 } as const;
-/** Wai's five reach-out templates go to Meta only once the owner has approved their text (then set this to true). */
-export const EXTRA_READY = false;
+/** Wai's five reach-out templates: the owner approved their text (10 Dec 2026), so they go to Meta. */
+export const EXTRA_READY = true;
 const EXTRA_KEYS = ["nudge", "wrong", "reminder", "ndr", "rto"] as const;
 export type ExtraKey = (typeof EXTRA_KEYS)[number];
 const allowed = (key: string) => EXTRA_READY || !(EXTRA_KEYS as readonly string[]).includes(key);
@@ -232,5 +232,19 @@ export async function ensureGpTemplates() {
     if (!base) return;
     const r = await createGpTemplates(waba, base, `${base}/wa/signup-welcome.jpg`);
     console.log(`[gp-templates] ${Object.entries(r).map(([k, v]) => `${k}: ${v}`).join(" · ")}`);
+    // Stores on their own WhatsApp number that already made their templates: add the missing ones (Wai's new ones)
+    const { db, stores } = await import("~/db.server");
+    const { sql } = await import("drizzle-orm");
+    const own = await db.select().from(stores).where(sql`${stores.active} = true and ${stores.waOwn}->>'wabaId' is not null`);
+    for (const st of own) {
+      try {
+        const have = await ownTemplateStatus(st);
+        if (!Object.keys(have).length) continue; // never made them: the store owner does it from WhatsApp settings
+        const site = st.storefrontDomainStatus === "live" && st.storefrontDomain ? `https://${st.storefrontDomain}` : base;
+        const o = await createOwnTemplates(st, site, `${base}/wa/signup-welcome.jpg`);
+        clearOwnApproved(st.id);
+        console.log(`[own-templates] store ${st.id}: ${Object.entries(o).filter(([k]) => !have[k] || have[k].startsWith("REJECTED")).map(([k, v]) => `${k}: ${v}`).join(" · ") || "nothing new"}`);
+      } catch (e) { console.error(`[own-templates] store ${st.id}:`, e instanceof Error ? e.message : e); }
+    }
   } catch (e) { console.error("[gp-templates]", e instanceof Error ? e.message : e); }
 }

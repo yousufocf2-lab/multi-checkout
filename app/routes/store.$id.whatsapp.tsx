@@ -517,7 +517,7 @@ function OrderAlerts({ d }: { d: D }) {
               <span className="min-w-0 flex-1 font-medium">Message templates on your number</span>
               {d.canSettings && <button type="submit" name="intent" value="ownTemplates" formNoValidate className="btn-secondary h-8 px-3 text-[12.5px]">Create all templates</button>}
             </div>
-            <p className="mt-1 text-[11.5px] text-ink-soft">One tap makes all 8 message templates on your WhatsApp account: the 5 order alerts, the Confirm / Cancel ask after an order, the order-permission ask and the abandoned-checkout Place order message. Meta reviews them, usually within minutes. Each message goes from your number as soon as its template is approved (until then, from Growpefy's).</p>
+            <p className="mt-1 text-[11.5px] text-ink-soft">One tap makes all 13 message templates on your WhatsApp account: the 5 order alerts, the Confirm / Cancel ask after an order, the order-permission ask, the abandoned-checkout Place order message, and Wai's 5 messages (call not answered, wrong number, follow-up reminder, failed delivery, parcel going back). Meta reviews them, usually within minutes. Each message goes from your number as soon as its template is approved (until then, from Growpefy's).</p>
             {d.templates && (d.templates.error
               ? <p className="mt-1 text-[11.5px] text-bad">{d.templates.error}</p>
               : <ul className="mt-1.5 flex flex-wrap gap-1.5">{["fp_order_confirm_ask", "fp_order_confirmed", "fp_order_shipped", "fp_order_in_city", "fp_out_for_delivery", "fp_ofd_check", "fp_order_permission", "fp_cart_recover"].map((n) => (
