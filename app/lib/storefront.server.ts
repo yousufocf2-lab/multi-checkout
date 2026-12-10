@@ -221,7 +221,12 @@ export async function renderPage(theme: string, template: string, scope: Record<
     renderList(theme, groups.header, "header", full, data, editor),
     renderList(theme, groups.footer, "footer", full, data, editor),
   ]);
-  return engineFor(theme).renderFile("layout/theme", { ...full, content_for_layout: content, content_for_header_group: head, content_for_footer_group: foot });
+  const out = String(await engineFor(theme).renderFile("layout/theme", { ...full, content_for_layout: content, content_for_header_group: head, content_for_footer_group: foot }));
+  // Website assistant (super admin turns it on per store): the chat bubble, loaded after the page
+  const bot = editor ? null : (scope.shop as { site_bot?: number | null } | undefined)?.site_bot;
+  if (!bot) return out;
+  const tag = `<script src="${(process.env.APP_URL || "https://growpefy.com").replace(/\/$/, "")}/bot/site.js?v=1" data-store="${bot}" defer></script>`;
+  return out.includes("</body>") ? out.replace(/<\/body>(?![\s\S]*<\/body>)/, `${tag}</body>`) : out + tag;
 }
 
 // ---------- data (Liquid "drops") ----------
@@ -623,7 +628,7 @@ export async function baseScope(ctx: ShopContext) {
       // Pages already in the footer menu aren't listed a second time
       .filter((p) => !nav.footer_menu || !linkSet(nav.footer_menu.links).has(p.url));
   return {
-    shop: { name: ctx.store.name, slug: ctx.store.slug, favicon: storeIcon(ctx.store, (ctx.look?.data?.settings ?? null) as Record<string, unknown> | null), meta_pixel: /^\d{5,20}$/.test(ctx.store.metaPixelId ?? "") ? ctx.store.metaPixelId : null, logo: ctx.store.logoUrl, phone: ctx.store.supportPhone, brand_color: ctx.store.primaryColor || "#111827", currency: ctx.store.currency },
+    shop: { site_bot: ctx.store.siteBot && !ctx.look?.editor && !ctx.demoPreset ? ctx.store.id : null, name: ctx.store.name, slug: ctx.store.slug, favicon: storeIcon(ctx.store, (ctx.look?.data?.settings ?? null) as Record<string, unknown> | null), meta_pixel: /^\d{5,20}$/.test(ctx.store.metaPixelId ?? "") ? ctx.store.metaPixelId : null, logo: ctx.store.logoUrl, phone: ctx.store.supportPhone, brand_color: ctx.store.primaryColor || "#111827", currency: ctx.store.currency },
     routes: { root: ctx.root || "/", base: ctx.root, all: allProductsPath(ctx.root), cart: `${ctx.root}/cart`, search: `${ctx.root}/search`, account: accountsOn(ctx.store) ? `${ctx.root}/account` : null },
     collections, pages, preview: ctx.preview,
     ...nav, // menus (by handle), header_menu, footer_menu

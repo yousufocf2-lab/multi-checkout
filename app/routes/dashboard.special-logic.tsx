@@ -22,7 +22,7 @@ const TABS = [{ id: "store-connect", label: "Store data connect" }] as const;
 export async function loader({ request }: LoaderFunctionArgs) {
   await requireSuperAdmin(request);
   const [all, groups, route] = await Promise.all([
-    db.select({ id: stores.id, name: stores.name, logoUrl: stores.logoUrl, ordersTo: stores.ordersTo, ordersToTag: stores.ordersToTag, ordersToProducts: stores.ordersToProducts }).from(stores).orderBy(asc(stores.name)),
+    db.select({ id: stores.id, name: stores.name, logoUrl: stores.logoUrl, siteBot: stores.siteBot, ordersTo: stores.ordersTo, ordersToTag: stores.ordersToTag, ordersToProducts: stores.ordersToProducts }).from(stores).orderBy(asc(stores.name)),
     connectGroups(true),
     getRoutes(),
   ]);
@@ -75,6 +75,11 @@ export async function action({ request }: ActionFunctionArgs) {
       await tx.update(platformSettings).set({ specialLogic: { ...(row?.s ?? {}), inboxRules: next }, updatedAt: new Date() }).where(eq(platformSettings.id, 1));
     });
     clearInboxRulesCache();
+    return json({ error: null, saved: true, test: null });
+  }
+  if (intent === "site-bot") {
+    const on = new Set(fd.getAll("storeIds").map(Number).filter((n) => names.has(n)));
+    for (const id of names.keys()) await db.update(stores).set({ siteBot: on.has(id) }).where(eq(stores.id, id));
     return json({ error: null, saved: true, test: null });
   }
   if (intent === "wai-rules") {
@@ -252,6 +257,7 @@ export default function SpecialLogic() {
       </section>
 
       <InboxRulesForm stores={d.stores} rules={d.inbox} />
+      <SiteBotForm stores={d.stores} />
       <WaiRulesForm stores={d.stores} rules={d.inbox.waiRules} />
 
       <section className="panel space-y-4 p-5">
@@ -368,6 +374,29 @@ function RouteRules({ routes, stores: all }: { routes: ResolvedRoute[]; stores: 
         <SubmitButton className="btn-primary h-9" busyText="Saving">Save routing</SubmitButton>
       </div>
     </Form>
+  );
+}
+
+/** Website assistant: which stores get the chat on their website. */
+function SiteBotForm({ stores: all }: { stores: { id: number; name: string; siteBot: boolean }[] }) {
+  return (
+    <section className="panel space-y-4 p-5">
+      <div>
+        <h2 className="text-[15px] font-semibold">Website assistant</h2>
+        <p className="mt-1 text-[13px] text-ink-soft">A chat bubble on the store's website. It answers about products, prices, delivery time to a pincode, COD, warranty and returns (from the store's pages and Wai's info and rules), checks an order's status, and can place a Cash-on-Delivery order after taking the name, mobile number and full address. Its orders get the tag “Ordered via website chat” and go to the callers as usual.</p>
+      </div>
+      <Form method="post" className="space-y-3" key={all.map((s) => `${s.id}${s.siteBot}`).join()}>
+        <input type="hidden" name="intent" value="site-bot" />
+        <div className="flex flex-wrap gap-1.5">
+          {all.map((s) => (
+            <label key={s.id} className="flex cursor-pointer items-center gap-1.5 rounded-lg border border-rule px-2.5 py-1 text-[12.5px] has-[:checked]:border-[rgb(var(--brand))] has-[:checked]:bg-[rgb(var(--brand)/0.08)]">
+              <input type="checkbox" name="storeIds" value={s.id} defaultChecked={s.siteBot} className="h-3.5 w-3.5" />#{s.id} {s.name}
+            </label>
+          ))}
+        </div>
+        <SubmitButton className="btn-primary h-9" busyText="Saving">Save</SubmitButton>
+      </Form>
+    </section>
   );
 }
 

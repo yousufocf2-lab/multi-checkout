@@ -440,6 +440,8 @@ export const stores = pgTable("stores", {
   weightUnit: text("weight_unit").$type<"kg" | "g" | "lb" | "oz">().notNull().default("kg"),
   package: jsonb("package").$type<PackageSize>(), // default parcel size + pickup pincode for courier rates
   pnl: jsonb("pnl").$type<PnlSettings>(),
+  /** Website assistant: a chat on the store's website that answers and can place COD orders (super admin turns it on). */
+  siteBot: boolean("site_bot").notNull().default(false),
   waAi: jsonb("wa_ai").$type<WaAi>(), // Wai replies to customers on the store's own WhatsApp number
   callHook: jsonb("call_hook").$type<CallHook>(), // Superfone pushes call logs to /webhooks/call-logs/<token>
   // Order IDs on Growpefy Store orders: prefix + number + suffix. Numbers start at orderStart (1001); orderSeq is the last one used.
@@ -2147,3 +2149,20 @@ export const pushTokens = pgTable("push_tokens", {
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   seenAt: timestamp("seen_at", { withTimezone: true }).notNull().defaultNow(),
 }, (t) => [index("push_tokens_user_idx").on(t.userId)]);
+
+/** Website assistant chats (one per visitor's browser session). */
+export const siteBotChats = pgTable(
+  "site_bot_chats",
+  {
+    id: text("id").primaryKey(),
+    storeId: integer("store_id").notNull().references(() => stores.id, { onDelete: "cascade" }),
+    messages: jsonb("messages").$type<{ role: "user" | "assistant"; text: string; at: string }[]>().notNull().default([]),
+    phone: text("phone"),
+    orderId: text("order_id"),
+    page: text("page"),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [index("site_bot_chats_store_idx").on(t.storeId, t.updatedAt)],
+);
+export type SiteBotChat = typeof siteBotChats.$inferSelect;
