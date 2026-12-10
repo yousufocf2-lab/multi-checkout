@@ -348,7 +348,7 @@ async function storePass(store: Store, now: Date) {
 
   // 4. Parcel going back (RTO started in the last 2 days): last chance, does the customer still want it?
   const rto = await db.select().from(orders).where(and(base, eq(orders.shipStatus, "rto_transit"), isNull(orders.deliveredAt),
-    gte(sql`coalesce(${orders.rtoStartedAt}, ${orders.shipStatusAt})`, new Date(now.getTime() - 48 * 3600_000)),
+    sql`coalesce(${orders.rtoStartedAt}, ${orders.shipStatusAt}) >= ${new Date(now.getTime() - 48 * 3600_000).toISOString()}::timestamptz`,
     sql`coalesce(${orders.waiCall}->>'kind', '') <> 'rto'`)).limit(100);
   for (const o of rto) {
     const r = await reachOut(store, o, "rto",
