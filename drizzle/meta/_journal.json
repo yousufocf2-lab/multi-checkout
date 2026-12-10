@@ -890,6 +890,13 @@
       "when": 1798578000000,
       "tag": "0126_wai_flag",
       "breakpoints": true
+    },
+    {
+      "idx": 127,
+      "version": "7",
+      "when": 1798664400000,
+      "tag": "0127_self_cancel",
+      "breakpoints": true
     }
   ]
 }

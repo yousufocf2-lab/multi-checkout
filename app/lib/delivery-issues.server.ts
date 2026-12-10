@@ -68,6 +68,17 @@ export function ticketParts(text: string, max = 300) {
   return parts.map((p, i) => `(${i + 1}/${parts.length}) ${p}`);
 }
 
+/**
+ * The delivery manager only deals with parcels at the customer's door: out for delivery, a failed delivery (NDR) in
+ * the last few days, or going back after one. A parcel still in transit is Wai's own job (no ticket, no alert).
+ */
+export function atDoor(o: { shipStatus?: string | null; ofdAt?: Date | null; ndrAt?: Date | null }) {
+  if (["out_for_delivery", "ndr", "rto_transit"].includes(o.shipStatus ?? "")) return true;
+  const ago = (d?: Date | null) => (d ? Date.now() - d.getTime() : Infinity);
+  return ago(o.ndrAt) < 4 * 86400_000 || ago(o.ofdAt) < 86400_000;
+}
+const IN_TRANSIT = "This parcel is still IN TRANSIT (not out for delivery yet), so it is not a complaint for the delivery manager: nothing was sent to anyone. Handle it yourself as GETTING A PARCEL DELIVERED / IN TRANSIT says: use expectedDelivery from ORDERS, be warm and patient, and never promise a date.";
+
 const digits = (s: string | null | undefined) => String(s ?? "").replace(/\D/g, "").slice(-10);
 
 /** Wai: the customer has a delivery problem on a shipped order. Opens (or updates) the card and alerts the delivery manager. */
@@ -77,7 +88,10 @@ export async function reportDeliveryIssue(store: Store, conv: { id: number; phon
   const n = String(input.order ?? "").replace(/[^0-9A-Za-z]/g, "");
   const o = (n && rows.find((x) => (x.shopifyOrderName ?? "").replace(/[^0-9A-Za-z]/g, "") === n)) || rows[0];
   if (!o) return { error: "No order of this customer is with the courier right now. If it's about another problem, use handoff." };
+  if (!atDoor(o)) return { inTransit: true, note: IN_TRANSIT };
   const kind = ISSUE_KINDS[String(input.kind)] ? String(input.kind) : "other";
+  // The courier's fault, not the customer's: a "cancel" they said earlier no longer counts against them
+  if ((kind === "fake_ndr" || kind === "no_call" || kind === "stop_rto") && o.selfCancel) await db.update(orders).set({ selfCancel: null }).where(eq(orders.id, o.id));
   const name = o.shopifyOrderName ?? `#${o.id.slice(-6).toUpperCase()}`;
   const c = o.customer;
   const head = `Complaint for AWB ${o.awb} (order ${name.replace(/^#/, "")}).`;
@@ -124,7 +138,8 @@ export async function deliveryNote(store: Store, conv: { id: number; phone: stri
   const n = String(input.order ?? "").replace(/[^0-9A-Za-z]/g, "");
   const o = (n && rows.find((x) => (x.shopifyOrderName ?? "").replace(/[^0-9A-Za-z]/g, "") === n)) || rows[0];
   if (!o) return { error: "No order of this customer is with the courier right now." };
-  const kind = input.kind === "later_date" ? "later_date" : "no_money";
+  if (!atDoor(o)) return { inTransit: true, note: IN_TRANSIT };
+  const kind = input.kind === "later_date" ? "later_date" : input.kind === "refused" ? "refused" : "no_money";
   const said = String(input.said ?? "").trim().slice(0, 300);
   const date = String(input.date ?? "").trim().slice(0, 40) || undefined;
   const same = o.waiFlag && o.waiFlag.kind === kind && !o.waiFlag.seen;
@@ -133,13 +148,31 @@ export async function deliveryNote(store: Store, conv: { id: number; phone: stri
   if (!same && store.ownerId) {
     const memberId = await deliveryManagerFor(store, o.ofdAssignedTo);
     await pushToPeople(store.ownerId, memberId, {
-      title: `${num(name)} · ${o.customer.city ?? ""} · ${kind === "no_money" ? "No money right now" : `Wants delivery later${date ? ` (${date})` : ""}`} · ${formatINR(o.total)}${o.paymentMethod === "cod" ? " COD" : ""}`,
-      body: (said || (kind === "no_money" ? "Customer ne kaha abhi paise nahi hain." : "Customer 3 din ke baad delivery maang raha hai.")) + " Wai samjha raha hai.",
+      title: `${num(name)} · ${o.customer.city ?? ""} · ${kind === "refused" ? "Customer wants to cancel" : kind === "no_money" ? "No money right now" : `Wants delivery later${date ? ` (${date})` : ""}`} · ${formatINR(o.total)}${o.paymentMethod === "cod" ? " COD" : ""}`,
+      body: (said || (kind === "refused" ? "Customer ne khud parcel cancel karne ko kaha." : kind === "no_money" ? "Customer ne kaha abhi paise nahi hain." : "Customer 3 din ke baad delivery maang raha hai.")) + (kind === "refused" ? " Wai ne samjhaya, nahi maane." : " Wai samjha raha hai."),
       link: "/dashboard/calls?mode=alerts", tag: `wf${o.id}`,
     }).catch(() => 0);
   }
   console.log(`[delivery-note] store ${store.id} ${name}: ${kind}${date ? ` ${date}` : ""}`);
   return { ok: true, note: "The delivery manager has been told (no ticket). Keep convincing them politely as your instructions say. Never tell any team member's name." };
+}
+
+/**
+ * After Wai tried (twice) to keep it, the customer still says in their own words to cancel an order that already
+ * shipped. Remembered on the order: if it then goes back (RTO), their next Cash on Delivery order costs ₹100 more.
+ * At the door (out for delivery / NDR) the delivery manager also gets an alert (no ticket); in transit nobody does.
+ */
+export async function refuseParcel(store: Store, conv: { id: number; phone: string }, input: { order?: string; said?: string }) {
+  const rows = (await db.select().from(orders).where(and(eq(orders.storeId, store.id), sql`right(regexp_replace(${orders.customer}->>'phone', '\\D', '', 'g'), 10) = ${digits(conv.phone)}`))
+    .orderBy(desc(orders.createdAt)).limit(6)).filter((o) => (o.awb || o.courierRef) && !o.deliveredAt && !o.cancelledAt && !["rto", "returned", "cancelled", "delivered"].includes(o.shipStatus ?? ""));
+  const n = String(input.order ?? "").replace(/[^0-9A-Za-z]/g, "");
+  const o = (n && rows.find((x) => (x.shopifyOrderName ?? "").replace(/[^0-9A-Za-z]/g, "") === n)) || rows[0];
+  if (!o) return { error: "No order of this customer is with the courier right now." };
+  const said = String(input.said ?? "").trim().slice(0, 300);
+  await db.update(orders).set({ selfCancel: { at: new Date().toISOString(), said } }).where(eq(orders.id, o.id));
+  console.log(`[delivery-note] store ${store.id} ${o.shopifyOrderName ?? o.id}: the customer asked to cancel after shipping`);
+  if (atDoor(o)) await deliveryNote(store, conv, { order: o.shopifyOrderName ?? "", kind: "refused", said });
+  return { ok: true, tell: "Say politely, e.g. 'Theek hai sir, aapki baat note kar li gayi hai.' Don't argue more, don't tell them to refuse the parcel, and never say a team member's name." };
 }
 
 /** The delivery manager copied the ticket: Wai tells the customer at once that the complaint is filed. */
@@ -165,11 +198,12 @@ export async function closeIssue(store: Store, id: number, by: string) {
 
 /** Cards for the Calls page: a delivery manager sees theirs, a manager / owner sees all. */
 export async function issueBoard(store: Store, me: number | null) {
-  const rows = await db.select({ i: deliveryIssues, name: orders.shopifyOrderName, customer: orders.customer, total: orders.total, method: orders.paymentMethod, awb: orders.awb, ship: orders.shipStatus, ndrReason: orders.ndrReason, attempts: orders.ofdAttempts })
+  const rows = await db.select({ i: deliveryIssues, name: orders.shopifyOrderName, customer: orders.customer, total: orders.total, method: orders.paymentMethod, awb: orders.awb, ship: orders.shipStatus, ndrReason: orders.ndrReason, attempts: orders.ofdAttempts, ofdAt: orders.ofdAt, ndrAt: orders.ndrAt })
     .from(deliveryIssues).innerJoin(orders, eq(orders.id, deliveryIssues.orderId))
     .where(and(eq(deliveryIssues.storeId, store.id), inArray(deliveryIssues.status, ["open", "ticket"]), me != null ? eq(deliveryIssues.memberId, me) : undefined))
     .orderBy(asc(deliveryIssues.createdAt)).limit(100);
-  return rows.map(({ i, ...o }) => ({
+  // A complaint on a parcel still in transit waits (Wai handles the customer) until it is out for delivery / NDR
+  return rows.filter((r) => atDoor({ shipStatus: r.ship, ofdAt: r.ofdAt, ndrAt: r.ndrAt })).map(({ i, ...o }) => ({
     id: i.id, orderId: i.orderId, convId: i.convId, kind: ISSUE_KINDS[i.kind] ?? i.kind, summary: i.summary, wants: i.wants, angry: i.angry, ticket: i.ticket,
     status: i.status, at: i.createdAt.toISOString(), dueAt: i.dueAt?.toISOString() ?? null, late: i.status === "open" && !!i.dueAt && i.dueAt < new Date(), ticketBy: i.ticketBy,
     name: o.name ?? `#${i.orderId.slice(-6).toUpperCase()}`, customer: [o.customer.firstName, o.customer.lastName].filter(Boolean).join(" "), phone: digits(o.customer.phone),
@@ -178,8 +212,9 @@ export async function issueBoard(store: Store, me: number | null) {
 }
 
 export async function issueCount(storeId: number, me: number | null) {
-  const [r] = await db.select({ n: sql<number>`count(*)::int` }).from(deliveryIssues)
-    .where(and(eq(deliveryIssues.storeId, storeId), eq(deliveryIssues.status, "open"), me != null ? eq(deliveryIssues.memberId, me) : undefined));
+  const [r] = await db.select({ n: sql<number>`count(*)::int` }).from(deliveryIssues).innerJoin(orders, eq(orders.id, deliveryIssues.orderId))
+    .where(and(eq(deliveryIssues.storeId, storeId), eq(deliveryIssues.status, "open"), me != null ? eq(deliveryIssues.memberId, me) : undefined,
+      sql`(${orders.shipStatus} in ('out_for_delivery','ndr','rto_transit') or ${orders.ndrAt} > now() - interval '4 days' or ${orders.ofdAt} > now() - interval '1 day')`));
   return Number(r?.n ?? 0);
 }
 
@@ -190,8 +225,8 @@ async function escalate() {
   for (const i of late) {
     await db.update(deliveryIssues).set({ escalatedAt: new Date() }).where(eq(deliveryIssues.id, i.id));
     const [s] = await db.select({ ownerId: stores.ownerId, name: stores.name }).from(stores).where(eq(stores.id, i.storeId)).limit(1);
-    const [o] = await db.select({ name: orders.shopifyOrderName, customer: orders.customer }).from(orders).where(eq(orders.id, i.orderId)).limit(1);
-    if (!s?.ownerId) continue;
+    const [o] = await db.select({ name: orders.shopifyOrderName, customer: orders.customer, shipStatus: orders.shipStatus, ofdAt: orders.ofdAt, ndrAt: orders.ndrAt }).from(orders).where(eq(orders.id, i.orderId)).limit(1);
+    if (!s?.ownerId || !o || !atDoor(o)) continue;
     if (i.memberId == null) continue; // already the owner's
     await pushToPeople(s.ownerId, null, {
       title: `${num(o?.name ?? "")} · No action for 30 min · ${ISSUE_KINDS[i.kind] ?? "Delivery problem"}`,

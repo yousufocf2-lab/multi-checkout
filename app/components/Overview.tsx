@@ -27,6 +27,11 @@ export function RangePicker({ current, align = "left", months = false }: { curre
   const location = useLocation();
   const [open, setOpen] = useState(false);
   const [custom, setCustom] = useState(current.preset === "custom");
+  // Custom range boxes: either date can be picked first; the other one moves along so From is never after To
+  const [from, setFrom] = useState(current.since);
+  const [to, setTo] = useState(current.until);
+  useEffect(() => { setFrom(current.since); setTo(current.until); }, [current.since, current.until]);
+  const today = new Date(Date.now() + 330 * 60_000).toISOString().slice(0, 10);
   const ref = useRef<HTMLDivElement>(null);
   const pop = useRef<HTMLDivElement>(null);
   // Computer: the list opens on top of the page (in <body>), placed under the button, so a card with
@@ -110,8 +115,10 @@ export function RangePicker({ current, align = "left", months = false }: { curre
               {keep.map(([k, v], i) => <input key={k + i} type="hidden" name={k} value={v} />)}
               <input type="hidden" name="range" value="custom" />
               <div className="grid grid-cols-2 gap-2">
-                <label className="text-xs text-ink-soft">From<input type="date" name="from" defaultValue={current.since} max={current.until} className="input mt-1 px-2 py-1.5 text-[13px]" /></label>
-                <label className="text-xs text-ink-soft">To<input type="date" name="to" defaultValue={current.until} className="input mt-1 px-2 py-1.5 text-[13px]" /></label>
+                <label className="text-xs text-ink-soft">From<input type="date" name="from" value={from} max={today} required
+                  onChange={(e) => { const v = e.target.value; setFrom(v); if (v && to && v > to) setTo(v); }} className="input mt-1 px-2 py-1.5 text-[13px]" /></label>
+                <label className="text-xs text-ink-soft">To<input type="date" name="to" value={to} min={from || undefined} max={today} required
+                  onChange={(e) => { const v = e.target.value; setTo(v); if (v && from && v < from) setFrom(v); }} className="input mt-1 px-2 py-1.5 text-[13px]" /></label>
               </div>
               <button className="btn-primary w-full py-2">Apply</button>
             </Form>

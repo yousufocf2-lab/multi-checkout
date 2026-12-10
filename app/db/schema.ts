@@ -1110,6 +1110,7 @@ export const orders = pgTable(
     waiCall: jsonb("wai_call").$type<WaiCall>(), // Wai's WhatsApp message for this order (not reachable, wrong number, follow-up reminder, NDR, RTO)
     callBrief: text("call_brief"), // short note for the caller from the customer's WhatsApp chat
     waiFlag: jsonb("wai_flag").$type<WaiFlag>(),
+    selfCancel: jsonb("self_cancel").$type<{ at: string; said: string }>(), // the customer themselves asked to cancel after it shipped (a later COD order costs ₹100 more if it went back)
     callAttempts: integer("call_attempts").notNull().default(0),
     confirmAt: timestamp("confirm_at", { withTimezone: true }),
     waMessageId: text("wa_message_id"),
@@ -1293,7 +1294,7 @@ export type OrderAddrRequest = { at: string; status: "open" | "done" | "closed";
 /** Wai messaged the customer about this order. kind: nudge = caller couldn't reach them; wrong = caller was told it's
  *  not the buyer's number; followup = the call-back time came; ndr = delivery failed; rto = parcel is going back. */
 /** Wai heard something on a parcel with the courier that the delivery manager should know (an alert, no courier ticket). */
-export type WaiFlag = { kind: "no_money" | "later_date"; said: string; date?: string; at: string; seen?: boolean };
+export type WaiFlag = { kind: "no_money" | "later_date" | "refused"; said: string; date?: string; at: string; seen?: boolean };
 
 export type WaiCall = {
   kind: "nudge" | "wrong" | "followup" | "ndr" | "rto"; reason?: string; at: string; memberId?: number | null; by?: string;

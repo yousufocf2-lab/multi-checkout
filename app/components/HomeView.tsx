@@ -171,17 +171,7 @@ function MetricChart({ m, buckets, nowLabel, prevLabel }: { m: Metric; buckets: 
 }
 
 function MetricsCard({ data }: { data: Data }) {
-  // Profit comes separately (it needs the full P&L), for the same stores and dates as the page
-  const [profit, setProfit] = useState<Profit | null>(null);
-  const qs = typeof window === "undefined" ? "" : window.location.search;
-  useEffect(() => {
-    let live = true;
-    setProfit(null);
-    fetch(`/api/home-profit${qs}`, { credentials: "same-origin", headers: { Accept: "application/json" } })
-      .then((r) => (r.ok ? r.json() : null)).then((j: Profit | null) => { if (live) setProfit(j); }).catch(() => {});
-    return () => { live = false; };
-  }, [qs, data.range.since, data.range.until]);
-  const list = useMemo(() => metrics(data, profit), [data, profit]);
+  const list = useMemo(() => metrics(data, null), [data]);
   const [active, setActive] = useState<MetricId>("sales");
   const m = list.find((x) => x.id === active) ?? list[1];
   const r = data.range;
@@ -206,6 +196,48 @@ function MetricsCard({ data }: { data: Data }) {
       </div>
       <div className="px-4 pb-3 pt-4">
         <MetricChart m={m} buckets={data.buckets} nowLabel={span(r.since, r.until)} prevLabel={prevLabel} />
+      </div>
+    </section>
+  );
+}
+
+/**
+ * Today's headlines running across the top of the metrics box, like the strip at the bottom of a news channel:
+ * orders, shipping, deliveries, profit, each caller's calls and incentive, the delivery manager and Wai.
+ * Owners only (the API sends nothing to others). Pauses under the mouse; refreshes every 5 minutes.
+ */
+function HeadlineTicker() {
+  const [items, setItems] = useState<{ icon: IconName; text: string; tone?: "good" | "bad" }[]>([]);
+  const qs = typeof window === "undefined" ? "" : window.location.search;
+  useEffect(() => {
+    let live = true;
+    const load = () => fetch(`/api/home-ticker${qs}`, { credentials: "same-origin", headers: { Accept: "application/json" } })
+      .then((r) => (r.ok ? r.json() : null)).then((j: { items?: typeof items } | null) => { if (live && j?.items) setItems(j.items); }).catch(() => {});
+    void load();
+    const t = setInterval(load, 5 * 60_000);
+    return () => { live = false; clearInterval(t); };
+  }, [qs]);
+  if (!items.length) return null;
+  const secs = Math.max(25, items.reduce((a, x) => a + x.text.length, 0) / 6);
+  const row = (k: string) => (
+    <span className="flex shrink-0 items-center" aria-hidden={k === "b" || undefined}>
+      {items.map((x, i) => (
+        <span key={k + i} className="flex items-center gap-1.5 whitespace-nowrap px-4 text-[13px]">
+          <Icon name={x.icon} className={`h-3.5 w-3.5 ${x.tone === "good" ? "text-[#6ee7b7]" : x.tone === "bad" ? "text-[#fca5a5]" : "text-white/70"}`} strokeWidth={2} />
+          <span className={x.tone === "good" ? "text-[#d1fae5]" : x.tone === "bad" ? "text-[#fee2e2]" : "text-white"}>{x.text}</span>
+          <span className="pl-4 text-white/30">◆</span>
+        </span>
+      ))}
+    </span>
+  );
+  return (
+    <section className="gp-ticker flex h-10 items-stretch overflow-hidden rounded-xl bg-[#0e1714] shadow-[0_1px_3px_rgba(20,70,48,.15)]" aria-label="Today's headlines">
+      <style>{`@keyframes gp-tick{from{transform:translateX(0)}to{transform:translateX(-50%)}}.gp-ticker:hover .gp-run{animation-play-state:paused}@media (prefers-reduced-motion:reduce){.gp-run{animation:none!important}}`}</style>
+      <span className="relative z-10 flex shrink-0 items-center gap-1.5 bg-[#d92d20] px-3 text-[11.5px] font-bold uppercase tracking-wider text-white">
+        <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-white" />Today
+      </span>
+      <div className="relative min-w-0 flex-1 overflow-hidden">
+        <div className="gp-run flex h-full w-max items-center" style={{ animation: `gp-tick ${secs}s linear infinite` }}>{row("a")}{row("b")}</div>
       </div>
     </section>
   );
@@ -368,6 +400,7 @@ export function HomeView({ data, tasks, setup, leaders, single, showStoreColumn 
 
       {setup && single && <SetupGuide steps={setup} name={single.name} base={single.base} />}
 
+      <HeadlineTicker />
       <MetricsCard data={data} />
 
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-[minmax(0,1fr)_320px]">

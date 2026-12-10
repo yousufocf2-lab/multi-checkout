@@ -20,7 +20,7 @@ import { requestAddressChange } from "./address-request.server";
 import { abandonedFor, missingFields, placeAbandonedForWai, saveCheckoutDetails } from "./cart-whatsapp.server";
 import { waiOwnerRules } from "./inbox-rules.server";
 import { lessonsPrompt } from "./wai-lessons.server";
-import { reportDeliveryIssue, deliveryNote } from "./delivery-issues.server";
+import { reportDeliveryIssue, deliveryNote, refuseParcel } from "./delivery-issues.server";
 import { waImageUrl } from "./wa-img";
 import { WA_SLOTS, type WaMediaItem } from "./wa-media";
 import { chargeUsage } from "./wallet.server";
@@ -167,6 +167,14 @@ const TOOLS = [
     input_schema: { type: "object", properties: { order: { type: "string", description: "Order number (optional if only one needs confirming)" }, why: { type: "string", description: "Their words that show they want it" } }, required: ["why"] },
   },
   {
+    name: "refuse_parcel",
+    description: "An order that ALREADY SHIPPED: the customer TYPED in their own words that they don't want it / want it cancelled (not a bare 'cancel' or a button tap), and you already tried twice to convince them as CANCEL AFTER SHIPPING says, and they still insist. Notes it on the order. Never call it on the first ask.",
+    input_schema: { type: "object", properties: {
+      order: { type: "string", description: "Order number from THIS CUSTOMER'S ORDERS (optional if only one is with the courier)" },
+      said: { type: "string", description: "What they said, one short line in Hinglish" },
+    }, required: ["said"] },
+  },
+  {
     name: "delivery_note",
     description: "On a parcel already with the courier (out for delivery, failed delivery or going back): the customer says they have NO MONEY right now / can't take it now (kind no_money), or wants it delivered MORE THAN 3 DAYS from today (kind later_date). Only alerts the delivery manager (no courier ticket); you keep chatting and convincing them. Not for a complaint about the courier: use delivery_issue for that.",
     input_schema: {
@@ -310,7 +318,7 @@ async function cancelForCustomer(store: Store, phone: string, num: string, reaso
   const o = n ? rows.find((x) => (x.shopifyOrderName ?? "").replace(/[^0-9A-Za-z]/g, "") === n || x.id.slice(-6).toUpperCase() === n.slice(-6).toUpperCase()) : rows[0];
   if (!o) return { error: "No open order of this customer to cancel." };
   if (!n && rows.length > 1) return { error: `They have ${rows.length} open orders (${rows.map((x) => x.shopifyOrderName ?? x.id.slice(-6)).join(", ")}). Ask which one to cancel.` };
-  if (o.awb || o.courierRef) return { error: "It's already with the courier, so it can't be cancelled here. Call delivery_issue (kind wants_cancel) with what they said, and reassure them. Don't tell them to refuse the parcel." };
+  if (o.awb || o.courierRef) return { error: "It's already with the courier, so it can't be cancelled. Don't call delivery_issue for this. Follow CANCEL AFTER SHIPPING: convince them warmly (at most twice, with different reasons); only if they still insist, call refuse_parcel. Don't tell them to refuse the parcel." };
   if (o.paymentMethod !== "cod") return { error: "It's a prepaid order (refund needed). Call tell_team so the team cancels and refunds it; tell the customer the team will do it." };
   const { cancelOrders } = await import("./order-actions.server");
   const r = await cancelOrders(store, [o.id], { refund: false, reason: `Customer on WhatsApp: ${reason}`.slice(0, 200), by: WAI_SENDER });
@@ -422,7 +430,12 @@ async function newOrderStatus(store: Store, phone: string) {
 const DELIVERY_PUSH = `- GETTING A PARCEL DELIVERED (an order already with the courier). Try your very best, warmly and politely, to get it delivered; never rude, never threaten, never invent anything.
   • "Paise nahi hain / abhi nahi le sakta / baad mein lunga": call delivery_note (kind no_money) once, NOT delivery_issue (no ticket). Then explain very lovingly, in your own words, like: "Sir, itni sasti deal is ghadi par aage milna mushkil hai. Pichhle 3 saal se har saal iska daam badha hai, aur abhi bonus ye hai ki jo ghadi market mein lagbhag ₹3,150 ki milti hai wo aapko yahan sirf ₹1,899 mein mil rahi hai (4GB wali jo market mein lagbhag ₹2,899 ki hai, wo sirf ₹1,699 mein). Main chahunga ki aap ye mauka na jaane dein: abhi kisi dost ya rishtedaar se lekar parcel receive kar lijiye, aur jab aapke paas paise aa jayein tab unhe lauta dijiyega. Dobara order karne par yahi rate milega, iski guarantee nahi hai. Aap chahein to try kar sakte hain, baaki aapki marzi." Use the market prices only for the CiberModa watch (the price they pay comes from ORDERS / PRODUCTS); for any other product leave the market-price part out. Never say a fixed date for a price rise, and never say the price will surely go up.
   • They want it delivered MORE THAN 3 DAYS from today (e.g. today is 10 Dec and they say 14 Dec): call delivery_note (kind later_date, with the date) once, NOT delivery_issue. Then explain politely: "Sir, hum aapka parcel courier ke paas zyada se zyada 3 din hi rukwa sakte hain, usse zyada nahi; warna majbooran ye wapas (RTO) chala jayega aur aap itni achhi aur sasti deal kho denge. Dobara order karne par yahi price milega iski guarantee nahi hai." Ask them to take it within the next 3 days (a friend or family member can receive it). If they agree to a day within 3 days, call delivery_issue (kind reschedule) with that day.
-  • If they still say no after you have tried twice with different reasons, stop pushing: thank them politely and leave it ("theek hai sir, aapki marzi").`;
+  • If they still say no after you have tried twice with different reasons, stop pushing: thank them politely and leave it ("theek hai sir, aapki marzi").
+- IN TRANSIT (shipped, not out for delivery yet): you handle these customers yourself, right away. No delivery_issue, no delivery_note, nobody else is told. Use expectedDelivery from ORDERS.
+  • They want it by a day BEFORE the expected date but at least 4 days from today (e.g. expected Tue 15 Dec, they want Sun 13 Dec): explain very lovingly, e.g. "Sir, expected delivery 15 Dec dikha rahi hai, lekin zyada tar parcel is date se pehle hi pahunch jaate hain. Aap thoda dhairya rakhiye, hum poori koshish karenge ki aapko product time par mil jaye." Never promise their day.
+  • They want it sooner than 4 days from today (e.g. today 10 Dec and they want it today or 11 Dec), and that is before the expected date: explain politely that it isn't possible, e.g. "Sir, ye possible nahi ho payega: aapka address hamare warehouse se thoda door hai, to pahunchne mein thoda samay to lagta hai, jabki humne aapka product India ke sabse best logistics se bheja hai. Aap thoda patience rakhiye please." Then, in one short line, the deal (as above: much cheaper than the market, this price isn't guaranteed on a new order).
+  • Angry or "hyper": stay calm and warm, never argue, never blame the customer, reply at once.
+- CANCEL AFTER SHIPPING (shipped, in transit or at the door) and they TYPED that they want to cancel / don't want it / have no money (a bare "cancel" or a button text is not enough: ask them gently what happened): never cancel it and never tell them to refuse the parcel. Try your best to keep it, warmly, at most twice with different reasons: the deal (much cheaper than the market), a friend or family member can receive it and be paid back later, and the truth that if it goes back and they order again on Cash on Delivery, the COD order will cost them ₹100 more and they won't get this deal ("dobara COD par order karne par ₹100 zyada lagenge, ye deal nahi milegi"). If after that they still clearly insist, call refuse_parcel and reply politely. If they have no money and the parcel is at the door, also follow the "Paise nahi hain" point above.`;
 
 function systemPrompt(store: Store, info: string, products: unknown, myOrders: unknown, customerName: string, canOrder: { allowed: boolean; why: string } = { allowed: true, why: "" }, ownerRules = "") {
   const today = new Date().toLocaleDateString("en-IN", { timeZone: "Asia/Kolkata", weekday: "long", day: "numeric", month: "long", year: "numeric" });
@@ -478,7 +491,7 @@ TRUTH RULES (very important)
 - If the store has only one product, or the customer doesn't name one, assume they mean the first product in PRODUCTS. Use short names (e.g. "CiberModa AI-Core"), not the full title with "|".
 - Never tell the purchase price / cost price / margin, supplier, or anything internal (team, RTO, ads, other stores).
 - Never agree to open-box delivery, a free return, or any special favour unless OWNER'S RULES / STORE INFO clearly allow it for that order's payment method.
-- Delivery problems on an order already with the courier (rider didn't call or come, fake failed delivery, still not delivered, wants it today, angry, wants to cancel because of it): call delivery_issue right away, then tell them what it returns in "tell", in your own words. Never say a team member's name: always "hamare delivery manager". Don't hand these chats off.
+- Delivery problems on an order that is OUT FOR DELIVERY or had a FAILED DELIVERY (NDR) (rider didn't call or come, fake failed delivery, wants it today, angry): call delivery_issue right away, then tell them what it returns in "tell", in your own words. Never say a team member's name: always "hamare delivery manager". Don't hand these chats off.
 ${DELIVERY_PUSH}
 - Never tell a Cash-on-Delivery customer they can see, check, open or try the product before paying (and don't invite them to refuse the parcel): the delivery person may not allow it and the parcel comes back. Reassure them with the return / replacement policy instead.
 - Read what they are really asking (e.g. "COD hai to paise account mein kaise aayenge?" = how does a refund reach me if I paid cash) and answer exactly that.
@@ -808,6 +821,8 @@ THEIR EARLIER ORDER ${cAsk.order} WAS CANCELLED ON A CALL, and they have ordered
           res = await saveCancelReason(store, conv, String(c.input.reason ?? ""));
         } else if (c.name === "delivery_issue") {
           res = await reportDeliveryIssue(store, conv, c.input as never);
+        } else if (c.name === "refuse_parcel") {
+          res = await refuseParcel(store, conv, c.input as never);
         } else if (c.name === "delivery_note") {
           res = await deliveryNote(store, conv, c.input as never);
         } else if (c.name === "cancel_order") {
@@ -896,6 +911,10 @@ export async function previewWaAi(store: Store, history: { role: "user" | "assis
       if (c.name === "delivery_issue") {
         actions.push(`Would send a delivery complaint to the delivery manager: ${String(c.input.summary ?? "")}`);
         return { type: "tool_result", tool_use_id: c.id, content: JSON.stringify({ ok: true, tell: "Hamare delivery manager ko aapki shikayat bhej di gayi hai. Wo 30 minute ke andar courier company se baat karke aapke order par kaam shuru kar denge." }) };
+      }
+      if (c.name === "refuse_parcel") {
+        actions.push(`Would note that the customer still wants to cancel the shipped order: ${String(c.input.said ?? "")}`);
+        return { type: "tool_result", tool_use_id: c.id, content: JSON.stringify({ ok: true, tell: "Say politely: 'Theek hai sir, aapki baat note kar li gayi hai.'" }) };
       }
       if (c.name === "delivery_note") {
         actions.push(`Would alert the delivery manager (no ticket): ${String(c.input.kind ?? "")} · ${String(c.input.said ?? "")}`);

@@ -10,7 +10,7 @@ import { BrandLoader } from "~/components/Brand";
 import { bankOffers, checkoutSessions, db, discountRules, orders, shippingRates, stores, type OrderCustomer } from "~/db.server";
 import { guessStateFromPincode } from "~/lib/pincode";
 import { quoteShipping, withShipping, type ShipRule } from "~/lib/shipping";
-import { codBlockedMessage, codEligibility, normalizePhone, type CodStatus } from "~/lib/cod.server";
+import { codBlockedMessage, codEligibility, codExtraFor, normalizePhone, type CodStatus } from "~/lib/cod.server";
 import { acceptAlreadyVerified, BLOCK_MESSAGE, blockFor, messaging, OTP_LIMIT_MSG, otpReady, otpRequired, otpSendsLeft, otpVerified, otpWasSkipped, OTP_SKIPPED_TAG, recordWidgetSend, relaySendOtp, relayVerifyOtp, sendOtp, verifyOtp, verifyWidgetOtp, widgetPublic } from "~/lib/rto.server";
 import { codeLength, widgetRetry, widgetSend, widgetVerify, type WidgetConfig } from "~/components/msg91-widget";
 import { shieldFor } from "~/lib/rto-shield.server";
@@ -199,10 +199,11 @@ export async function action({ request, params }: ActionFunctionArgs) {
       shieldFor(store, normalizePhone(g("phone"))),
       codEligibility(store, g("phone"), { partial: true }),
     ]);
+    const codExtra = await codExtraFor(store, g("phone")).catch(() => 0);
     const scope = block?.scope === "all" || shield?.scope === "all" ? "all" : block || shield ? "cod" : null;
     const codOk = cod.allowed && !scope;
     return json({
-      cod: { ...cod, allowed: codOk }, block: scope,
+      cod: { ...cod, allowed: codOk }, block: scope, codExtra,
       partial: { allowed: partialCod.allowed && !scope, message: block ? BLOCK_MESSAGE[block.scope] : shield ? SHIELD_MESSAGE[shield.scope] : partialCod.allowed ? null : codBlockedMessage(partialCod) },
       message: block ? BLOCK_MESSAGE[block.scope] : shield ? SHIELD_MESSAGE[shield.scope] : cod.allowed ? null : codBlockedMessage(cod),
     });
@@ -347,7 +348,8 @@ export async function action({ request, params }: ActionFunctionArgs) {
   }
 
   const otpSkipped = method !== "prepaid" && (await otpWasSkipped(session.id, customer.phone));
-  const [rule, storeShipRules] = await Promise.all([storeRuleFor(store), shippingRulesFor(store.id, store.smartCheckout)]);
+  const [baseRule, storeShipRules, codExtra] = await Promise.all([storeRuleFor(store), shippingRulesFor(store.id, store.smartCheckout), method === "cod" ? codExtraFor(store, customer.phone).catch(() => 0) : 0]);
+  const rule = codExtra ? { ...baseRule, codExtra } : baseRule;
   const shipRules = restInfo ? restShipRules(restInfo) : digitalOnly ? [] : storeShipRules;
   if (!lines.length) return json({ errors: { form: "Your cart is empty. Go back to the store to add items." } as FieldErrors }, { status: 400 });
   const freeLines = (await freeGiftsFor(store, lines))[legacyMethod(method)];
@@ -540,11 +542,11 @@ const LS_KEY = "cx_customer_v1";
 const CUSTOMER_KEYS = Object.keys(EMPTY) as (keyof OrderCustomer)[];
 
 type LoaderData = ReturnType<typeof useLoaderData<typeof loader>>;
-type Eligibility = { cod: CodStatus; block: "cod" | "all" | null; message: string | null; partial: { allowed: boolean; message: string | null } };
+type Eligibility = { cod: CodStatus; block: "cod" | "all" | null; codExtra?: number; message: string | null; partial: { allowed: boolean; message: string | null } };
 type OtpPurpose = "order" | "start" | "start_next" | { reveal: number };
 
 export default function Checkout() {
-  const { store, theme, otp, otpWidget, pay, rule, shipping, rest, gifts, draft, lines, coupons, upsell, bankOffers: offers, base, cx: cxCfg, fields, tipping } = useLoaderData<typeof loader>();
+  const { store, theme, otp, otpWidget, pay, rule: loadedRule, shipping, rest, gifts, draft, lines, coupons, upsell, bankOffers: offers, base, cx: cxCfg, fields, tipping } = useLoaderData<typeof loader>();
   const digitalOnly = lines.length > 0 && lines.every((l) => l.digital); // only downloads: nothing to ship
   const noAddress = Boolean(rest && rest.mode !== "delivery") || digitalOnly; // restaurant takeaway / dine-in, or digital
   // Tip: a preset % of the items, a custom ₹ amount, or none
@@ -664,6 +666,9 @@ export default function Checkout() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [c.phone, phoneOk, c.pincode, c.city, c.state, c.email]);
   const codStatus = phoneOk ? codFetcher.data : undefined;
+  // ₹100 more on COD for a number that asked us to cancel a shipped order before (shown as "Cash on Delivery charges")
+  const codExtra = codStatus?.codExtra ?? 0;
+  const rule = useMemo(() => (codExtra ? { ...loadedRule, codExtra } : loadedRule), [loadedRule, codExtra]);
   const codBlocked = Boolean(codStatus && !codStatus.cod.allowed);
   const partialBlocked = Boolean(codStatus && !codStatus.partial.allowed);
   const orderBlocked = codStatus?.block === "all";

@@ -88,7 +88,7 @@ async function summarise(store: Store, o: { id: string; name: string | null; wc:
 }
 
 export type WaiAlert = {
-  key: string; kind: "complaint" | "no_reply" | "asked" | "replied" | "not_sent" | "no_money" | "later_date"; about: "ndr" | "rto" | "other";
+  key: string; kind: "complaint" | "no_reply" | "asked" | "replied" | "not_sent" | "no_money" | "later_date" | "refused"; about: "ndr" | "rto" | "other";
   storeId: number; store: string; orderId: string; orderLink: string; name: string; customer: string; phone: string; city: string;
   said: string; text: string; summary?: string; at: string; chat: string | null; link: string; issueId?: number; ticket?: string[]; late?: boolean;
 };
@@ -135,7 +135,8 @@ export async function waiAlerts(viewer: Viewer): Promise<WaiAlert[]> {
       out.push({
         key: `f${o.id}`, kind: o.f.kind, about: "ndr", storeId: store.id, store: store.name, orderId: o.id, orderLink: `/dashboard/orders/${encodeURIComponent(o.id)}`, name: nameOf(o),
         customer: [o.customer.firstName, o.customer.lastName].filter(Boolean).join(" "), phone, city: o.customer.city ?? "", said: courierSaid(o.ndrReason),
-        text: o.f.kind === "no_money" ? "Customer ne kaha abhi paise nahi hain. Wai samjha raha hai. Ticket nahi bana." : `Customer ${o.f.date ? `${o.f.date} ko` : "3 din ke baad"} delivery maang raha hai. Wai 3 din ke andar lene ke liye samjha raha hai. Ticket nahi bana.`,
+        text: o.f.kind === "refused" ? "Customer ne khud parcel cancel karne ko kaha. Wai ne do baar samjhaya, phir bhi nahi maane. Ticket nahi bana."
+          : o.f.kind === "no_money" ? "Customer ne kaha abhi paise nahi hain. Wai samjha raha hai. Ticket nahi bana." : `Customer ${o.f.date ? `${o.f.date} ko` : "3 din ke baad"} delivery maang raha hai. Wai 3 din ke andar lene ke liye samjha raha hai. Ticket nahi bana.`,
         summary: o.f.said || undefined, at: o.f.at, chat: conv ? `${base}/inbox?c=${conv.id}` : null, link: `${base}/calls?mode=alerts`,
       });
     }
@@ -168,7 +169,7 @@ export async function waiAlerts(viewer: Viewer): Promise<WaiAlert[]> {
       });
     }
   }
-  const rank: Record<WaiAlert["kind"], number> = { complaint: 0, no_reply: 1, not_sent: 2, no_money: 3, later_date: 3, replied: 4, asked: 5 };
+  const rank: Record<WaiAlert["kind"], number> = { complaint: 0, no_reply: 1, not_sent: 2, no_money: 3, later_date: 3, refused: 3, replied: 4, asked: 5 };
   return out.sort((a, b) => rank[a.kind] - rank[b.kind] || Date.parse(b.at) - Date.parse(a.at)).slice(0, 60);
 }
 

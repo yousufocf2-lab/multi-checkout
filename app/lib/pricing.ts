@@ -47,6 +47,8 @@ export interface StoreRule {
   methods?: Partial<Record<PaymentMethod, MethodAdjust>>;
   /** Standard checkout (no Smart Checkout): every offer works the same for every payment method. */
   uniform?: boolean;
+  /** Extra Cash on Delivery charge for this customer (paise): they asked to cancel a shipped order before and it came back. */
+  codExtra?: number;
 }
 
 export const mixTitle = (m: Pick<MixDeal, "buyQty" | "freeQty">) => `Buy ${m.buyQty - m.freeQty}, Get ${m.freeQty} Free`;
@@ -227,7 +229,8 @@ export function computePricing(
   const paymentFee = adj?.adjust === "fee" && adj.value > 0
     ? adj.type === "flat" ? Math.round(adj.value * 100) : Math.round((afterDiscounts * Math.min(100, adj.value)) / 100)
     : 0;
-  const total = afterDiscounts + paymentFee;
+  const codExtra = method === "cod" && store.codExtra && store.codExtra > 0 ? store.codExtra : 0;
+  const total = afterDiscounts + paymentFee + codExtra;
   return {
     subtotal,
     mrpTotal,
@@ -237,7 +240,7 @@ export function computePricing(
     couponDiscount,
     couponApplied,
     couponMessage,
-    paymentFee,
+    paymentFee: paymentFee + codExtra,
     total,
     savings: Math.max(0, subtotal - afterDiscounts),
     mixDiscount: mix.discount,

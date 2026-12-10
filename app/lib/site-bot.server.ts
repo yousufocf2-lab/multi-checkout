@@ -9,7 +9,7 @@ import { catalogItems, catalogVariants, checkoutSessions, db, orders, siteBotCha
 import { aiModel, aiReady } from "./ai.server";
 import { recordAiUsage } from "./ai-usage.server";
 import { catalogLines, GP_PREFIX } from "./catalog.server";
-import { codBlockedMessage, codEligibility } from "./cod.server";
+import { codBlockedMessage, codEligibility, codExtraFor } from "./cod.server";
 import { deliveryWindow } from "./delivery-window";
 import { waiOwnerRules } from "./inbox-rules.server";
 import { finalizeOrder, newOrderId } from "./orders.server";
@@ -117,6 +117,7 @@ const TOOLS = [
         items: { type: "array", items: { type: "object", properties: { variant_id: { type: "number" }, quantity: { type: "number" } }, required: ["variant_id", "quantity"] } },
         name: { type: "string" }, phone: { type: "string", description: "10-digit mobile" },
         address: { type: "string", description: "House / flat number, street, area" }, landmark: { type: "string" },
+        accept_cod_extra: { type: "boolean", description: "Only after the tool said this number has a ₹100 COD charge and the customer agreed to the new total" },
         pincode: { type: "string" }, city: { type: "string" }, state: { type: "string" },
       },
       required: ["items", "name", "phone", "address", "pincode", "city"],
@@ -179,6 +180,10 @@ async function placeOrder(store: Store, chatId: string, page: string, input: In)
   const cod = await codEligibility(store, phone);
   if (!cod.allowed) return { error: `Cash on Delivery isn't available for them: ${codBlockedMessage(cod)}. Offer checkout_link to pay online.` };
   if (await linkedCodBlocked(store.id, phone)) return { error: "They already have an order on the way, so a new Cash on Delivery order isn't possible now. Offer checkout_link to pay online." };
+  // ₹100 more on COD for a number that asked us to cancel a shipped order before and it came back: told first, never hidden
+  const extra = await codExtraFor(store, phone).catch(() => 0);
+  const sub0 = lines.reduce((a, l) => a + l.pricePaise * l.quantity, 0);
+  if (extra && input.accept_cod_extra !== true) return { error: `Not placed yet. On this mobile number Cash on Delivery costs ${formatINR(extra)} more (an earlier shipped order was cancelled by them and came back). Tell them politely and honestly: COD total ${formatINR(sub0 + extra)}, or pay online at ${formatINR(sub0)} (offer checkout_link). If they agree to COD, call place_order again with accept_cod_extra true.` };
   // The same customer and products a few minutes ago: don't make it twice
   const [dupe] = await db.select({ id: orders.id, name: orders.shopifyOrderName, total: orders.total }).from(orders)
     .where(and(eq(orders.storeId, store.id), sql`${orders.createdAt} > now() - interval '30 minutes'`, sql`${orders.manualTags} @> ${JSON.stringify([SITE_BOT_TAG])}::jsonb`,
@@ -191,7 +196,7 @@ async function placeOrder(store: Store, chatId: string, page: string, input: In)
   const subtotal = lines.reduce((a, l) => a + l.pricePaise * l.quantity, 0);
   const [o] = await db.insert(orders).values({
     id: newOrderId(), storeId: store.id, sessionId: sid, checkoutChannel: "native", status: "cod_placing", paymentMethod: "cod",
-    customer, items: lines, subtotal, paymentDiscount: 0, couponDiscount: 0, offerDiscount: 0, shipping: 0, total: subtotal, paymentFee: 0, tip: 0, advance: 0,
+    customer, items: lines, subtotal, paymentDiscount: 0, couponDiscount: 0, offerDiscount: 0, shipping: 0, total: subtotal + extra, paymentFee: extra, tip: 0, advance: 0,
     tracking: { src: "site-chat", sourceUrl: page.slice(0, 500) }, manualTags: [SITE_BOT_TAG],
   }).returning();
   const placed = await finalizeOrder(store, o, { status: "cod_placed" });
