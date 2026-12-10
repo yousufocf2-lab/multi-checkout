@@ -196,7 +196,7 @@ function funNews(key: string, facts: Item[]) {
           method: "POST",
           headers: { "x-api-key": process.env.ANTHROPIC_API_KEY!, "anthropic-version": "2023-06-01", "content-type": "application/json" },
           body: JSON.stringify({
-            model: aiModel(), max_tokens: 900,
+            model: aiModel(), max_tokens: 2000,
             system: `You write the fun scrolling news strip on an Indian online store owner's dashboard, like a TV news ticker. From the FACTS below, write 7 to 9 short headlines in Hinglish (simple Hindi in Latin letters, with a few English words), each under 120 characters, each with 1–2 fitting emojis. Make them interesting and funny: cricket comparisons (Dhoni finishing with a last-ball six, Kohli's chase, Sachin's century, a duck), playful comparisons between the weekly batches (e.g. "Aye mere pyare 15 Nov to 21 Nov batch, kuchh seekho 1 Nov to 7 Nov batch se 😅" when one is in loss or worse), cheering for team members who did well, a gentle friendly nudge to someone who is behind, and a word for whoever is on leave or a break. Use the batch names exactly as written in FACTS (like "22 Nov to 30 Nov batch"), never "1st batch" or "4th batch". Use ONLY the numbers in FACTS, exactly; never invent a number, a name or an event. Never insult or shame anyone; the team reads this too. Output only a JSON array of strings.`,
             messages: [{ role: "user", content: `FACTS:\n${facts.map((f) => `- ${f.text}`).join("\n")}` }],
           }),
@@ -204,7 +204,11 @@ function funNews(key: string, facts: Item[]) {
         });
         const j = (await res.json().catch(() => ({}))) as { content?: { type: string; text?: string }[] };
         const raw = j.content?.find((x) => x.type === "text")?.text ?? "";
-        const arr = JSON.parse(raw.slice(raw.indexOf("["), raw.lastIndexOf("]") + 1)) as unknown[];
+        if (!raw) throw new Error(`no text: ${JSON.stringify(j).slice(0, 200)}`);
+        // A JSON array of strings; if it got cut off, keep every complete string
+        let arr: unknown[];
+        try { arr = JSON.parse(raw.slice(raw.indexOf("["), raw.lastIndexOf("]") + 1)) as unknown[]; }
+        catch { arr = [...raw.matchAll(/"((?:[^"\\]|\\.)*)"/g)].map((m) => { try { return JSON.parse(`"${m[1]}"`) as string; } catch { return ""; } }); }
         const lines = arr.filter((x): x is string => typeof x === "string").map((x) => x.trim().slice(0, 160)).filter(Boolean).slice(0, 10);
         newsCache.set(key, { at: Date.now(), lines });
       } catch (e) {
