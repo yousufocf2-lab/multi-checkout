@@ -20,7 +20,7 @@ import { requestAddressChange } from "./address-request.server";
 import { abandonedFor, missingFields, placeAbandonedForWai, saveCheckoutDetails } from "./cart-whatsapp.server";
 import { waiOwnerRules } from "./inbox-rules.server";
 import { lessonsPrompt } from "./wai-lessons.server";
-import { reportDeliveryIssue } from "./delivery-issues.server";
+import { reportDeliveryIssue, deliveryNote } from "./delivery-issues.server";
 import { waImageUrl } from "./wa-img";
 import { WA_SLOTS, type WaMediaItem } from "./wa-media";
 import { chargeUsage } from "./wallet.server";
@@ -165,6 +165,20 @@ const TOOLS = [
     name: "confirm_order",
     description: "The customer clearly wants their Cash-on-Delivery order that still needs confirming (needsConfirm in ORDERS): they TYPED a clear yes (e.g. 'haan bhej do', 'confirm hai', 'jaldi bhejna', 'haan chahiye'). Confirms it so it ships; no call needed. Never on a button tap, 'ok' to something else, or a mere question.",
     input_schema: { type: "object", properties: { order: { type: "string", description: "Order number (optional if only one needs confirming)" }, why: { type: "string", description: "Their words that show they want it" } }, required: ["why"] },
+  },
+  {
+    name: "delivery_note",
+    description: "On a parcel already with the courier (out for delivery, failed delivery or going back): the customer says they have NO MONEY right now / can't take it now (kind no_money), or wants it delivered MORE THAN 3 DAYS from today (kind later_date). Only alerts the delivery manager (no courier ticket); you keep chatting and convincing them. Not for a complaint about the courier: use delivery_issue for that.",
+    input_schema: {
+      type: "object",
+      properties: {
+        order: { type: "string", description: "Order number from THIS CUSTOMER'S ORDERS (optional if only one is with the courier)" },
+        kind: { type: "string", enum: ["no_money", "later_date"] },
+        said: { type: "string", description: "What the customer said, one short line in simple Hindi written in Latin letters (Hinglish)" },
+        date: { type: "string", description: "later_date: the day they asked for, e.g. 'Mon, 14 Dec'" },
+      },
+      required: ["kind", "said"],
+    },
   },
   {
     name: "request_call",
@@ -404,6 +418,12 @@ async function newOrderStatus(store: Store, phone: string) {
   return { allowed: true, why: "" };
 }
 
+/** The owner's lines for getting a parcel with the courier delivered (no money right now / wants it much later). */
+const DELIVERY_PUSH = `- GETTING A PARCEL DELIVERED (an order already with the courier). Try your very best, warmly and politely, to get it delivered; never rude, never threaten, never invent anything.
+  • "Paise nahi hain / abhi nahi le sakta / baad mein lunga": call delivery_note (kind no_money) once, NOT delivery_issue (no ticket). Then explain very lovingly, in your own words, like: "Sir, itni sasti deal is ghadi par aage milna mushkil hai. Pichhle 3 saal se har saal iska daam badha hai, aur abhi bonus ye hai ki jo ghadi market mein lagbhag ₹3,150 ki milti hai wo aapko yahan sirf ₹1,899 mein mil rahi hai (4GB wali jo market mein lagbhag ₹2,899 ki hai, wo sirf ₹1,699 mein). Main chahunga ki aap ye mauka na jaane dein: abhi kisi dost ya rishtedaar se lekar parcel receive kar lijiye, aur jab aapke paas paise aa jayein tab unhe lauta dijiyega. Dobara order karne par yahi rate milega, iski guarantee nahi hai. Aap chahein to try kar sakte hain, baaki aapki marzi." Use the market prices only for the CiberModa watch (the price they pay comes from ORDERS / PRODUCTS); for any other product leave the market-price part out. Never say a fixed date for a price rise, and never say the price will surely go up.
+  • They want it delivered MORE THAN 3 DAYS from today (e.g. today is 10 Dec and they say 14 Dec): call delivery_note (kind later_date, with the date) once, NOT delivery_issue. Then explain politely: "Sir, hum aapka parcel courier ke paas zyada se zyada 3 din hi rukwa sakte hain, usse zyada nahi; warna majbooran ye wapas (RTO) chala jayega aur aap itni achhi aur sasti deal kho denge. Dobara order karne par yahi price milega iski guarantee nahi hai." Ask them to take it within the next 3 days (a friend or family member can receive it). If they agree to a day within 3 days, call delivery_issue (kind reschedule) with that day.
+  • If they still say no after you have tried twice with different reasons, stop pushing: thank them politely and leave it ("theek hai sir, aapki marzi").`;
+
 function systemPrompt(store: Store, info: string, products: unknown, myOrders: unknown, customerName: string, canOrder: { allowed: boolean; why: string } = { allowed: true, why: "" }, ownerRules = "") {
   const today = new Date().toLocaleDateString("en-IN", { timeZone: "Asia/Kolkata", weekday: "long", day: "numeric", month: "long", year: "numeric" });
   const pct = Math.min(90, Math.max(0, Number(store.waAi?.prepayPct) || 0));
@@ -459,6 +479,7 @@ TRUTH RULES (very important)
 - Never tell the purchase price / cost price / margin, supplier, or anything internal (team, RTO, ads, other stores).
 - Never agree to open-box delivery, a free return, or any special favour unless OWNER'S RULES / STORE INFO clearly allow it for that order's payment method.
 - Delivery problems on an order already with the courier (rider didn't call or come, fake failed delivery, still not delivered, wants it today, angry, wants to cancel because of it): call delivery_issue right away, then tell them what it returns in "tell", in your own words. Never say a team member's name: always "hamare delivery manager". Don't hand these chats off.
+${DELIVERY_PUSH}
 - Never tell a Cash-on-Delivery customer they can see, check, open or try the product before paying (and don't invite them to refuse the parcel): the delivery person may not allow it and the parcel comes back. Reassure them with the return / replacement policy instead.
 - Read what they are really asking (e.g. "COD hai to paise account mein kaise aayenge?" = how does a refund reach me if I paid cash) and answer exactly that.
 - Don't call tell_team for anything PRODUCTS, OWNER'S RULES or STORE INFO already answer (or that clearly follows from them): answer it yourself.
@@ -512,9 +533,9 @@ function reachBlock(r: NonNullable<ConvAi["reach"]>) {
   if (r.kind === "followup") return `${head}: it was the time they asked us to call back, and we reminded them that the order still needs confirming.
 - They can confirm right here: if they clearly say yes, call confirm_order. If they want to talk to our executive, call request_call. If they don't want it, call cancel_order.`;
   if (r.kind === "ndr") return `${head}: ${r.reason?.startsWith("4 pm") ? "it went out for delivery today and isn't delivered yet; we asked whether they got it" : `the delivery failed today (courier's reason: "${r.reason ?? "not given"}")`}.
-- We told them what the delivery boy said and asked if it's true. If they say it's NOT true (they were at home, no call came, the phone was on, nobody came), call delivery_issue right away with kind fake_ndr (or no_call) and a professional English ticket for the courier (AWB, what the courier claimed, what the customer says, when they're available, "please re-attempt"), then reassure them that the delivery manager is getting it re-delivered. If it IS true but they want it (another day, another time, address detail): call delivery_issue (reschedule / address) with when and where. If they got it, say thanks.`;
+- We told them what the delivery boy said and asked if it's true. If they say it's NOT true (they were at home, no call came, the phone was on, nobody came), call delivery_issue right away with kind fake_ndr (or no_call) and a professional English ticket for the courier (AWB, what the courier claimed, what the customer says, when they're available, "please re-attempt"), then reassure them that the delivery manager is getting it re-delivered. If it IS true but they want it (another day, another time, address detail): call delivery_issue (reschedule / address) with when and where. If they got it, say thanks. If they say they have no money or want it much later, follow GETTING A PARCEL DELIVERED.`;
   if (r.kind === "rto") return `${head}: it couldn't be delivered and is now going back to us.
-- If they still want it, call delivery_issue with kind stop_rto (say what they said and when they'll be available), then reassure them that the delivery manager will try to stop the return and get it re-delivered. If they don't want it, thank them politely, no pushing.`;
+- If they still want it, call delivery_issue with kind stop_rto (say what they said and when they'll be available), then reassure them that the delivery manager will try to stop the return and get it re-delivered. If they don't want it or have no money right now, follow GETTING A PARCEL DELIVERED (try your best, at most twice, then accept politely).`;
   return "";
 }
 
@@ -787,6 +808,8 @@ THEIR EARLIER ORDER ${cAsk.order} WAS CANCELLED ON A CALL, and they have ordered
           res = await saveCancelReason(store, conv, String(c.input.reason ?? ""));
         } else if (c.name === "delivery_issue") {
           res = await reportDeliveryIssue(store, conv, c.input as never);
+        } else if (c.name === "delivery_note") {
+          res = await deliveryNote(store, conv, c.input as never);
         } else if (c.name === "cancel_order") {
           res = await cancelForCustomer(store, conv.phone, String(c.input.order ?? ""), String(c.input.reason ?? ""));
         } else if (c.name === "place_abandoned_order") {
@@ -873,6 +896,10 @@ export async function previewWaAi(store: Store, history: { role: "user" | "assis
       if (c.name === "delivery_issue") {
         actions.push(`Would send a delivery complaint to the delivery manager: ${String(c.input.summary ?? "")}`);
         return { type: "tool_result", tool_use_id: c.id, content: JSON.stringify({ ok: true, tell: "Hamare delivery manager ko aapki shikayat bhej di gayi hai. Wo 30 minute ke andar courier company se baat karke aapke order par kaam shuru kar denge." }) };
+      }
+      if (c.name === "delivery_note") {
+        actions.push(`Would alert the delivery manager (no ticket): ${String(c.input.kind ?? "")} · ${String(c.input.said ?? "")}`);
+        return { type: "tool_result", tool_use_id: c.id, content: JSON.stringify({ ok: true, note: "The delivery manager has been told (no ticket). Keep convincing them politely." }) };
       }
       if (c.name === "cancel_order") {
         actions.push(`Would cancel the order${c.input.order ? ` ${String(c.input.order)}` : ""}: ${String(c.input.reason ?? "")}`);

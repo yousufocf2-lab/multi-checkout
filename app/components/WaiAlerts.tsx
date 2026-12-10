@@ -9,7 +9,7 @@ import { Icon } from "./Icons";
 import { WaiLogo } from "./Wai";
 
 type A = {
-  key: string; kind: "complaint" | "no_reply" | "asked" | "replied" | "not_sent"; about: "ndr" | "rto" | "other";
+  key: string; kind: "complaint" | "no_reply" | "asked" | "replied" | "not_sent" | "no_money" | "later_date"; about: "ndr" | "rto" | "other";
   storeId: number; store: string; orderId: string; orderLink: string; name: string; customer: string; phone: string; city: string;
   said: string; text: string; summary?: string; at: string; chat: string | null; link: string; issueId?: number; ticket?: string[]; late?: boolean;
 };
@@ -22,6 +22,8 @@ const LOOK: Record<A["kind"], { label: string; dot: string; chip: string }> = {
   not_sent: { label: "Couldn't message · call them", dot: "#667085", chip: "bg-[#f2f4f7] text-[#344054]" },
   replied: { label: "Customer replied", dot: "#2e90fa", chip: "bg-[#eff8ff] text-[#175cd3]" },
   asked: { label: "Wai asked · waiting", dot: "#12b76a", chip: "bg-[#ecfdf3] text-[#067647]" },
+  no_money: { label: "No money right now · no ticket", dot: "#7a5af8", chip: "bg-[#f4f3ff] text-[#5925dc]" },
+  later_date: { label: "Wants delivery later · no ticket", dot: "#7a5af8", chip: "bg-[#f4f3ff] text-[#5925dc]" },
 };
 const inr = (p: number) => "₹" + Math.round(p / 100).toLocaleString("en-IN");
 const ago = (iso: string) => {
@@ -75,7 +77,7 @@ export function WaiAlerts({ followUps = true }: { followUps?: boolean }) {
         followUps ? fetch("/api/follow-ups-due", { credentials: "same-origin", headers: { Accept: "application/json" } }).then((r) => (r.ok ? r.json() : { items: [] })).catch(() => ({ items: [] })) : Promise.resolve({ items: [] }),
       ]) as [{ items: A[] }, { items: Due[] }];
       const next = a.items ?? [], nextDue = f.items ?? [];
-      const urgentNew = next.filter((x) => (x.kind === "complaint" || x.kind === "no_reply") && known.current && !known.current.has(`${x.key}:${x.kind}`));
+      const urgentNew = next.filter((x) => (x.kind === "complaint" || x.kind === "no_reply" || x.kind === "no_money" || x.kind === "later_date") && known.current && !known.current.has(`${x.key}:${x.kind}`));
       const dueNew = nextDue.filter((x) => knownDue.current && !knownDue.current.has(x.id));
       const firstDue = knownDue.current == null && nextDue.length > 0;
       known.current = new Set(next.map((x) => `${x.key}:${x.kind}`));
@@ -102,9 +104,9 @@ export function WaiAlerts({ followUps = true }: { followUps?: boolean }) {
 
   if (!total) return null;
 
-  const act = async (a: A, intent: "copied" | "done" | "seen") => {
+  const act = async (a: A, intent: "copied" | "done" | "seen" | "seen_flag") => {
     const fd = new FormData();
-    fd.set("intent", intent); fd.set("storeId", String(a.storeId)); fd.set("id", intent === "seen" ? a.orderId : String(a.issueId ?? ""));
+    fd.set("intent", intent); fd.set("storeId", String(a.storeId)); fd.set("id", intent === "seen" || intent === "seen_flag" ? a.orderId : String(a.issueId ?? ""));
     if (intent !== "copied") setItems((l) => l.filter((x) => x.key !== a.key));
     const r = await fetch("/api/wai-alerts", { method: "POST", body: fd, credentials: "same-origin" }).then((x) => x.json()).catch(() => null) as { ok?: string; error?: string } | null;
     if (r?.ok || r?.error) { setMsg(r.ok ?? r.error ?? null); setTimeout(() => setMsg(null), 3500); }
@@ -266,7 +268,7 @@ export function WaiAlerts({ followUps = true }: { followUps?: boolean }) {
                       {a.chat && <Link to={a.chat} onClick={() => setOpen(false)} className="btn-secondary h-8 px-3 text-[12px]">Open chat</Link>}
                       {a.kind === "complaint"
                         ? <button type="button" onClick={() => void act(a, "done")} className="btn-secondary h-8 px-3 text-[12px]">Solved</button>
-                        : <button type="button" onClick={() => void act(a, "seen")} className="btn-secondary h-8 px-3 text-[12px]">Got it</button>}
+                        : <button type="button" onClick={() => void act(a, a.kind === "no_money" || a.kind === "later_date" ? "seen_flag" : "seen")} className="btn-secondary h-8 px-3 text-[12px]">Got it</button>}
                     </div>
                   </li>
                 );

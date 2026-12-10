@@ -114,6 +114,34 @@ export async function reportDeliveryIssue(store: Store, conv: { id: number; phon
 }
 const num = (name: string) => name.replace(/^#/, "");
 
+/**
+ * Not a complaint, so no courier ticket: the customer of a parcel with the courier says they have no money right now,
+ * or wants it delivered more than 3 days later. Wai keeps convincing them; the delivery manager just gets an alert.
+ */
+export async function deliveryNote(store: Store, conv: { id: number; phone: string }, input: { order?: string; kind?: string; said?: string; date?: string }) {
+  const rows = (await db.select().from(orders).where(and(eq(orders.storeId, store.id), sql`right(regexp_replace(${orders.customer}->>'phone', '\\D', '', 'g'), 10) = ${digits(conv.phone)}`))
+    .orderBy(desc(orders.createdAt)).limit(6)).filter((o) => o.awb && !o.deliveredAt && !o.cancelledAt && !["rto", "returned", "cancelled", "delivered"].includes(o.shipStatus ?? ""));
+  const n = String(input.order ?? "").replace(/[^0-9A-Za-z]/g, "");
+  const o = (n && rows.find((x) => (x.shopifyOrderName ?? "").replace(/[^0-9A-Za-z]/g, "") === n)) || rows[0];
+  if (!o) return { error: "No order of this customer is with the courier right now." };
+  const kind = input.kind === "later_date" ? "later_date" : "no_money";
+  const said = String(input.said ?? "").trim().slice(0, 300);
+  const date = String(input.date ?? "").trim().slice(0, 40) || undefined;
+  const same = o.waiFlag && o.waiFlag.kind === kind && !o.waiFlag.seen;
+  await db.update(orders).set({ waiFlag: { kind, said, ...(date ? { date } : {}), at: same ? o.waiFlag!.at : new Date().toISOString() } }).where(eq(orders.id, o.id));
+  const name = o.shopifyOrderName ?? `#${o.id.slice(-6).toUpperCase()}`;
+  if (!same && store.ownerId) {
+    const memberId = await deliveryManagerFor(store, o.ofdAssignedTo);
+    await pushToPeople(store.ownerId, memberId, {
+      title: `${num(name)} · ${o.customer.city ?? ""} · ${kind === "no_money" ? "No money right now" : `Wants delivery later${date ? ` (${date})` : ""}`} · ${formatINR(o.total)}${o.paymentMethod === "cod" ? " COD" : ""}`,
+      body: (said || (kind === "no_money" ? "Customer ne kaha abhi paise nahi hain." : "Customer 3 din ke baad delivery maang raha hai.")) + " Wai samjha raha hai.",
+      link: "/dashboard/calls?mode=alerts", tag: `wf${o.id}`,
+    }).catch(() => 0);
+  }
+  console.log(`[delivery-note] store ${store.id} ${name}: ${kind}${date ? ` ${date}` : ""}`);
+  return { ok: true, note: "The delivery manager has been told (no ticket). Keep convincing them politely as your instructions say. Never tell any team member's name." };
+}
+
 /** The delivery manager copied the ticket: Wai tells the customer at once that the complaint is filed. */
 export async function ticketCopied(store: Store, id: number, by: string) {
   const [i] = await db.select().from(deliveryIssues).where(and(eq(deliveryIssues.id, id), eq(deliveryIssues.storeId, store.id))).limit(1);

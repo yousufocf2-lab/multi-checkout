@@ -1109,6 +1109,7 @@ export const orders = pgTable(
     followUpAt: timestamp("follow_up_at", { withTimezone: true }),
     waiCall: jsonb("wai_call").$type<WaiCall>(), // Wai's WhatsApp message for this order (not reachable, wrong number, follow-up reminder, NDR, RTO)
     callBrief: text("call_brief"), // short note for the caller from the customer's WhatsApp chat
+    waiFlag: jsonb("wai_flag").$type<WaiFlag>(),
     callAttempts: integer("call_attempts").notNull().default(0),
     confirmAt: timestamp("confirm_at", { withTimezone: true }),
     waMessageId: text("wa_message_id"),
@@ -1291,6 +1292,9 @@ export type AddressChange = { address1?: string; address2?: string; city?: strin
 export type OrderAddrRequest = { at: string; status: "open" | "done" | "closed"; memberIds: number[]; convId: number | null; text: string; change: AddressChange; doneAt?: string; doneBy?: string; /** the customer's 📍 location pin, as a Google Maps link */ map?: string; /** Wai changed it itself from the pin */ byWai?: boolean };
 /** Wai messaged the customer about this order. kind: nudge = caller couldn't reach them; wrong = caller was told it's
  *  not the buyer's number; followup = the call-back time came; ndr = delivery failed; rto = parcel is going back. */
+/** Wai heard something on a parcel with the courier that the delivery manager should know (an alert, no courier ticket). */
+export type WaiFlag = { kind: "no_money" | "later_date"; said: string; date?: string; at: string; seen?: boolean };
+
 export type WaiCall = {
   kind: "nudge" | "wrong" | "followup" | "ndr" | "rto"; reason?: string; at: string; memberId?: number | null; by?: string;
   sent?: "chat" | "template" | null; error?: string; repliedAt?: string; wantsCall?: string; outcome?: "confirmed" | "cancelled" | "back_to_caller" | "call_asked";

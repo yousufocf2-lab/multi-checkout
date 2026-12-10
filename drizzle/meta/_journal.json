@@ -883,6 +883,13 @@
       "when": 1798491600000,
       "tag": "0125_site_bot",
       "breakpoints": true
+    },
+    {
+      "idx": 126,
+      "version": "7",
+      "when": 1798578000000,
+      "tag": "0126_wai_flag",
+      "breakpoints": true
     }
   ]
 }

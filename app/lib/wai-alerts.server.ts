@@ -88,7 +88,7 @@ async function summarise(store: Store, o: { id: string; name: string | null; wc:
 }
 
 export type WaiAlert = {
-  key: string; kind: "complaint" | "no_reply" | "asked" | "replied" | "not_sent"; about: "ndr" | "rto" | "other";
+  key: string; kind: "complaint" | "no_reply" | "asked" | "replied" | "not_sent" | "no_money" | "later_date"; about: "ndr" | "rto" | "other";
   storeId: number; store: string; orderId: string; orderLink: string; name: string; customer: string; phone: string; city: string;
   said: string; text: string; summary?: string; at: string; chat: string | null; link: string; issueId?: number; ticket?: string[]; late?: boolean;
 };
@@ -122,6 +122,23 @@ export async function waiAlerts(viewer: Viewer): Promise<WaiAlert[]> {
         chat: i.convId ? `${base}/inbox?c=${i.convId}` : null, link: `${base}/calls?mode=alerts`, issueId: i.id, ticket: i.ticket, late: i.late,
       });
     }
+    // No money right now / wants it much later: an alert only, no courier ticket
+    const flags = await db.select({ id: orders.id, name: orders.shopifyOrderName, customer: orders.customer, f: orders.waiFlag, ndrReason: orders.ndrReason })
+      .from(orders).where(and(eq(orders.storeId, store.id), gte(orders.createdAt, new Date(Date.now() - 40 * 86400_000)),
+        sql`${orders.waiFlag} is not null and coalesce(${orders.waiFlag}->>'seen', '') <> 'true' and (${orders.waiFlag}->>'at')::timestamptz >= ${new Date(Date.now() - 72 * 3600_000).toISOString()}::timestamptz`,
+        sql`coalesce(${orders.shipStatus}, '') not in ('delivered','returned','cancelled')`, me != null ? sql`(${orders.ofdAssignedTo} is null or ${orders.ofdAssignedTo} = ${me})` : undefined))
+      .limit(40);
+    for (const o of flags) {
+      if (!o.f) continue;
+      const phone = digits(o.customer.phone);
+      const [conv] = await db.select({ id: waConversations.id }).from(waConversations).where(and(eq(waConversations.storeId, store.id), eq(waConversations.phone, phone))).limit(1);
+      out.push({
+        key: `f${o.id}`, kind: o.f.kind, about: "ndr", storeId: store.id, store: store.name, orderId: o.id, orderLink: `/dashboard/orders/${encodeURIComponent(o.id)}`, name: nameOf(o),
+        customer: [o.customer.firstName, o.customer.lastName].filter(Boolean).join(" "), phone, city: o.customer.city ?? "", said: courierSaid(o.ndrReason),
+        text: o.f.kind === "no_money" ? "Customer ne kaha abhi paise nahi hain. Wai samjha raha hai. Ticket nahi bana." : `Customer ${o.f.date ? `${o.f.date} ko` : "3 din ke baad"} delivery maang raha hai. Wai 3 din ke andar lene ke liye samjha raha hai. Ticket nahi bana.`,
+        summary: o.f.said || undefined, at: o.f.at, chat: conv ? `${base}/inbox?c=${conv.id}` : null, link: `${base}/calls?mode=alerts`,
+      });
+    }
     // Failed deliveries / returns Wai asked about
     const rows = await db.select({ id: orders.id, name: orders.shopifyOrderName, customer: orders.customer, wc: orders.waiCall, ndrReason: orders.ndrReason, ship: orders.shipStatus, ofd: orders.ofdAssignedTo })
       .from(orders).where(and(eq(orders.storeId, store.id), gte(orders.createdAt, new Date(Date.now() - 40 * 86400_000)),
@@ -151,7 +168,7 @@ export async function waiAlerts(viewer: Viewer): Promise<WaiAlert[]> {
       });
     }
   }
-  const rank: Record<WaiAlert["kind"], number> = { complaint: 0, no_reply: 1, not_sent: 2, replied: 3, asked: 4 };
+  const rank: Record<WaiAlert["kind"], number> = { complaint: 0, no_reply: 1, not_sent: 2, no_money: 3, later_date: 3, replied: 4, asked: 5 };
   return out.sort((a, b) => rank[a.kind] - rank[b.kind] || Date.parse(b.at) - Date.parse(a.at)).slice(0, 60);
 }
 
@@ -163,6 +180,10 @@ export async function waiAlertAction(viewer: Viewer, intent: string, storeId: nu
   if (!store) return { error: "Store not found" };
   if (intent === "copied") return ticketCopied(store, Number(id), by);
   if (intent === "done") return closeIssue(store, Number(id), by);
+  if (intent === "seen_flag") {
+    await db.update(orders).set({ waiFlag: sql`${orders.waiFlag} || '{"seen": true}'::jsonb` }).where(and(eq(orders.id, id), eq(orders.storeId, storeId)));
+    return { ok: "OK" };
+  }
   if (intent === "seen") {
     await db.update(orders).set({ waiCall: sql`${orders.waiCall} || '{"seen": true}'::jsonb` }).where(and(eq(orders.id, id), eq(orders.storeId, storeId)));
     return { ok: "OK" };
