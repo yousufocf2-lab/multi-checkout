@@ -417,6 +417,8 @@ export async function shipmentActivity(storeId: number, w: DateWindow) {
   const inWin = (expr: SQL | AnyColumn) => sql`(${w.from ? sql`${expr} >= ${w.from.toISOString()}::timestamptz` : sql`true`} and ${w.to ? sql`${expr} < ${w.to.toISOString()}::timestamptz` : sql`true`})`;
   const [r] = await db.select({
     shipped: sql<number>`count(*) filter (where ${orders.shipStatus} <> 'cancelled' and ${inWin(shippedCol)})::int`,
+    // Of those, how many the courier actually picked up (anything past "awaiting pickup")
+    picked: sql<number>`count(*) filter (where ${orders.shipStatus} not in ('cancelled', 'pickup_pending') and ${inWin(shippedCol)})::int`,
     delivered: sql<number>`count(*) filter (where ${orders.shipStatus} = 'delivered' and ${inWin(orders.deliveredAt)})::int`,
     deliveredPaise: sql<string>`coalesce(sum(${orders.total}) filter (where ${orders.shipStatus} = 'delivered' and ${inWin(orders.deliveredAt)}), 0)`,
     rto: sql<number>`count(*) filter (where ${orders.shipStatus} in ('rto', 'rto_transit', 'returned') and ${inWin(orders.shipStatusAt)})::int`,
@@ -428,7 +430,7 @@ export async function shipmentActivity(storeId: number, w: DateWindow) {
     ndrNow: sql<number>`count(*) filter (where ${orders.shipStatus} = 'ndr')::int`,
   }).from(orders).where(and(eq(orders.storeId, storeId), isNotNull(orders.shipStatus), gt(orders.createdAt, new Date(Date.now() - 400 * 86400_000))));
   return {
-    shipped: r?.shipped ?? 0, delivered: r?.delivered ?? 0, deliveredPaise: Number(r?.deliveredPaise ?? 0), rto: r?.rto ?? 0,
+    shipped: r?.shipped ?? 0, picked: r?.picked ?? 0, delivered: r?.delivered ?? 0, deliveredPaise: Number(r?.deliveredPaise ?? 0), rto: r?.rto ?? 0,
     ofd: r?.ofd ?? 0, ndr: r?.ndr ?? 0, inTransit: r?.inTransit ?? 0, pickup: r?.pickup ?? 0, outNow: r?.outNow ?? 0, ndrNow: r?.ndrNow ?? 0,
   };
 }

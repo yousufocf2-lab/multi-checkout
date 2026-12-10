@@ -214,7 +214,7 @@ function HeadlineTicker() {
     const load = () => fetch(`/api/home-ticker${qs}`, { credentials: "same-origin", headers: { Accept: "application/json" } })
       .then((r) => (r.ok ? r.json() : null)).then((j: { items?: typeof items } | null) => { if (live && j?.items) setItems(j.items); }).catch(() => {});
     void load();
-    const t = setInterval(load, 5 * 60_000);
+    const t = setInterval(load, 2 * 60_000);
     return () => { live = false; clearInterval(t); };
   }, [qs]);
   if (!items.length) return null;

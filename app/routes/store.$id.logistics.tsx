@@ -240,7 +240,7 @@ function Overview({ d, total, canBook, onGear }: { d: D; total: number; canBook:
   const showNdr = () => { const n = new URLSearchParams(sp); n.set("ship", "ndr"); n.delete("page"); setSp(n, { preventScrollReset: true }); document.getElementById("shipments")?.scrollIntoView({ behavior: "smooth" }); };
   const n = (x: number) => x.toLocaleString("en-IN");
   const cells = [
-    { label: "Shipped", value: n(a.shipped), sub: `Got an AWB · ${d.rangeText}` },
+    { label: "Shipped", value: n(a.shipped), sub: a.shipped ? `${n(a.picked)} picked up${a.shipped > a.picked ? ` · ${n(a.shipped - a.picked)} not yet` : ""} · ${d.rangeText}` : `Got an AWB · ${d.rangeText}` },
     { label: "Delivered", value: n(a.delivered), sub: a.delivered ? `₹${Math.round(a.deliveredPaise / 100).toLocaleString("en-IN")} · ${rate(a.delivered)} of finished` : "None on these dates", tone: a.delivered ? "text-[#067647]" : "" },
     { label: "RTO", value: n(a.rto), sub: a.rto ? `${rate(a.rto)} of finished` : "None on these dates", tone: done && a.rto / done > 0.2 ? "text-[#b42318]" : "" },
     { label: "In transit", value: n(a.inTransit), sub: a.pickup ? `Right now · +${n(a.pickup)} awaiting pickup` : "Right now" },

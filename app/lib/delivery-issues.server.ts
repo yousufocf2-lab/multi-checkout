@@ -72,11 +72,11 @@ export function ticketParts(text: string, max = 300) {
  * The delivery manager only deals with parcels at the customer's door: out for delivery, a failed delivery (NDR) in
  * the last few days, or going back after one. A parcel still in transit is Wai's own job (no ticket, no alert).
  */
-export function atDoor(o: { shipStatus?: string | null; ofdAt?: Date | null; ndrAt?: Date | null }) {
-  if (["out_for_delivery", "ndr", "rto_transit"].includes(o.shipStatus ?? "")) return true;
-  const ago = (d?: Date | null) => (d ? Date.now() - d.getTime() : Infinity);
-  return ago(o.ndrAt) < 4 * 86400_000 || ago(o.ofdAt) < 86400_000;
+export function atDoor(o: { shipStatus?: string | null }) {
+  // The parcel's status right now: once it shows "in transit" again it is Wai's, whatever happened before
+  return AT_DOOR.includes(o.shipStatus ?? "");
 }
+export const AT_DOOR = ["out_for_delivery", "ndr", "rto_transit"];
 const IN_TRANSIT = "This parcel is still IN TRANSIT (not out for delivery yet), so it is not a complaint for the delivery manager: nothing was sent to anyone. Handle it yourself as GETTING A PARCEL DELIVERED / IN TRANSIT says: use expectedDelivery from ORDERS, be warm and patient, and never promise a date.";
 
 const digits = (s: string | null | undefined) => String(s ?? "").replace(/\D/g, "").slice(-10);
@@ -203,7 +203,7 @@ export async function issueBoard(store: Store, me: number | null) {
     .where(and(eq(deliveryIssues.storeId, store.id), inArray(deliveryIssues.status, ["open", "ticket"]), me != null ? eq(deliveryIssues.memberId, me) : undefined))
     .orderBy(asc(deliveryIssues.createdAt)).limit(100);
   // A complaint on a parcel still in transit waits (Wai handles the customer) until it is out for delivery / NDR
-  return rows.filter((r) => atDoor({ shipStatus: r.ship, ofdAt: r.ofdAt, ndrAt: r.ndrAt })).map(({ i, ...o }) => ({
+  return rows.filter((r) => atDoor({ shipStatus: r.ship })).map(({ i, ...o }) => ({
     id: i.id, orderId: i.orderId, convId: i.convId, kind: ISSUE_KINDS[i.kind] ?? i.kind, summary: i.summary, wants: i.wants, angry: i.angry, ticket: i.ticket,
     status: i.status, at: i.createdAt.toISOString(), dueAt: i.dueAt?.toISOString() ?? null, late: i.status === "open" && !!i.dueAt && i.dueAt < new Date(), ticketBy: i.ticketBy,
     name: o.name ?? `#${i.orderId.slice(-6).toUpperCase()}`, customer: [o.customer.firstName, o.customer.lastName].filter(Boolean).join(" "), phone: digits(o.customer.phone),
@@ -214,7 +214,7 @@ export async function issueBoard(store: Store, me: number | null) {
 export async function issueCount(storeId: number, me: number | null) {
   const [r] = await db.select({ n: sql<number>`count(*)::int` }).from(deliveryIssues).innerJoin(orders, eq(orders.id, deliveryIssues.orderId))
     .where(and(eq(deliveryIssues.storeId, storeId), eq(deliveryIssues.status, "open"), me != null ? eq(deliveryIssues.memberId, me) : undefined,
-      sql`(${orders.shipStatus} in ('out_for_delivery','ndr','rto_transit') or ${orders.ndrAt} > now() - interval '4 days' or ${orders.ofdAt} > now() - interval '1 day')`));
+      sql`${orders.shipStatus} in ('out_for_delivery','ndr','rto_transit')`));
   return Number(r?.n ?? 0);
 }
 

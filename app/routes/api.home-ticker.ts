@@ -2,14 +2,15 @@
 // shipping, deliveries, profit, each team member's calls and this month's incentive, the delivery manager's work and
 // what Wai did. Owners only (it shows team pay). Cached for 5 minutes per owner and store selection.
 import { json, type LoaderFunctionArgs } from "@remix-run/node";
-import { and, eq, sql } from "drizzle-orm";
-import { db, teamMembers } from "~/db.server";
+import { and, eq, gte, inArray, isNull, lte, sql } from "drizzle-orm";
+import { db, teamBreaks, teamLeaves, teamMembers } from "~/db.server";
 import { isPrincipal, requireViewer, viewerStores } from "~/lib/auth.server";
 import { istToday, type Range } from "~/lib/dates";
 import { memberBatch } from "~/lib/payroll.server";
 import { pnl } from "~/lib/pnl.server";
 import { dashboardScope } from "~/lib/selection.server";
 import { teamReport } from "~/lib/team-report.server";
+import { BREAK_KINDS, breakMinutesToday, type BreakKind } from "~/lib/team-time.server";
 
 type Item = { icon: string; text: string; tone?: "good" | "bad" };
 const cache = new Map<string, { at: number; items: Item[] }>();
@@ -25,7 +26,7 @@ export async function loader({ request }: LoaderFunctionArgs) {
   if (!scope.length || scope.length > 12) return json({ items: [] });
   const key = scope.map((s) => s.id).sort().join(",");
   const hit = cache.get(key);
-  if (hit && Date.now() - hit.at < 5 * 60_000) return json({ items: hit.items }, { headers: { "Cache-Control": "no-store" } });
+  if (hit && Date.now() - hit.at < 2 * 60_000) return json({ items: hit.items }, { headers: { "Cache-Control": "no-store" } });
 
   const today = istToday();
   const range: Range = { preset: "today", since: today, until: today };
@@ -92,6 +93,30 @@ export async function loader({ request }: LoaderFunctionArgs) {
     if (x.abandoned) parts.push(`${plural(x.abandoned, "abandoned checkout")} converted`);
     if (parts.length) items.push({ icon: "phone", text: `${first} today: ${parts.join(" · ")}` });
   }
+  // Who is on leave today / on a break right now, and break time today
+  const sids = staff.map((m) => m.id);
+  if (sids.length) {
+    const [leaves, mins, open] = await Promise.all([
+      db.select({ id: teamLeaves.memberId, kind: teamLeaves.kind }).from(teamLeaves).where(and(inArray(teamLeaves.memberId, sids), eq(teamLeaves.status, "approved"),
+        lte(teamLeaves.fromDate, today), gte(teamLeaves.toDate, today))),
+      breakMinutesToday(sids),
+      db.select({ id: teamBreaks.memberId, kind: teamBreaks.kind, at: teamBreaks.startedAt }).from(teamBreaks)
+        .where(and(inArray(teamBreaks.memberId, sids), isNull(teamBreaks.endedAt), gte(teamBreaks.startedAt, from))),
+    ]);
+    for (const m of staff) {
+      const first = m.name.split(" ")[0];
+      const lv = leaves.find((l) => l.id === m.id);
+      if (lv) { items.push({ icon: "calendar", text: `${first} is on ${lv.kind === "half" ? "half-day leave" : "leave"} today`, tone: "bad" }); continue; }
+      const b = open.find((x) => x.id === m.id);
+      const total = mins.get(m.id) ?? 0;
+      if (b) {
+        const since = new Date(b.at.getTime() + 330 * 60_000).toISOString().slice(11, 16);
+        const h = Number(since.slice(0, 2));
+        items.push({ icon: "clock", text: `${first} is on a ${BREAK_KINDS[b.kind as BreakKind] ?? "Break"} break since ${((h + 11) % 12) + 1}:${since.slice(3)} ${h >= 12 ? "pm" : "am"} · ${total} min break today`, tone: "bad" });
+      } else if (total > 0) items.push({ icon: "clock", text: `${first}: ${total} min break today` });
+    }
+  }
+
   // This month's incentive so far, for everyone with incentive rules (₹0 shows too)
   for (const m of staff) {
     const inc = pay.get(m.id);
