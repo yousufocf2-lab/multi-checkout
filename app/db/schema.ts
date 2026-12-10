@@ -1295,6 +1295,7 @@ export type WaiCall = {
   day?: string; // ndr: the IST day it was sent for
   noReply?: boolean; // the delivery manager was alerted that the customer didn't reply
   seen?: boolean; // the delivery manager tapped "Got it" in Wai alerts
+  summary?: string; summaryAt?: string; // what the customer and Wai said after Wai's message, for the delivery manager
 };
 export type OrderRevive = { at: string; status: "open" | "restored" | "closed"; memberId: number | null; convId: number; message: string; doneAt?: string; doneBy?: string };
 export type InboxRules = { hideDelivered?: number[]; stopWaiDelivered?: number[]; waiRules?: { text: string; storeIds: number[] } };

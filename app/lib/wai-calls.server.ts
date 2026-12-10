@@ -358,7 +358,7 @@ async function storePass(store: Store, now: Date) {
     const mgr = await deliveryManagerFor(store, o.ofdAssignedTo ?? null).catch(() => null);
     if (store.ownerId) void pushToPeople(store.ownerId, mgr, {
       title: `🚨 ${nameOf(o).replace(/^#/, "")} · NDR · no reply from ${who(o)}`,
-      body: `Delivery boy: ${ndrInHinglish(o.ndrReason)}. Customer didn't answer Wai in 2 hours. Please call them.`,
+      body: `Courier marked: ${(o.ndrReason ?? "no reason").slice(0, 80)}. Customer didn't answer Wai in 2 hours. Please call them.`,
       link: `${storePath(store.id)}/calls?mode=alerts`, tag: `n${o.id}`, look: "alert",
     }).catch(() => 0);
   }

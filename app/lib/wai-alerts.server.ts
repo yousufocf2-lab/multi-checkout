@@ -11,12 +11,57 @@ import { closeIssue, issueBoard, ticketCopied } from "./delivery-issues.server";
 import { flipStores } from "./delivery-flips.server";
 import { ofdCallersFor } from "./ofd-calls.server";
 import { storePath } from "./store-code";
-import { ndrInHinglish } from "./wai-calls.server";
+import { aiModel } from "./ai.server";
+import { pushToPeople } from "./push.server";
+import { waMessages, type WaiCall } from "~/db.server";
+
+/** The courier's own words for a failed delivery, as the delivery boy marked it (e.g. "Refused to accept"). */
+const courierSaid = (raw: string | null | undefined) => String(raw ?? "").replace(/\s+/g, " ").trim().slice(0, 120);
+
+/**
+ * After the customer replied to Wai's NDR / RTO message: a 1–2 line English summary of what they and Wai said,
+ * kept on the order and sent to the delivery manager's phone. Made once per new reply, in the background.
+ */
+const summarising = new Set<string>();
+async function summarise(store: Store, o: { id: string; name: string | null; wc: WaiCall; ofd: number | null; customer: string }, convId: number, lastIn: Date) {
+  if (summarising.has(o.id) || !process.env.ANTHROPIC_API_KEY) return;
+  summarising.add(o.id);
+  try {
+    const msgs = await db.select({ dir: waMessages.direction, body: waMessages.body, kind: waMessages.kind }).from(waMessages)
+      .where(and(eq(waMessages.conversationId, convId), gte(waMessages.createdAt, new Date(Date.parse(o.wc.at) - 60_000)))).orderBy(waMessages.id).limit(30);
+    const chat = msgs.map((m) => `${m.dir === "in" ? "Customer" : "Wai"}: ${m.body.slice(0, 400)}`).join("\n").slice(-5000);
+    if (!chat) return;
+    const res = await fetch("https://api.anthropic.com/v1/messages", {
+      method: "POST",
+      headers: { "x-api-key": process.env.ANTHROPIC_API_KEY!, "anthropic-version": "2023-06-01", "content-type": "application/json" },
+      body: JSON.stringify({
+        model: aiModel(), max_tokens: 160,
+        system: `You brief the delivery manager of an Indian online store. A parcel ${o.wc.kind === "rto" ? "is going back to us (RTO)" : "failed delivery (NDR)"}; the courier marked: "${courierSaid(o.wc.reason) || "no reason"}". From the WhatsApp chat below, write ONE or TWO short English lines: what the customer says really happened / wants (when they are available, address detail, whether they still want it) and what Wai told them or did. Plain text, no names of staff, no greeting.`,
+        messages: [{ role: "user", content: chat }],
+      }),
+      signal: AbortSignal.timeout(25_000),
+    });
+    const j = (await res.json().catch(() => ({}))) as { content?: { type: string; text?: string }[] };
+    const summary = (j.content?.find((b) => b.type === "text")?.text ?? "").trim().slice(0, 400);
+    if (!summary) return;
+    await db.update(orders).set({ waiCall: sql`${orders.waiCall} || ${JSON.stringify({ summary, summaryAt: lastIn.toISOString(), seen: false })}::jsonb` }).where(eq(orders.id, o.id));
+    const { deliveryManagerFor } = await import("./delivery-issues.server");
+    const mgr = await deliveryManagerFor(store, o.ofd).catch(() => null);
+    if (store.ownerId) await pushToPeople(store.ownerId, mgr, {
+      title: `💬 ${(o.name ?? "").replace(/^#/, "")} · ${o.customer || "Customer"} replied`, body: summary.slice(0, 180),
+      link: `${storePath(store.id)}/inbox?c=${convId}`, tag: `r${o.id}`, look: "alert",
+    }).catch(() => 0);
+  } catch (e) {
+    console.error("[wai-alerts] summary:", e instanceof Error ? e.message : e);
+  } finally {
+    summarising.delete(o.id);
+  }
+}
 
 export type WaiAlert = {
   key: string; kind: "complaint" | "no_reply" | "asked" | "replied" | "not_sent"; about: "ndr" | "rto" | "other";
   storeId: number; store: string; orderId: string; name: string; customer: string; phone: string; city: string;
-  said: string; text: string; at: string; chat: string | null; link: string; issueId?: number; ticket?: string[]; late?: boolean;
+  said: string; text: string; summary?: string; at: string; chat: string | null; link: string; issueId?: number; ticket?: string[]; late?: boolean;
 };
 
 const nameOf = (o: { name: string | null; id: string }) => o.name ?? `#${o.id.slice(-6).toUpperCase()}`;
@@ -43,7 +88,7 @@ export async function waiAlerts(viewer: Viewer): Promise<WaiAlert[]> {
     for (const i of issues) {
       out.push({
         key: `i${i.id}`, kind: "complaint", about: "other", storeId: store.id, store: store.name, orderId: i.orderId, name: i.name, customer: i.customer, phone: i.phone, city: i.city,
-        said: i.ndrReason ? ndrInHinglish(i.ndrReason) : "", text: `${i.kind}: ${i.summary}${i.wants ? ` · Wants: ${i.wants}` : ""}`, at: i.at,
+        said: courierSaid(i.ndrReason), text: `${i.kind}: ${i.summary}${i.wants ? ` · Wants: ${i.wants}` : ""}`, at: i.at,
         chat: i.convId ? `${base}/inbox?c=${i.convId}` : null, link: `${base}/calls?mode=alerts`, issueId: i.id, ticket: i.ticket, late: i.late,
       });
     }
@@ -62,14 +107,17 @@ export async function waiAlerts(viewer: Viewer): Promise<WaiAlert[]> {
       const replied = !!conv?.lastIn && conv.lastIn.getTime() > at;
       const about = o.wc.kind === "rto" ? "rto" : "ndr";
       const kind: WaiAlert["kind"] = !o.wc.sent ? "not_sent" : replied ? "replied" : Date.now() - at > 2 * 3600_000 ? "no_reply" : "asked";
-      const said = about === "ndr" ? (o.wc.reason?.startsWith("4 pm") ? "out for delivery, not delivered by 4 pm" : ndrInHinglish(o.ndrReason)) : "parcel is going back (RTO)";
+      const said = about === "ndr" ? (o.wc.reason?.startsWith("4 pm") ? "Out for delivery, not delivered by 4 pm" : courierSaid(o.ndrReason) || "No reason given") : `RTO started${o.ndrReason ? ` · last NDR: ${courierSaid(o.ndrReason)}` : ""}`;
+      // The customer answered after Wai's message: a short summary for the delivery manager (made once per new reply)
+      if (replied && conv && (!o.wc.summaryAt || Date.parse(o.wc.summaryAt) < conv.lastIn!.getTime()))
+        void summarise(store, { id: o.id, name: o.name, wc: o.wc, ofd: o.ofd, customer: [o.customer.firstName, o.customer.lastName].filter(Boolean).join(" ") }, conv.id, conv.lastIn!);
       const text = kind === "not_sent" ? "Wai couldn't message them (WhatsApp chat closed). Please call the customer."
         : kind === "no_reply" ? "No reply to Wai for 2+ hours. Please call the customer."
-        : kind === "replied" ? "The customer replied. Wai is handling it; open the chat to read."
+        : kind === "replied" ? (o.wc.summary ? "The customer replied:" : "The customer replied. Summary coming…")
         : about === "rto" ? "Wai asked if they still want it. Waiting for their reply." : "Wai told them what the delivery boy said and asked if it's true. Waiting for their reply.";
       out.push({
         key: `o${o.id}`, kind, about, storeId: store.id, store: store.name, orderId: o.id, name: nameOf(o), customer: [o.customer.firstName, o.customer.lastName].filter(Boolean).join(" "),
-        phone, city: o.customer.city ?? "", said, text, at: o.wc.at, chat: conv ? `${base}/inbox?c=${conv.id}` : null, link: `${base}/calls?mode=alerts`,
+        phone, city: o.customer.city ?? "", said, text, ...(replied && o.wc.summary ? { summary: o.wc.summary } : {}), at: o.wc.at, chat: conv ? `${base}/inbox?c=${conv.id}` : null, link: `${base}/calls?mode=alerts`,
       });
     }
   }

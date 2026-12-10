@@ -8,7 +8,7 @@ import { WaiLogo } from "./Wai";
 type A = {
   key: string; kind: "complaint" | "no_reply" | "asked" | "replied" | "not_sent"; about: "ndr" | "rto" | "other";
   storeId: number; store: string; orderId: string; name: string; customer: string; phone: string; city: string;
-  said: string; text: string; at: string; chat: string | null; link: string; issueId?: number; ticket?: string[]; late?: boolean;
+  said: string; text: string; summary?: string; at: string; chat: string | null; link: string; issueId?: number; ticket?: string[]; late?: boolean;
 };
 
 const LOOK: Record<A["kind"], { label: string; dot: string; chip: string }> = {
@@ -145,8 +145,9 @@ export function WaiAlerts() {
                     <span className="ml-auto shrink-0 text-[11px] text-ink-faint">{ago(a.at)}</span>
                   </div>
                   <p className="mt-1.5 text-[13.5px] font-semibold">{a.name.replace(/^#/, "")} · {a.customer || "Customer"}<span className="font-normal text-ink-faint"> · {a.city}</span></p>
-                  {a.said && <p className="text-[12.5px] text-ink-soft">Delivery boy: <b className="text-ink">{a.said}</b></p>}
+                  {a.said && <p className="text-[12.5px] text-ink-soft">Courier marked: <b className="text-ink">{a.said}</b></p>}
                   <p className="mt-0.5 text-[12.5px]">{a.text}</p>
+                  {a.summary && <p className="mt-1 rounded-lg bg-[#eff8ff] px-2.5 py-1.5 text-[12.5px] text-[#1e3a5f]">💬 {a.summary}</p>}
                   {a.ticket && a.ticket.length > 0 && (
                     <div className="mt-2 space-y-1.5">
                       {a.ticket.map((t, i) => (
