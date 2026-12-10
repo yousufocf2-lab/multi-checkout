@@ -2,7 +2,7 @@
 // shipping, deliveries, profit, each team member's calls and this month's incentive, the delivery manager's work and
 // what Wai did. Owners only (it shows team pay). Cached for 5 minutes per owner and store selection.
 import { json, type LoaderFunctionArgs } from "@remix-run/node";
-import { and, eq, inArray, sql } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import { db, teamMembers } from "~/db.server";
 import { isPrincipal, requireViewer, viewerStores } from "~/lib/auth.server";
 import { istToday, type Range } from "~/lib/dates";
@@ -75,10 +75,15 @@ export async function loader({ request }: LoaderFunctionArgs) {
     by.set(m.id, x);
   }
   const ownerId = scope[0].ownerId;
-  const staff = ownerId ? await db.select({ id: teamMembers.id, name: teamMembers.name }).from(teamMembers)
-    .where(and(eq(teamMembers.ownerId, ownerId), eq(teamMembers.kind, "staff"), eq(teamMembers.active, true), inArray(teamMembers.id, [...by.keys(), -1]))) : [];
+  const scopeIds = scope.map((x) => x.id);
+  const staff = ownerId ? (await db.select({ id: teamMembers.id, name: teamMembers.name, storeIds: teamMembers.storeIds }).from(teamMembers)
+    .where(and(eq(teamMembers.ownerId, ownerId), eq(teamMembers.kind, "staff"), eq(teamMembers.active, true))))
+    .filter((m) => by.has(m.id) || !m.storeIds || m.storeIds.some((id) => scopeIds.includes(id))) : [];
   const month = today.slice(0, 7);
-  const pay = new Map((await Promise.all(staff.map(async (s) => [s.id, (await memberBatch(s.id, month).catch(() => null))?.incentive ?? null] as const))));
+  const pay = new Map((await Promise.all(staff.map(async (s) => {
+    const b = await memberBatch(s.id, month).catch(() => null);
+    return [s.id, b?.hasRules ? b.incentive : null] as const;
+  }))));
   for (const [id, x] of by) {
     const first = x.name.split(" ")[0];
     const parts: string[] = [];
@@ -86,8 +91,11 @@ export async function loader({ request }: LoaderFunctionArgs) {
     if (x.ofd) parts.push(`${plural(x.ofd, "delivery call")}${x.ofdDelivered ? ` · ${x.ofdDelivered} delivered` : ""}`);
     if (x.abandoned) parts.push(`${plural(x.abandoned, "abandoned checkout")} converted`);
     if (parts.length) items.push({ icon: "phone", text: `${first} today: ${parts.join(" · ")}` });
-    const inc = pay.get(id);
-    if (inc != null && inc > 0) items.push({ icon: "wallet", text: `${first}'s incentive this month so far: ${inr(inc)}`, tone: "good" });
+  }
+  // This month's incentive so far, for everyone with incentive rules (₹0 shows too)
+  for (const m of staff) {
+    const inc = pay.get(m.id);
+    if (inc != null) items.push({ icon: "wallet", text: `${m.name.split(" ")[0]}'s incentive this month so far: ${inr(inc)}`, tone: inc > 0 ? "good" : undefined });
   }
 
   // Delivery manager and Wai
