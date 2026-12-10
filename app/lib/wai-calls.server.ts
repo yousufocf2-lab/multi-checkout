@@ -340,10 +340,27 @@ async function storePass(store: Store, now: Date) {
     sql`not (coalesce(${orders.waiCall}->>'kind', '') = 'ndr' and coalesce(${orders.waiCall}->>'day', '') = ${today})`)).limit(100);
   for (const o of ndr) {
     const why = (o.ndrReason ?? "").replace(/\s+/g, " ").trim().slice(0, 80) || "Customer not available";
+    const said = ndrInHinglish(o.ndrReason);
     const r = await reachOut(store, o, "ndr",
-      `Namaste ${first(o)} ji 🙏 Aapke order ${nameOf(o)} ki delivery aaj nahi ho payi. Courier ke hisaab se wajah: "${why}".\n\nKya hua tha? Kya delivery boy ne aapko call kiya tha? Yahin bata dijiye, hamare delivery manager courier se baat karke dobara delivery karwayenge.`,
-      { key: "ndr", params: [first(o), nameOf(o), why] }, why);
+      `Namaste ${first(o)} ji 🙏 Aapka order ${nameOf(o)} aaj deliver nahi ho paya. Delivery boy ka kehna hai ki *${said}*.\n\nKya ye sahi hai? Agar aap ghar par the ya aapko koi call nahi aaya, to yahin bata dijiye. Hamare delivery manager turant courier se baat karke dobara delivery karwayenge.`,
+      { key: "ndr", params: [first(o), nameOf(o), said] }, `${why} (told the customer: ${said})`);
     await db.update(orders).set({ waiCall: { kind: "ndr", reason: why, day: today, at: now.toISOString(), sent: "error" in r ? null : r.sent, ...("error" in r ? { error: r.error.slice(0, 200) } : {}) } }).where(eq(orders.id, o.id));
+  }
+
+  // 3b. Wai asked about the failed delivery 2+ hours ago and the customer hasn't replied: tell the delivery manager
+  const asked = await db.select().from(orders).where(and(base, eq(orders.shipStatus, "ndr"), sql`${orders.waiCall}->>'kind' = 'ndr' and ${orders.waiCall}->>'sent' is not null
+    and coalesce(${orders.waiCall}->>'noReply', '') <> 'true' and (${orders.waiCall}->>'at')::timestamptz < ${new Date(now.getTime() - 2 * 3600_000).toISOString()}::timestamptz`)).limit(50);
+  for (const o of asked) {
+    const conv = await convFor(store.id, p10(o.customer?.phone));
+    if (conv?.lastInboundAt && conv.lastInboundAt.getTime() > Date.parse(o.waiCall!.at)) continue; // they replied: Wai handles it
+    await db.update(orders).set({ waiCall: { ...o.waiCall!, noReply: true } }).where(eq(orders.id, o.id));
+    const { deliveryManagerFor } = await import("./delivery-issues.server");
+    const mgr = await deliveryManagerFor(store, o.ofdAssignedTo ?? null).catch(() => null);
+    if (store.ownerId) void pushToPeople(store.ownerId, mgr, {
+      title: `🚨 ${nameOf(o).replace(/^#/, "")} · NDR · no reply from ${who(o)}`,
+      body: `Delivery boy: ${ndrInHinglish(o.ndrReason)}. Customer didn't answer Wai in 2 hours. Please call them.`,
+      link: `${storePath(store.id)}/calls?mode=alerts`, tag: `n${o.id}`, look: "alert",
+    }).catch(() => 0);
   }
 
   // 4. Parcel going back (RTO started in the last 2 days): last chance, does the customer still want it?
@@ -370,6 +387,19 @@ async function storePass(store: Store, now: Date) {
       if (r.ok) await setReach(conv.id, { orderId: o.id, order: nameOf(o).replace(/^#/, ""), kind: "ndr", reason: "4 pm check: out for delivery, not delivered yet", at: now.toISOString() });
     }
   }
+}
+
+/** The courier's NDR reason in the customer's words: "delivery boy ka kehna hai ki …". */
+export function ndrInHinglish(raw: string | null | undefined) {
+  const r = String(raw ?? "").toLowerCase();
+  if (/refus|reject|not (want|interest)|cancel/.test(r)) return "aapne parcel lene se mana kar diya";
+  if (/not reachable|unreachable|not contactable|contact|phone|switch|no response|not answer|not respond|busy|call/.test(r)) return "aapka phone nahi lag raha tha";
+  if (/address|incomplete|wrong|not found|untraceable|locate/.test(r)) return "aapka address theek se nahi mil paya";
+  if (/resched|next day|later|future|another day|tomorrow/.test(r)) return "aapne delivery kisi aur din karne ko kaha";
+  if (/cash|cod|amount|money|payment/.test(r)) return "aapke paas payment ke paise taiyar nahi the";
+  if (/entry|restricted|out of (delivery )?area|oda|security|gate/.test(r)) return "aapke area mein entry nahi mil payi";
+  if (/available|unavailable|door|lock|home|premises|absent|closed|shut/.test(r)) return "aap ghar par nahi the";
+  return raw ? `delivery nahi ho payi ("${String(raw).replace(/\s+/g, " ").trim().slice(0, 60)}")` : "delivery nahi ho payi";
 }
 
 let started = false;

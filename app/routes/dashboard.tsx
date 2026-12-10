@@ -30,6 +30,7 @@ import { PasskeyPrompt } from "~/components/Passkey";
 import { startPaymentRecheck } from "~/lib/gateways/index.server";
 import { pendingConnectCount } from "~/lib/connect.server";
 import { DemoBar, type NextDemo } from "~/components/DemoBar";
+import { WaiAlerts } from "~/components/WaiAlerts";
 import { FlipAlert } from "~/components/FlipAlert";
 import { FollowUpAlert } from "~/components/FollowUpAlert";
 import { AddressAlert } from "~/components/AddressAlert";
@@ -381,6 +382,7 @@ export default function DashboardLayout() {
         {viewer.role === "owner" && (!viewer.perms || viewer.perms.includes("confirm") || viewer.perms.includes("orders")) && <ReviveAlert />}
         {viewer.role === "owner" && (!viewer.perms || viewer.perms.includes("confirm") || viewer.perms.includes("orders")) && <AddressAlert />}
         <FlipAlert />
+        <WaiAlerts />
         {waHandoffs && !location.pathname.endsWith("/inbox") && (
           <Link to={`${storePath(waHandoffs.storeId)}/inbox`} className="mx-4 mt-3 flex items-center gap-2.5 rounded-xl bg-[#8e1f0b] px-4 py-2.5 text-[13px] text-white shadow-sm transition hover:opacity-95 sm:mx-7 lg:mx-8">
             <img src="/wai-96.png" alt="" className="h-6 w-6 rounded-md" />

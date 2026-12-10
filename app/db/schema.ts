@@ -1293,6 +1293,8 @@ export type WaiCall = {
   kind: "nudge" | "wrong" | "followup" | "ndr" | "rto"; reason?: string; at: string; memberId?: number | null; by?: string;
   sent?: "chat" | "template" | null; error?: string; repliedAt?: string; wantsCall?: string; outcome?: "confirmed" | "cancelled" | "back_to_caller" | "call_asked";
   day?: string; // ndr: the IST day it was sent for
+  noReply?: boolean; // the delivery manager was alerted that the customer didn't reply
+  seen?: boolean; // the delivery manager tapped "Got it" in Wai alerts
 };
 export type OrderRevive = { at: string; status: "open" | "restored" | "closed"; memberId: number | null; convId: number; message: string; doneAt?: string; doneBy?: string };
 export type InboxRules = { hideDelivered?: number[]; stopWaiDelivered?: number[]; waiRules?: { text: string; storeIds: number[] } };
