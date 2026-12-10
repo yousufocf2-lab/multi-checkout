@@ -207,7 +207,7 @@ function MetricsCard({ data }: { data: Data }) {
  * Owners only (the API sends nothing to others). Pauses under the mouse; refreshes every 5 minutes.
  */
 function HeadlineTicker() {
-  const [items, setItems] = useState<{ icon: IconName; text: string; tone?: "good" | "bad" }[]>([]);
+  const [items, setItems] = useState<{ icon: IconName; text: string; tone?: "good" | "bad"; fun?: boolean }[]>([]);
   const qs = typeof window === "undefined" ? "" : window.location.search;
   useEffect(() => {
     let live = true;
@@ -223,8 +223,8 @@ function HeadlineTicker() {
     <span className="flex shrink-0 items-center" aria-hidden={k === "b" || undefined}>
       {items.map((x, i) => (
         <span key={k + i} className="flex items-center gap-1.5 whitespace-nowrap px-4 text-[13px]">
-          <Icon name={x.icon} className={`h-3.5 w-3.5 ${x.tone === "good" ? "text-[#6ee7b7]" : x.tone === "bad" ? "text-[#fca5a5]" : "text-white/70"}`} strokeWidth={2} />
-          <span className={x.tone === "good" ? "text-[#d1fae5]" : x.tone === "bad" ? "text-[#fee2e2]" : "text-white"}>{x.text}</span>
+          <Icon name={x.icon} className={`h-3.5 w-3.5 ${x.fun ? "text-[#fbbf24]" : x.tone === "good" ? "text-[#6ee7b7]" : x.tone === "bad" ? "text-[#fca5a5]" : "text-white/70"}`} strokeWidth={2} />
+          <span className={x.fun ? "font-medium text-[#fde68a]" : x.tone === "good" ? "text-[#d1fae5]" : x.tone === "bad" ? "text-[#fee2e2]" : "text-white"}>{x.text}</span>
           <span className="pl-4 text-white/30">◆</span>
         </span>
       ))}

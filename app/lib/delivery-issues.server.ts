@@ -72,11 +72,18 @@ export function ticketParts(text: string, max = 300) {
  * The delivery manager only deals with parcels at the customer's door: out for delivery, a failed delivery (NDR) in
  * the last few days, or going back after one. A parcel still in transit is Wai's own job (no ticket, no alert).
  */
-export function atDoor(o: { shipStatus?: string | null }) {
-  // The parcel's status right now: once it shows "in transit" again it is Wai's, whatever happened before
-  return AT_DOOR.includes(o.shipStatus ?? "");
+export function atDoor(o: { shipStatus?: string | null; rtoStartedAt?: Date | null; shipStatusAt?: Date | null }) {
+  // The parcel's status right now: once it shows "in transit" again it is Wai's, whatever happened before.
+  // Going back (RTO in transit): only while it can still be stopped (the first 48 hours, as Wai's last-chance message)
+  if (o.shipStatus === "rto_transit") {
+    const at = o.rtoStartedAt ?? o.shipStatusAt;
+    return !at || Date.now() - at.getTime() < RTO_SAVE_HOURS * 3600_000;
+  }
+  return o.shipStatus === "out_for_delivery" || o.shipStatus === "ndr";
 }
-export const AT_DOOR = ["out_for_delivery", "ndr", "rto_transit"];
+export const RTO_SAVE_HOURS = 48;
+/** The same rule in SQL. */
+export const atDoorSql = () => sql`(${orders.shipStatus} in ('out_for_delivery','ndr') or (${orders.shipStatus} = 'rto_transit' and coalesce(${orders.rtoStartedAt}, ${orders.shipStatusAt}, now()) > now() - interval '48 hours'))`;
 const IN_TRANSIT = "This parcel is still IN TRANSIT (not out for delivery yet), so it is not a complaint for the delivery manager: nothing was sent to anyone. Handle it yourself as GETTING A PARCEL DELIVERED / IN TRANSIT says: use expectedDelivery from ORDERS, be warm and patient, and never promise a date.";
 
 const digits = (s: string | null | undefined) => String(s ?? "").replace(/\D/g, "").slice(-10);
@@ -198,12 +205,12 @@ export async function closeIssue(store: Store, id: number, by: string) {
 
 /** Cards for the Calls page: a delivery manager sees theirs, a manager / owner sees all. */
 export async function issueBoard(store: Store, me: number | null) {
-  const rows = await db.select({ i: deliveryIssues, name: orders.shopifyOrderName, customer: orders.customer, total: orders.total, method: orders.paymentMethod, awb: orders.awb, ship: orders.shipStatus, ndrReason: orders.ndrReason, attempts: orders.ofdAttempts, ofdAt: orders.ofdAt, ndrAt: orders.ndrAt })
+  const rows = await db.select({ i: deliveryIssues, name: orders.shopifyOrderName, customer: orders.customer, total: orders.total, method: orders.paymentMethod, awb: orders.awb, ship: orders.shipStatus, ndrReason: orders.ndrReason, attempts: orders.ofdAttempts, rtoStartedAt: orders.rtoStartedAt, shipStatusAt: orders.shipStatusAt })
     .from(deliveryIssues).innerJoin(orders, eq(orders.id, deliveryIssues.orderId))
     .where(and(eq(deliveryIssues.storeId, store.id), inArray(deliveryIssues.status, ["open", "ticket"]), me != null ? eq(deliveryIssues.memberId, me) : undefined))
     .orderBy(asc(deliveryIssues.createdAt)).limit(100);
   // A complaint on a parcel still in transit waits (Wai handles the customer) until it is out for delivery / NDR
-  return rows.filter((r) => atDoor({ shipStatus: r.ship })).map(({ i, ...o }) => ({
+  return rows.filter((r) => atDoor({ shipStatus: r.ship, rtoStartedAt: r.rtoStartedAt, shipStatusAt: r.shipStatusAt })).map(({ i, ...o }) => ({
     id: i.id, orderId: i.orderId, convId: i.convId, kind: ISSUE_KINDS[i.kind] ?? i.kind, summary: i.summary, wants: i.wants, angry: i.angry, ticket: i.ticket,
     status: i.status, at: i.createdAt.toISOString(), dueAt: i.dueAt?.toISOString() ?? null, late: i.status === "open" && !!i.dueAt && i.dueAt < new Date(), ticketBy: i.ticketBy,
     name: o.name ?? `#${i.orderId.slice(-6).toUpperCase()}`, customer: [o.customer.firstName, o.customer.lastName].filter(Boolean).join(" "), phone: digits(o.customer.phone),
@@ -214,7 +221,7 @@ export async function issueBoard(store: Store, me: number | null) {
 export async function issueCount(storeId: number, me: number | null) {
   const [r] = await db.select({ n: sql<number>`count(*)::int` }).from(deliveryIssues).innerJoin(orders, eq(orders.id, deliveryIssues.orderId))
     .where(and(eq(deliveryIssues.storeId, storeId), eq(deliveryIssues.status, "open"), me != null ? eq(deliveryIssues.memberId, me) : undefined,
-      sql`${orders.shipStatus} in ('out_for_delivery','ndr','rto_transit')`));
+      atDoorSql()));
   return Number(r?.n ?? 0);
 }
 
@@ -225,7 +232,7 @@ async function escalate() {
   for (const i of late) {
     await db.update(deliveryIssues).set({ escalatedAt: new Date() }).where(eq(deliveryIssues.id, i.id));
     const [s] = await db.select({ ownerId: stores.ownerId, name: stores.name }).from(stores).where(eq(stores.id, i.storeId)).limit(1);
-    const [o] = await db.select({ name: orders.shopifyOrderName, customer: orders.customer, shipStatus: orders.shipStatus, ofdAt: orders.ofdAt, ndrAt: orders.ndrAt }).from(orders).where(eq(orders.id, i.orderId)).limit(1);
+    const [o] = await db.select({ name: orders.shopifyOrderName, customer: orders.customer, shipStatus: orders.shipStatus, rtoStartedAt: orders.rtoStartedAt, shipStatusAt: orders.shipStatusAt }).from(orders).where(eq(orders.id, i.orderId)).limit(1);
     if (!s?.ownerId || !o || !atDoor(o)) continue;
     if (i.memberId == null) continue; // already the owner's
     await pushToPeople(s.ownerId, null, {

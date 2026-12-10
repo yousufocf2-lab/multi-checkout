@@ -3,7 +3,8 @@
 // what Wai did. Owners only (it shows team pay). Cached for 5 minutes per owner and store selection.
 import { json, type LoaderFunctionArgs } from "@remix-run/node";
 import { and, eq, gte, inArray, isNull, lte, sql } from "drizzle-orm";
-import { db, teamBreaks, teamLeaves, teamMembers } from "~/db.server";
+import { db, teamBreaks, teamLeaves, teamMembers, type Store } from "~/db.server";
+import { aiModel } from "~/lib/ai.server";
 import { isPrincipal, requireViewer, viewerStores } from "~/lib/auth.server";
 import { istToday, type Range } from "~/lib/dates";
 import { memberBatch } from "~/lib/payroll.server";
@@ -12,7 +13,7 @@ import { dashboardScope } from "~/lib/selection.server";
 import { teamReport } from "~/lib/team-report.server";
 import { BREAK_KINDS, breakMinutesToday, type BreakKind } from "~/lib/team-time.server";
 
-type Item = { icon: string; text: string; tone?: "good" | "bad" };
+type Item = { icon: string; text: string; tone?: "good" | "bad"; fun?: boolean };
 const cache = new Map<string, { at: number; items: Item[] }>();
 const inr = (paise: number) => `${paise < 0 ? "−" : ""}₹${Math.round(Math.abs(paise) / 100).toLocaleString("en-IN")}`;
 const n = (v: unknown) => Number(v ?? 0) || 0;
@@ -29,13 +30,12 @@ export async function loader({ request }: LoaderFunctionArgs) {
   if (hit && Date.now() - hit.at < 2 * 60_000) return json({ items: hit.items }, { headers: { "Cache-Control": "no-store" } });
 
   const today = istToday();
-  const range: Range = { preset: "today", since: today, until: today };
   const from = new Date(Date.parse(`${today}T00:00:00+05:30`)), to = new Date(from.getTime() + 86400_000);
   const ids = sql.join(scope.map((s) => sql`${s.id}`), sql`, `);
   const F = from.toISOString(), T = to.toISOString();
   const items: Item[] = [];
 
-  const [[c], [w], profits, reports, [tk]] = await Promise.all([
+  const [[c], [w], reports, [tk]] = await Promise.all([
     db.execute(sql`select
         count(*) filter (where created_at >= ${F}::timestamptz and created_at < ${T}::timestamptz and status not in ('failed','pending'))::int orders,
         count(*) filter (where shipped_at >= ${F}::timestamptz and shipped_at < ${T}::timestamptz)::int shipped,
@@ -50,7 +50,6 @@ export async function loader({ request }: LoaderFunctionArgs) {
         count(*) filter (where call_by = 'Wai' and call_status = 'cancelled' and call_at >= ${F}::timestamptz)::int cancelled,
         count(*) filter (where (wai_call->>'kind') in ('ndr','rto') and (wai_call->>'at')::timestamptz >= ${F}::timestamptz)::int asked
       from orders where store_id in (${ids}) and created_at > now() - interval '60 days'`) as unknown as Promise<Record<string, unknown>[]>,
-    Promise.all(scope.map((s) => pnl(s, range, { all: true }).catch(() => null))),
     Promise.all(scope.map((s) => teamReport(s, from, to).catch(() => null))),
     db.execute(sql`select count(*) filter (where ticket_at >= ${F}::timestamptz)::int tickets, count(*) filter (where done_at >= ${F}::timestamptz)::int solved,
         count(*) filter (where status in ('open','ticket'))::int open
@@ -62,8 +61,13 @@ export async function loader({ request }: LoaderFunctionArgs) {
   if (n(c?.shipped)) items.push({ icon: "shipping", text: `${plural(n(c?.shipped), "order")} shipped today` });
   if (n(c?.ofd)) items.push({ icon: "shipping", text: `${plural(n(c?.ofd), "parcel")} out for delivery today` });
   if (n(c?.delivered)) items.push({ icon: "check", text: `${plural(n(c?.delivered), "order")} delivered today · ${inr(n(c?.delivered_value))}`, tone: "good" });
-  const profit = profits.reduce((a, p) => a + (p?.profit ?? 0), 0);
-  if (profits.some(Boolean)) items.push({ icon: "chart", text: `Profit today (P&L): ${inr(profit)}`, tone: profit >= 0 ? "good" : "bad" });
+  // Profit: last month, this month so far, and the last 4 finished weekly batches (1–7, 8–14, 15–21, 22–end)
+  const prof = await profitBlock(scope, today).catch(() => null);
+  if (prof) {
+    for (const b of prof.batches) items.push({ icon: "chart", text: `${b.label} batch profit: ${inr(b.profit)}`, tone: b.profit >= 0 ? "good" : "bad" });
+    items.push({ icon: "chart", text: `${prof.last.label} profit: ${inr(prof.last.profit)}`, tone: prof.last.profit >= 0 ? "good" : "bad" });
+    items.push({ icon: "chart", text: `${prof.cur.label} so far: ${inr(prof.cur.profit)}`, tone: prof.cur.profit >= 0 ? "good" : "bad" });
+  }
   if (n(c?.ndr)) items.push({ icon: "alert", text: `${plural(n(c?.ndr), "failed delivery", "failed deliveries")} (NDR) today`, tone: "bad" });
   if (n(c?.rto)) items.push({ icon: "alert", text: `${plural(n(c?.rto), "parcel")} went back (RTO) today`, tone: "bad" });
 
@@ -128,6 +132,86 @@ export async function loader({ request }: LoaderFunctionArgs) {
   if (n(w?.confirmed) || n(w?.cancelled)) items.push({ icon: "chat", text: `Wai today: ${plural(n(w?.confirmed), "order")} confirmed on WhatsApp${n(w?.cancelled) ? ` · ${n(w?.cancelled)} cancelled by the customer` : ""}` });
   if (n(w?.asked)) items.push({ icon: "chat", text: `Wai messaged ${plural(n(w?.asked), "customer")} about failed deliveries / returns today` });
 
-  cache.set(key, { at: Date.now(), items });
-  return json({ items }, { headers: { "Cache-Control": "no-store" } });
+  // Fun headlines written by Wai from the same real numbers (made in the background, kept 30 minutes)
+  const news = funNews(key, items);
+  const mixed: Item[] = [];
+  items.forEach((x, i) => { mixed.push(x); if (news[i]) mixed.push({ icon: "sparkle", text: news[i], fun: true }); });
+  for (const extra of news.slice(items.length)) mixed.push({ icon: "sparkle", text: extra, fun: true });
+  cache.set(key, { at: Date.now(), items: mixed });
+  return json({ items: mixed }, { headers: { "Cache-Control": "no-store" } });
+}
+
+const MON = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+const MONTH = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+const lastDay = (ym: string) => { const [y, m] = ym.split("-").map(Number); return new Date(Date.UTC(y, m, 0)).getUTCDate(); };
+const dd = (n: number) => String(n).padStart(2, "0");
+/** The weekly batch a day falls in: 1–7, 8–14, 15–21, 22–last day. */
+function batchOf(day: string) {
+  const ym = day.slice(0, 7), d = Number(day.slice(8, 10));
+  const [a, b] = d <= 7 ? [1, 7] : d <= 14 ? [8, 14] : d <= 21 ? [15, 21] : [22, lastDay(ym)];
+  const mon = MON[Number(ym.slice(5, 7)) - 1];
+  return { since: `${ym}-${dd(a)}`, until: `${ym}-${dd(b)}`, label: `${a} ${mon} to ${b} ${mon}` };
+}
+const dayBefore = (day: string) => new Date(Date.parse(`${day}T00:00:00Z`) - 86400_000).toISOString().slice(0, 10);
+
+const profitCache = new Map<string, { at: number; v: { batches: { label: string; profit: number }[]; last: { label: string; profit: number }; cur: { label: string; profit: number } } }>();
+/** P&L profit (paise) of the last 4 finished batches, last month and this month so far. Kept 30 minutes. */
+async function profitBlock(scope: Store[], today: string) {
+  const key = `${scope.map((x) => x.id).sort().join(",")}:${today}`;
+  const hit = profitCache.get(key);
+  if (hit && Date.now() - hit.at < 30 * 60_000) return hit.v;
+  const sum = async (since: string, until: string) => {
+    const r: Range = { preset: "custom" as Range["preset"], since, until };
+    const ps = await Promise.all(scope.map((s) => pnl(s, r, { all: true }).catch(() => null)));
+    return ps.reduce((a, p) => a + (p?.profit ?? 0), 0);
+  };
+  const wanted: ReturnType<typeof batchOf>[] = [];
+  let b = batchOf(dayBefore(batchOf(today).since));
+  for (let i = 0; i < 4; i++) { wanted.unshift(b); b = batchOf(dayBefore(b.since)); }
+  const ym = today.slice(0, 7);
+  const lastYm = dayBefore(`${ym}-01`).slice(0, 7);
+  const [batches, last, cur] = await Promise.all([
+    Promise.all(wanted.map(async (w) => ({ label: w.label, profit: await sum(w.since, w.until) }))),
+    sum(`${lastYm}-01`, `${lastYm}-${dd(lastDay(lastYm))}`),
+    sum(`${ym}-01`, today),
+  ]);
+  const v = { batches, last: { label: MONTH[Number(lastYm.slice(5)) - 1], profit: last }, cur: { label: MONTH[Number(ym.slice(5)) - 1], profit: cur } };
+  profitCache.set(key, { at: Date.now(), v });
+  return v;
+}
+
+const newsCache = new Map<string, { at: number; lines: string[]; busy?: boolean }>();
+/**
+ * Light, funny Hinglish headlines (cricket jokes, emojis) from the real numbers in the strip. Never invents a number.
+ * Returns what's ready now and refreshes in the background every 30 minutes.
+ */
+function funNews(key: string, facts: Item[]) {
+  const hit = newsCache.get(key);
+  const fresh = hit && Date.now() - hit.at < 30 * 60_000;
+  if (!fresh && !hit?.busy && process.env.ANTHROPIC_API_KEY && facts.length) {
+    newsCache.set(key, { at: hit?.at ?? 0, lines: hit?.lines ?? [], busy: true });
+    void (async () => {
+      try {
+        const res = await fetch("https://api.anthropic.com/v1/messages", {
+          method: "POST",
+          headers: { "x-api-key": process.env.ANTHROPIC_API_KEY!, "anthropic-version": "2023-06-01", "content-type": "application/json" },
+          body: JSON.stringify({
+            model: aiModel(), max_tokens: 900,
+            system: `You write the fun scrolling news strip on an Indian online store owner's dashboard, like a TV news ticker. From the FACTS below, write 7 to 9 short headlines in Hinglish (simple Hindi in Latin letters, with a few English words), each under 120 characters, each with 1–2 fitting emojis. Make them interesting and funny: cricket comparisons (Dhoni finishing with a last-ball six, Kohli's chase, Sachin's century, a duck), playful comparisons between the weekly batches (e.g. "Aye mere pyare 15 Nov to 21 Nov batch, kuchh seekho 1 Nov to 7 Nov batch se 😅" when one is in loss or worse), cheering for team members who did well, a gentle friendly nudge to someone who is behind, and a word for whoever is on leave or a break. Use the batch names exactly as written in FACTS (like "22 Nov to 30 Nov batch"), never "1st batch" or "4th batch". Use ONLY the numbers in FACTS, exactly; never invent a number, a name or an event. Never insult or shame anyone; the team reads this too. Output only a JSON array of strings.`,
+            messages: [{ role: "user", content: `FACTS:\n${facts.map((f) => `- ${f.text}`).join("\n")}` }],
+          }),
+          signal: AbortSignal.timeout(30_000),
+        });
+        const j = (await res.json().catch(() => ({}))) as { content?: { type: string; text?: string }[] };
+        const raw = j.content?.find((x) => x.type === "text")?.text ?? "";
+        const arr = JSON.parse(raw.slice(raw.indexOf("["), raw.lastIndexOf("]") + 1)) as unknown[];
+        const lines = arr.filter((x): x is string => typeof x === "string").map((x) => x.trim().slice(0, 160)).filter(Boolean).slice(0, 10);
+        newsCache.set(key, { at: Date.now(), lines });
+      } catch (e) {
+        console.error("[home-ticker] news", e instanceof Error ? e.message : e);
+        newsCache.set(key, { at: Date.now() - 25 * 60_000, lines: hit?.lines ?? [] }); // try again in 5 minutes
+      }
+    })();
+  }
+  return hit?.lines ?? [];
 }

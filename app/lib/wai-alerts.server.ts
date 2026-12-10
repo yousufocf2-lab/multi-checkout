@@ -7,7 +7,7 @@
 import { and, desc, eq, gte, inArray, sql } from "drizzle-orm";
 import { db, orders, stores, waConversations, type Store } from "~/db.server";
 import type { Viewer } from "./auth.server";
-import { closeIssue, issueBoard, ticketCopied } from "./delivery-issues.server";
+import { atDoorSql, closeIssue, issueBoard, ticketCopied } from "./delivery-issues.server";
 import { flipStores } from "./delivery-flips.server";
 import { ofdCallersFor } from "./ofd-calls.server";
 import { storePath } from "./store-code";
@@ -126,7 +126,7 @@ export async function waiAlerts(viewer: Viewer): Promise<WaiAlert[]> {
     const flags = await db.select({ id: orders.id, name: orders.shopifyOrderName, customer: orders.customer, f: orders.waiFlag, ndrReason: orders.ndrReason })
       .from(orders).where(and(eq(orders.storeId, store.id), gte(orders.createdAt, new Date(Date.now() - 40 * 86400_000)),
         sql`${orders.waiFlag} is not null and coalesce(${orders.waiFlag}->>'seen', '') <> 'true' and (${orders.waiFlag}->>'at')::timestamptz >= ${new Date(Date.now() - 72 * 3600_000).toISOString()}::timestamptz`,
-        sql`${orders.shipStatus} in ('out_for_delivery','ndr','rto_transit')`, me != null ? sql`(${orders.ofdAssignedTo} is null or ${orders.ofdAssignedTo} = ${me})` : undefined))
+        atDoorSql(), me != null ? sql`(${orders.ofdAssignedTo} is null or ${orders.ofdAssignedTo} = ${me})` : undefined))
       .limit(40);
     for (const o of flags) {
       if (!o.f) continue;
@@ -144,7 +144,7 @@ export async function waiAlerts(viewer: Viewer): Promise<WaiAlert[]> {
     const rows = await db.select({ id: orders.id, name: orders.shopifyOrderName, customer: orders.customer, wc: orders.waiCall, ndrReason: orders.ndrReason, ship: orders.shipStatus, ofd: orders.ofdAssignedTo })
       .from(orders).where(and(eq(orders.storeId, store.id), gte(orders.createdAt, new Date(Date.now() - 40 * 86400_000)),
         sql`${orders.waiCall}->>'kind' in ('ndr','rto') and coalesce(${orders.waiCall}->>'seen', '') <> 'true' and (${orders.waiCall}->>'at')::timestamptz >= ${since.toISOString()}::timestamptz`,
-        sql`${orders.shipStatus} in ('out_for_delivery','ndr','rto_transit')`, me != null ? sql`(${orders.ofdAssignedTo} is null or ${orders.ofdAssignedTo} = ${me})` : undefined))
+        atDoorSql(), me != null ? sql`(${orders.ofdAssignedTo} is null or ${orders.ofdAssignedTo} = ${me})` : undefined))
       .orderBy(desc(sql`${orders.waiCall}->>'at'`)).limit(60);
     for (const o of rows) {
       if (withIssue.has(o.id) || !o.wc) continue;
