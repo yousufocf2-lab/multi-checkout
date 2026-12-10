@@ -197,6 +197,7 @@ export async function memberBatch(memberId: number, month: string, asOf = new Da
     member: { id: m.id, name: m.name }, month: mi, asOf: asOf.toISOString(), salary, unpaidLeave, totals: { ...t, salary: salaryCost, costs, profit: t.revenue - costs },
     counts: { sent: all.length, delivered: all.filter((o) => o.delivered).length, rto: all.filter((o) => o.rto).length, transit: all.filter((o) => o.status === "In transit" || o.status === "Not shipped").length, cancelled: all.filter((o) => o.status === "Cancelled").length },
     incentive: lines.reduce((a, l) => a + l.paise, 0), lines, hasRules: rules.length > 0, orders: all,
+    allOrders: used.some((b) => b.all), // counts every order of the store (delivery manager), not only theirs
   };
 }
 export type MemberBatch = NonNullable<Awaited<ReturnType<typeof memberBatch>>>;

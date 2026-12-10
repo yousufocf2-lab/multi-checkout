@@ -79,7 +79,7 @@ export default function MyPay() {
       <div className="panel p-5">
         <div className="flex flex-wrap items-baseline gap-2">
           <h2 className="text-[16px] font-bold">{b.month.label} batch</h2>
-          <p className="text-[13px] text-ink-soft">Orders {members ? `${b.member.name}` : "you"} confirmed on calls, 1 – {b.month.until.slice(8)} {b.month.label.split(" ")[0]}</p>
+          <p className="text-[13px] text-ink-soft">{b.allOrders ? "All the store's confirmed orders" : <>Orders {members ? `${b.member.name}` : "you"} confirmed on calls</>}, 1 – {b.month.until.slice(8)} {b.month.label.split(" ")[0]}</p>
         </div>
         <div className="mt-4 grid grid-cols-2 gap-2 sm:grid-cols-5">
           {tiles.map(([l, n, c]) => <div key={l} className="rounded-xl bg-paper px-3 py-2.5"><p className="text-[12px] text-ink-soft">{l}</p><p className={`num text-[20px] font-bold ${c}`}>{n}</p></div>)}
