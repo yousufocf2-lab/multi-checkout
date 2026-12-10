@@ -129,6 +129,12 @@ export async function action({ request, params }: ActionFunctionArgs) {
     });
     return ok("Incentive rule added.");
   }
+  if (intent === "rule-scope") {
+    const id = Number(fd.get("id"));
+    const scope = fd.get("scope") === "all" ? "all" : "theirs";
+    await db.update(incentiveRules).set({ scope }).where(and(eq(incentiveRules.id, id), eq(incentiveRules.storeId, store.id)));
+    return ok(scope === "all" ? "Now counts all store orders." : "Now counts only the orders they confirmed.");
+  }
   if (intent === "rule-end" || intent === "rule-delete") {
     const id = Number(fd.get("id"));
     if (intent === "rule-delete") await db.delete(incentiveRules).where(and(eq(incentiveRules.id, id), eq(incentiveRules.storeId, store.id)));
@@ -607,6 +613,7 @@ function MemberPay({ m, d }: { m: LD["pnl"]["team"][number]; d: LD }) {
               <li key={r.id} className="flex flex-wrap items-center gap-2 text-[12.5px]">
                 <span className="font-medium">{ruleText(r)}</span>
                 <span className="text-ink-faint">{r.scope === "all" ? "all store orders" : "orders they confirmed"} · from {dmy(r.from)}{r.to ? ` to ${dmy(r.to)}` : ""}</span>
+                <button type="button" onClick={() => act.submit({ intent: "rule-scope", id: String(r.id), scope: r.scope === "all" ? "theirs" : "all" }, { method: "post" })} className="text-[12px] text-[#005bd3] hover:underline">{r.scope === "all" ? "Count only their orders" : "Count all store orders"}</button>
                 {!r.to && <button type="button" onClick={() => act.submit({ intent: "rule-end", id: String(r.id), to: d.today }, { method: "post" })} className="text-[12px] text-[#005bd3] hover:underline">End today</button>}
                 <button type="button" onClick={() => { if (confirm("Remove this rule? Past incentive from it won't be counted.")) act.submit({ intent: "rule-delete", id: String(r.id) }, { method: "post" }); }} className="text-[12px] text-ink-faint hover:text-[#b42318]">Remove</button>
               </li>

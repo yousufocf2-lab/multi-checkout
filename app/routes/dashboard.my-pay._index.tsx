@@ -102,7 +102,17 @@ export default function MyPay() {
               <p className="mt-2 rounded-xl bg-paper px-3 py-3 text-[13px] text-ink-soft">{b.hasRules ? "Nothing earned yet." : "No incentive is set for this month. The owner sets it on the P&L page (Team)."}</p>
             ) : (
               <ul className="mt-2 divide-y divide-rule text-[13.5px]">
-                {b.lines.map((l, i) => <li key={i} className="flex items-center gap-2 py-2"><span className="flex-1">{l.rule}<span className="block text-[12px] text-ink-faint">{l.store} · {l.basis}</span></span><b className="num">{inr(l.paise)}</b></li>)}
+                {b.lines.map((l, i) => (
+                  <li key={i} className="py-2">
+                    <div className="flex items-center gap-2"><span className="flex-1">{l.rule}<span className="block text-[12px] text-ink-faint">{l.store} · {l.basis}</span></span><b className="num">{inr(l.paise)}</b></div>
+                    {l.target && (
+                      <p className={`mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 rounded-lg px-2.5 py-1.5 text-[12.5px] ${l.target.crossed ? "bg-[#ecfdf3] text-[#067647]" : "bg-[#fffaeb] text-[#b54708]"}`}>
+                        <b>{l.target.crossed ? "🎯 Target reached" : "🎯 Target not reached yet"}</b>
+                        <span>Needed: {l.target.need}</span><span>·</span><span>Reached: {l.target.got}</span>
+                      </p>
+                    )}
+                  </li>
+                ))}
                 <li className="flex items-center py-2.5 font-bold"><span className="flex-1">Total</span><span className="num text-[16px]">{inr(b.incentive)}</span></li>
               </ul>
             )}

@@ -103,7 +103,11 @@ async function storeBatch(store: Store, member: { id: number; name: string }, mo
   };
 }
 
-export type IncentiveLine = { rule: string; store: string; basis: string; paise: number; monthly?: boolean };
+export type IncentiveLine = {
+  rule: string; store: string; basis: string; paise: number; monthly?: boolean;
+  /** Target rules: what was needed and what was reached, in words (e.g. "45% profit" / "-12% profit") */
+  target?: { need: string; got: string; crossed: boolean };
+};
 const inr = (p: number) => `₹${Math.round(p / 100).toLocaleString("en-IN")}`;
 const pctOf = (bp: number) => `${bp / 100}%`;
 
@@ -123,6 +127,7 @@ function incentiveOf(b: StoreBatch, cost?: Awaited<ReturnType<typeof productCost
       out.push({
         rule: `${pctOf(r.amount)} of the profit above a ${pctOf(r.target ?? 0)} delivery target`, store: b.store.name, monthly: true,
         basis: `${shipped} shipped · target ${target} · ${delivered.length} delivered${extra > 0 ? ` · ${extra} extra × ${inr(each)} profit each` : " · target not crossed yet"}`,
+        target: { need: `${target} delivered (${pctOf(r.target ?? 0)} of ${shipped} shipped)`, got: `${delivered.length} delivered`, crossed: extra > 0 },
         paise: extra > 0 && each > 0 ? Math.round((extra * each * r.amount) / 10000) : 0,
       });
       continue;
@@ -136,6 +141,7 @@ function incentiveOf(b: StoreBatch, cost?: Awaited<ReturnType<typeof productCost
       out.push({
         rule: `${pctOf(r.amount)} of the profit above a ${pctOf(r.target ?? 0)} profit target`, store: b.store.name, monthly: true,
         basis: `put in ${inr(invested)} · back ${inr(t.revenue)} · profit ${inr(made)}${invested > 0 ? ` (${Math.round((made / invested) * 100)}%)` : ""} · target ${inr(goal)}${extra > 0 ? ` · ${inr(extra)} above` : " · not crossed yet"}`,
+        target: { need: `${pctOf(r.target ?? 0)} profit (${inr(goal)})`, got: `${invested > 0 ? Math.round((made / invested) * 100) : 0}% profit (${inr(made)})`, crossed: extra > 0 },
         paise: extra > 0 ? Math.round((extra * r.amount) / 10000) : 0,
       });
       continue;

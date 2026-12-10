@@ -127,6 +127,9 @@ export async function loader({ request }: LoaderFunctionArgs) {
     if (inc != null) items.push({ icon: "wallet", text: `${m.name.split(" ")[0]}'s incentive this month so far: ${inr(inc)}`, tone: inc > 0 ? "good" : undefined });
   }
 
+  // Last month's targets: reached or missed, per person (kept 30 minutes)
+  for (const f of await targetFacts(staff, today).catch(() => [])) items.push(f);
+
   // Delivery manager and Wai
   if (n(tk?.tickets) || n(tk?.solved)) items.push({ icon: "check", text: `Courier complaints today: ${n(tk?.tickets)} filed · ${n(tk?.solved)} solved${n(tk?.open) ? ` · ${n(tk?.open)} still open` : ""}` });
   if (n(w?.confirmed) || n(w?.cancelled)) items.push({ icon: "chat", text: `Wai today: ${plural(n(w?.confirmed), "order")} confirmed on WhatsApp${n(w?.cancelled) ? ` · ${n(w?.cancelled)} cancelled by the customer` : ""}` });
@@ -197,7 +200,7 @@ function funNews(key: string, facts: Item[]) {
           headers: { "x-api-key": process.env.ANTHROPIC_API_KEY!, "anthropic-version": "2023-06-01", "content-type": "application/json" },
           body: JSON.stringify({
             model: aiModel(), max_tokens: 2000,
-            system: `You write the fun scrolling news strip on an Indian online store owner's dashboard, like a TV news ticker. From the FACTS below, write 7 to 9 short headlines in Hinglish (simple Hindi in Latin letters, with a few English words), each under 120 characters, each with 1–2 fitting emojis. Make them interesting and funny: cricket comparisons (Dhoni finishing with a last-ball six, Kohli's chase, Sachin's century, a duck), playful comparisons between the weekly batches (e.g. "Aye mere pyare 15 Nov to 21 Nov batch, kuchh seekho 1 Nov to 7 Nov batch se 😅" when one is in loss or worse), cheering for team members who did well, a gentle friendly nudge to someone who is behind, and a word for whoever is on leave or a break. Use the batch names exactly as written in FACTS (like "22 Nov to 30 Nov batch"), never "1st batch" or "4th batch". Use ONLY the numbers in FACTS, exactly; never invent a number, a name or an event. Never insult or shame anyone; the team reads this too. Output only a JSON array of strings.`,
+            system: `You write the fun scrolling news strip on an Indian online store owner's dashboard, like a TV news ticker. From the FACTS below, write 7 to 9 short headlines in Hinglish (simple Hindi in Latin letters, with a few English words), each under 120 characters, each with 1–2 fitting emojis. Make them interesting and funny, with references from everywhere people in India know, mixed and varied (at most one or two cricket ones; never lean on a single show): Bollywood old and new (Sholay, DDLJ, 3 Idiots, Dangal, Lagaan, Hera Pheri, Munna Bhai, Gadar, Pushpa, KGF, Baahubali, RRR, Jawan, Animal…), Hollywood (Avengers, Titanic, Fast & Furious, The Dark Knight, Avatar…), shows (Game of Thrones, e.g. a batch that "Jon Snow ki tarah mar ke zinda ho gaya"; Money Heist, Breaking Bad, Panchayat, Mirzapur, Kota Factory, TVF, Friends), cricket (Dhoni's last-ball six, Kohli's chase), famous dialogues, festivals, memes, food; playful comparisons between the weekly batches (e.g. "Aye mere pyare 15 Nov to 21 Nov batch, kuchh seekho 1 Nov to 7 Nov batch se 😅" when one is in loss or worse), cheering for team members who did well, a gentle friendly nudge to someone who is behind, and a word for whoever is on leave or a break. If someone missed last month's target, write them a warm, encouraging line that lifts their spirit (like "Aryan bhai, pichhle mahine thoda sa chook gaye, koi baat nahi, is mahine jam ke mehnat karo aur incentive banao 💪"); if someone reached it, celebrate them. Use the batch names exactly as written in FACTS (like "22 Nov to 30 Nov batch"), never "1st batch" or "4th batch". Use ONLY the numbers in FACTS, exactly; never invent a number, a name or an event. Never insult or shame anyone; the team reads this too. Output only a JSON array of strings.`,
             messages: [{ role: "user", content: `FACTS:\n${facts.map((f) => `- ${f.text}`).join("\n")}` }],
           }),
           signal: AbortSignal.timeout(30_000),
@@ -218,4 +221,27 @@ function funNews(key: string, facts: Item[]) {
     })();
   }
   return hit?.lines ?? [];
+}
+
+const targetCache = new Map<string, { at: number; items: Item[] }>();
+/** Each staff member's target rules for last month: reached or not, with what was needed and reached. */
+async function targetFacts(staff: { id: number; name: string }[], today: string) {
+  const lastYm = dayBefore(`${today.slice(0, 7)}-01`).slice(0, 7);
+  const key = `${staff.map((m) => m.id).sort().join(",")}:${lastYm}`;
+  const hit = targetCache.get(key);
+  if (hit && Date.now() - hit.at < 30 * 60_000) return hit.items;
+  const mon = MONTH[Number(lastYm.slice(5)) - 1];
+  const out: Item[] = [];
+  for (const m of staff) {
+    const b = await memberBatch(m.id, lastYm).catch(() => null);
+    const first = m.name.split(" ")[0];
+    for (const l of b?.lines ?? []) {
+      if (!l.target) continue;
+      out.push(l.target.crossed
+        ? { icon: "target", text: `${first} reached ${mon}'s target 🎯 (needed ${l.target.need}, reached ${l.target.got}) · incentive ${inr(l.paise)}`, tone: "good" }
+        : { icon: "target", text: `${first} missed ${mon}'s target by a little (needed ${l.target.need}, reached ${l.target.got}) · next month is theirs 💪`, tone: "bad" });
+    }
+  }
+  targetCache.set(key, { at: Date.now(), items: out });
+  return out;
 }
