@@ -926,7 +926,7 @@ function Shipments({ d, onPackage }: { d: D; onPackage: () => void }) {
             const st = (r.status ?? "in_transit") as ShipStatus;
             return (
               <li key={r.id} className="px-5 py-3">
-                <p className="flex justify-between gap-2 text-[13px]"><span className="num font-semibold">{r.name ?? r.id}</span><span className="flex items-center gap-1.5 font-medium"><span className={`h-1.5 w-1.5 rounded-full ${STATUS_DOT[st] ?? "bg-sky-500"}`} />{SHIP_STATUS_LABELS[st] ?? st}<AttemptBadge n={r.attempts} status={st} /></span></p>
+                <p className="flex justify-between gap-2 text-[13px]"><Link to={`/dashboard/orders/${encodeURIComponent(r.id)}`} className="num font-semibold hover:underline">{r.name ?? r.id}</Link><span className="flex items-center gap-1.5 font-medium"><span className={`h-1.5 w-1.5 rounded-full ${STATUS_DOT[st] ?? "bg-sky-500"}`} />{SHIP_STATUS_LABELS[st] ?? st}<AttemptBadge n={r.attempts} status={st} /></span></p>
                 {st === "ndr" && r.ndrReason && <p className="text-[11.5px] text-[#b54708]">{r.ndrReason}</p>}
                 <FlipNote r={r} />
                 {ndrMode && canRe(r) && <div className="mt-1.5"><ReattemptButton id={r.id} at={r.reattemptAt} /></div>}
@@ -948,7 +948,7 @@ function Shipments({ d, onPackage }: { d: D; onPackage: () => void }) {
                 return (
                   <tr key={r.id} className="hover:bg-[#fafafa]">
                     {ndrMode && <td className="pl-5">{canRe(r) && <input type="checkbox" aria-label={`Select ${r.name ?? r.id}`} className="h-4 w-4 accent-[#0B5D4B]" checked={picked.includes(r.id)} onChange={(e) => setPicked((p) => e.target.checked ? [...p, r.id] : p.filter((x) => x !== r.id))} />}</td>}
-                    <td className="px-5 py-2.5"><span className="num font-semibold">{r.name ?? r.id}</span><span className="block text-[11.5px] text-ink-faint">{r.method === "cod" ? "COD" : r.method === "partial" ? "Partial COD" : "Prepaid"} · ₹{Math.round(r.total / 100).toLocaleString("en-IN")}</span></td>
+                    <td className="px-5 py-2.5"><Link to={`/dashboard/orders/${encodeURIComponent(r.id)}`} className="num font-semibold text-ink hover:text-[#005bd3] hover:underline" title="Open this order">{r.name ?? r.id}</Link><span className="block text-[11.5px] text-ink-faint">{r.method === "cod" ? "COD" : r.method === "partial" ? "Partial COD" : "Prepaid"} · ₹{Math.round(r.total / 100).toLocaleString("en-IN")}</span></td>
                     <td className="px-3">{r.customer.firstName} {r.customer.lastName}<span className="block text-[11.5px] text-ink-faint">{r.customer.city} {r.customer.pincode}</span></td>
                     <td className="px-3">{accName2(r.accountId, r.courier)}<span className="block font-mono text-[11px] text-ink-faint">{r.awb}</span></td>
                     <td className="px-3"><span className="inline-flex flex-wrap items-center gap-1.5 font-medium"><span className={`h-1.5 w-1.5 rounded-full ${STATUS_DOT[st] ?? "bg-sky-500"}`} />{SHIP_STATUS_LABELS[st] ?? st}<AttemptBadge n={r.attempts} status={st} /></span>

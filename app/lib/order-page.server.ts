@@ -1,7 +1,8 @@
 // Everything the order page shows: the order, the customer's history, where the order came from, the IP and
 // its location, the call log, and the next / previous order in the list the page was opened from.
 import { and, asc, desc, eq, gt, ne, sql } from "drizzle-orm";
-import { db, orderCallEvents, orders, stores, teamMembers, type Store } from "~/db.server";
+import { db, orderCallEvents, orders, stores, teamMembers, waConversations, type Store } from "~/db.server";
+import { storePath } from "./store-code";
 import type { Viewer } from "./auth.server";
 import { can, requireStore } from "./auth.server";
 import { cleanGeo, type Geo } from "./geo";
@@ -58,6 +59,12 @@ export async function loadOrderPage(viewer: Viewer, orderId: string, scope: Stor
       : Promise.resolve([]),
   ]);
   const [storeRow] = await db.select({ name: stores.name, platform: stores.platform, smartCheckout: stores.smartCheckout }).from(stores).where(eq(stores.id, o.storeId)).limit(1);
+  // The customer's WhatsApp chat in this store's inbox (what Wai and the team said to them)
+  const [chat] = phone.length === 10
+    ? await db.select({ id: waConversations.id }).from(waConversations)
+        .where(and(eq(waConversations.storeId, o.storeId), sql`right(regexp_replace(${waConversations.phone}, '\\D', '', 'g'), 10) = ${phone}`))
+        .orderBy(desc(waConversations.lastMessageAt)).limit(1).catch(() => [])
+    : [];
 
   const premium = o.checkoutChannel === "premium_checkout" || (!o.checkoutChannel && Boolean(o.sessionId && storeRow?.smartCheckout));
   const historyImport = o.checkoutChannel === "shopify_history";
@@ -91,6 +98,7 @@ export async function loadOrderPage(viewer: Viewer, orderId: string, scope: Stor
     assigned: { confirm: memberName(o.assignedTo), ofd: memberName(o.ofdAssignedTo) },
     trackUrl: trackingUrl(o.courier, o.awb),
     customerLink: `${checkoutBaseUrl(store)}/order/${o.id}`,
+    chatLink: chat ? `${storePath(o.storeId, "inbox")}?c=${chat.id}` : null,
     nav: { newer: newer[0]?.id ?? null, older: older[0]?.id ?? null },
     couriers,
     cancelReasons: [...CANCEL_REASONS],

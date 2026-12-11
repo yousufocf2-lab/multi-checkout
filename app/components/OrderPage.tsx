@@ -79,6 +79,7 @@ export function OrderPage({ data: d, result, search }: { data: Data; result: Res
             </p>
           </div>
           <div className="ml-auto flex items-center gap-1.5">
+            {d.chatLink && <Link to={d.chatLink} className="btn-secondary btn h-8 gap-1.5 px-2.5 text-[12.5px]" title="Open this customer's WhatsApp chat (Wai and the team's messages)"><Icon name="chat" className="h-3.5 w-3.5" />Go to chat</Link>}
             <CopyButton text={d.customerLink} label="Copy order link" />
             <MoreActions o={o} />
             <div className="ml-1 inline-flex overflow-hidden rounded-lg shadow-[inset_0_0_0_1px_rgb(var(--rule-strong))]">

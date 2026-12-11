@@ -10,7 +10,7 @@ import { RangePicker } from "~/components/Overview";
 import { requireStore, requireViewer } from "~/lib/auth.server";
 import { addDays, rangeLabel, resolveRange } from "~/lib/dates";
 import { formatINR as inr } from "~/lib/pricing";
-import { teamReport, type MemberStats } from "~/lib/team-report.server";
+import { teamReport, type MemberStats, type WaiStats } from "~/lib/team-report.server";
 
 export const meta: MetaFunction = () => [{ title: "Team performance · Growpefy" }];
 
@@ -18,7 +18,7 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
   const viewer = await requireViewer(request);
   const store = await requireStore(viewer, params.id);
   const sp = new URL(request.url).searchParams;
-  if (!sp.get("range")) sp.set("range", "today");
+  if (!sp.get("range")) sp.set("range", "this_month");
   const range = resolveRange(sp, store.createdAt.toISOString().slice(0, 10));
   const from = new Date(`${range.since}T00:00:00+05:30`);
   const to = new Date(`${addDays(range.until, 1)}T00:00:00+05:30`);
@@ -41,9 +41,10 @@ const AVATAR = ["#dbeafe", "#ffe4d5", "#d1fadf", "#fef0c7", "#fce7f6", "#e0e7ff"
 export default function TeamReport() {
   const d = useLoaderData<typeof loader>();
   const [sp] = useSearchParams();
+  const waiOpen = sp.get("member") === "wai" && Boolean(d.wai);
   const selectedId = Number(sp.get("member")) || null;
   const selected = d.members.find((m) => m.id === selectedId) ?? null;
-  const link = (id: number | null) => { const p = new URLSearchParams(sp); if (id) p.set("member", String(id)); else p.delete("member"); return `?${p}`; };
+  const link = (id: number | "wai" | null) => { const p = new URLSearchParams(sp); if (id) p.set("member", String(id)); else p.delete("member"); return `?${p}`; };
   const totals = useMemo(() => sum(d.members), [d.members]);
 
   return (
@@ -51,12 +52,12 @@ export default function TeamReport() {
       <header className="flex flex-wrap items-end gap-3">
         <div className="mr-auto">
           <h1 className="flex items-center gap-2 text-[20px] font-semibold tracking-tight"><Icon name="users" className="h-5 w-5 text-ink-soft" />Team performance</h1>
-          <p className="text-[13px] text-ink-soft">Calls, outcomes and the revenue they brought in · {d.rangeText}</p>
+          <p className="text-[13px] text-ink-soft">What got delivered from each person’s work, then their calls and chats · {d.rangeText}</p>
         </div>
         <RangePicker current={d.range} align="right" />
       </header>
 
-      {d.members.length === 0 ? (
+      {d.members.length === 0 && !d.wai ? (
         <section className="panel flex flex-col items-center px-6 py-14 text-center">
           <span className="flex h-12 w-12 items-center justify-center rounded-2xl bg-pine-tint text-pine"><Icon name="users" className="h-6 w-6" /></span>
           <p className="mt-3 text-[15px] font-semibold">No calling team yet</p>
@@ -65,19 +66,23 @@ export default function TeamReport() {
         </section>
       ) : (<>
         <nav className="flex gap-2 overflow-x-auto pb-1" aria-label="Team member">
-          <Chip to={link(null)} active={!selected} label="Whole team" sub={`${d.members.length} member${d.members.length === 1 ? "" : "s"}`} />
-          {d.members.map((m, i) => <Chip key={m.id} to={link(m.id)} active={selected?.id === m.id} label={m.name} sub={`${num(m.actions)} activities`} avatar={{ text: initials(m.name), bg: AVATAR[i % AVATAR.length] }} />)}
+          <Chip to={link(null)} active={!selected && !waiOpen} label="Whole team" sub={`${d.members.length} member${d.members.length === 1 ? "" : "s"}${d.wai ? " + Wai" : ""}`} />
+          {d.wai && <Chip to={link("wai")} active={waiOpen} label="Wai" sub={`${num(d.wai.delivered)} delivered · ${num(d.wai.chats)} chats`} wai />}
+          {d.members.map((m, i) => <Chip key={m.id} to={link(m.id)} active={selected?.id === m.id} label={m.name} sub={`${num(m.deliveredOrders)} delivered · ${num(m.actions)} activities`} avatar={{ text: initials(m.name), bg: AVATAR[i % AVATAR.length] }} />)}
         </nav>
 
+        {waiOpen && d.wai ? <WaiDetail w={d.wai} /> : (<>
         <Kpis s={selected ?? totals} />
 
         {selected ? <MemberDetail m={selected} daily={d.daily.filter((x) => x.member === selected.id)} range={d.range} /> : (<>
-          <div className="grid gap-5 lg:grid-cols-[minmax(0,1.05fr)_minmax(0,1fr)]">
-            <Leaderboard members={d.members} link={link} />
-            <RevenueBoard members={d.members} link={link} />
+          <div className="grid gap-5 lg:grid-cols-[minmax(0,1.1fr)_minmax(0,1fr)]">
+            <RevenueBoard members={d.members} wai={d.wai} link={link} />
+            {d.wai ? <WaiCard w={d.wai} to={link("wai")} /> : <Leaderboard members={d.members} link={link} />}
           </div>
+          {d.wai && <Leaderboard members={d.members} link={link} />}
           <Trend daily={d.daily} range={d.range} title="Daily activity · whole team" />
           <Comparison members={d.members} link={link} />
+        </>)}
         </>)}
       </>)}
     </div>
@@ -90,14 +95,14 @@ function sum(list: MemberStats[]): MemberStats {
     confirm: { assigned: 0, attempts: 0, skipped: 0, confirmed: 0, cancelled: 0, followUp: 0, delivered: 0, rto: 0, revenue: 0, avgMins: null },
     abandoned: { assigned: 0, converted: 0, lost: 0, followUp: 0, revenue: 0, delivered: 0, deliveredRevenue: 0 },
     ofd: { calls: 0, parcels: 0, ready: 0, followUp: 0, denied: 0, delivered: 0, rto: 0, revenue: 0 },
-    actions: 0, deliveredRevenue: 0, deliveredOrders: 0,
+    actions: 0, deliveredRevenue: 0, deliveredOrders: 0, rtoOrders: 0, workedOrders: 0,
   };
   let minsW = 0, minsN = 0;
   for (const m of list) {
     for (const k of Object.keys(z.confirm) as (keyof MemberStats["confirm"])[]) if (k !== "avgMins") (z.confirm[k] as number) += m.confirm[k] as number;
     for (const k of Object.keys(z.abandoned) as (keyof MemberStats["abandoned"])[]) z.abandoned[k] += m.abandoned[k];
     for (const k of Object.keys(z.ofd) as (keyof MemberStats["ofd"])[]) z.ofd[k] += m.ofd[k];
-    z.actions += m.actions; z.deliveredRevenue += m.deliveredRevenue; z.deliveredOrders += m.deliveredOrders;
+    z.actions += m.actions; z.deliveredRevenue += m.deliveredRevenue; z.deliveredOrders += m.deliveredOrders; z.rtoOrders += m.rtoOrders; z.workedOrders += m.workedOrders;
     const done = m.confirm.confirmed + m.confirm.cancelled;
     if (m.confirm.avgMins != null && done) { minsW += m.confirm.avgMins * done; minsN += done; }
   }
@@ -105,38 +110,114 @@ function sum(list: MemberStats[]): MemberStats {
   return z;
 }
 
-function Chip({ to, active, label, sub, avatar }: { to: string; active: boolean; label: string; sub: string; avatar?: { text: string; bg: string } }) {
+function Chip({ to, active, label, sub, avatar, wai }: { to: string; active: boolean; label: string; sub: string; avatar?: { text: string; bg: string }; wai?: boolean }) {
   return (
     <Link to={to} preventScrollReset aria-current={active ? "page" : undefined}
       className={`flex shrink-0 items-center gap-2.5 rounded-xl px-3 py-2 transition ${active ? "bg-[#101828] text-white shadow-sm" : "bg-white text-ink shadow-[inset_0_0_0_1px_#e4e7ec] hover:bg-[#f9fafb]"}`}>
-      {avatar ? <span className="flex h-8 w-8 items-center justify-center rounded-full text-[12px] font-semibold text-[#344054]" style={{ background: avatar.bg }}>{avatar.text}</span>
+      {wai ? <img src="/wai-96.png" alt="" className="h-8 w-8 rounded-full" /> : avatar ? <span className="flex h-8 w-8 items-center justify-center rounded-full text-[12px] font-semibold text-[#344054]" style={{ background: avatar.bg }}>{avatar.text}</span>
         : <span className={`flex h-8 w-8 items-center justify-center rounded-full ${active ? "bg-white/15" : "bg-[#f2f4f7]"}`}><Icon name="users" className="h-4 w-4" /></span>}
       <span className="leading-tight"><span className="block text-[13px] font-semibold">{label}</span><span className={`block text-[11.5px] ${active ? "text-white/70" : "text-ink-faint"}`}>{sub}</span></span>
     </Link>
   );
 }
 
+const rateOf = (d: number, r: number) => (d + r ? Math.round((d / (d + r)) * 100) : null);
+
+type Big = { label: string; value: string; sub: string; icon: "check" | "rupee" | "shipping"; tone?: string };
+type Small = { label: string; value: string; sub: string };
+
+/** Big result cards (delivered first) and the smaller work numbers under them. */
+function ResultCards({ big, small }: { big: Big[]; small: Small[] }) {
+  return (
+    <section className="space-y-3">
+      <div className="grid gap-3 sm:grid-cols-3">
+        {big.map((c, i) => (
+          <div key={c.label} className={`rounded-2xl p-4 ${i === 0 ? "bg-[linear-gradient(135deg,#0E1714_0%,#0B5D4B_70%,#138a6e_100%)] text-white shadow-lift" : "panel"}`}>
+            <p className={`flex items-center gap-1.5 text-[12.5px] font-medium ${i === 0 ? "text-white/75" : "text-ink-soft"}`}><Icon name={c.icon} className="h-4 w-4" />{c.label}</p>
+            <p className={`num mt-2 text-[30px] font-semibold leading-none tracking-tight ${c.tone ?? ""}`}>{c.value}</p>
+            <p className={`mt-2 text-[12px] ${i === 0 ? "text-white/70" : "text-ink-faint"}`}>{c.sub}</p>
+          </div>
+        ))}
+      </div>
+      <div className={`grid grid-cols-2 gap-2 ${small.length > 4 ? "md:grid-cols-5" : "md:grid-cols-4"}`}>
+        {small.map((c) => (
+          <div key={c.label} className="rounded-xl bg-[#f9fafb] px-3 py-2.5 shadow-[inset_0_0_0_1px_#eaecf0]">
+            <p className="text-[11.5px] text-ink-faint">{c.label}</p>
+            <p className="num text-[16px] font-semibold leading-tight">{c.value}</p>
+            <p className="truncate text-[11px] text-ink-faint" title={c.sub}>{c.sub}</p>
+          </div>
+        ))}
+      </div>
+    </section>
+  );
+}
+
+const rateTone = (r: number | null) => (r == null ? "" : r >= 60 ? "text-[#067647]" : r >= 40 ? "text-[#b54708]" : "text-[#b42318]");
+
+/** Delivered first (that's what pays): delivered orders, delivered revenue and delivery rate big; the calls smaller below. */
 function Kpis({ s }: { s: MemberStats }) {
   const decided = s.confirm.confirmed + s.confirm.cancelled;
   const abDone = s.abandoned.converted + s.abandoned.lost;
-  const ofdDone = s.ofd.delivered + s.ofd.rto;
-  const cards = [
-    { label: "Activities", value: num(s.actions), sub: `${num(s.confirm.attempts)} call attempts logged`, icon: "phone" as const },
-    { label: "Orders confirmed", value: num(s.confirm.confirmed), sub: decided ? `${pct(s.confirm.confirmed, decided)}% confirm rate` : "No calls yet", icon: "check" as const },
-    { label: "Checkouts recovered", value: num(s.abandoned.converted), sub: s.abandoned.converted ? `${inr(s.abandoned.revenue)} in orders${abDone ? ` · ${pct(s.abandoned.converted, abDone)}% win` : ""}` : "None yet", icon: "cart" as const },
-    { label: "Delivery calls", value: num(s.ofd.parcels), sub: ofdDone ? `${pct(s.ofd.delivered, ofdDone)}% of these delivered` : "No parcels yet", icon: "shipping" as const },
-    { label: "Delivered revenue", value: inr(s.deliveredRevenue), sub: `${num(s.deliveredOrders)} delivered orders they worked on`, icon: "rupee" as const, strong: true },
-  ];
+  const rate = rateOf(s.deliveredOrders, s.rtoOrders);
+  const open = Math.max(0, s.workedOrders - s.deliveredOrders - s.rtoOrders);
   return (
-    <section className="grid grid-cols-2 gap-3 md:grid-cols-3 lg:grid-cols-5">
-      {cards.map((c) => (
-        <div key={c.label} className={`rounded-2xl p-4 ${c.strong ? "col-span-2 md:col-span-1 " : ""}${c.strong ? "bg-[linear-gradient(135deg,#0E1714_0%,#0B5D4B_70%,#138a6e_100%)] text-white shadow-lift" : "panel"}`}>
-          <p className={`flex items-center gap-1.5 text-[12px] font-medium ${c.strong ? "text-white/75" : "text-ink-soft"}`}><Icon name={c.icon} className="h-3.5 w-3.5" />{c.label}</p>
-          <p className="num mt-1.5 text-[24px] font-semibold leading-none tracking-tight">{c.value}</p>
-          <p className={`mt-1.5 truncate text-[11.5px] ${c.strong ? "text-white/70" : "text-ink-faint"}`} title={c.sub}>{c.sub}</p>
-        </div>
-      ))}
-    </section>
+    <ResultCards
+      big={[
+        { label: "Delivered orders", value: num(s.deliveredOrders), sub: `of ${num(s.workedOrders)} orders they worked on · ${num(open)} still open`, icon: "check" },
+        { label: "Delivered revenue", value: inr(s.deliveredRevenue), sub: "money from delivered orders they worked on", icon: "rupee" },
+        { label: "Delivery rate", value: rate == null ? "—" : `${rate}%`, sub: `${num(s.deliveredOrders)} delivered · ${num(s.rtoOrders)} RTO`, icon: "shipping", tone: rateTone(rate) },
+      ]}
+      small={[
+        { label: "Orders confirmed", value: num(s.confirm.confirmed), sub: decided ? `${pct(s.confirm.confirmed, decided)}% confirm rate` : "No calls yet" },
+        { label: "Checkouts recovered", value: num(s.abandoned.converted), sub: s.abandoned.converted ? `${inr(s.abandoned.revenue)}${abDone ? ` · ${pct(s.abandoned.converted, abDone)}% win` : ""}` : "None yet" },
+        { label: "Delivery calls", value: num(s.ofd.parcels), sub: `${num(s.ofd.calls)} calls made` },
+        { label: "Activities", value: num(s.actions), sub: `${num(s.confirm.attempts)} call attempts` },
+      ]}
+    />
+  );
+}
+
+/** Wai on the whole-team view: it chats instead of calling. */
+function WaiCard({ w, to }: { w: WaiStats; to: string }) {
+  const rate = rateOf(w.delivered, w.rto);
+  return (
+    <Link to={to} preventScrollReset className="panel block p-5 transition hover:shadow-lift">
+      <div className="flex items-center gap-2.5">
+        <img src="/wai-96.png" alt="" className="h-9 w-9 rounded-xl" />
+        <div className="min-w-0 flex-1"><h2 className="text-[15px] font-semibold">Wai</h2><p className="text-[12px] text-ink-faint">Works like a team member on WhatsApp: chats instead of calls</p></div>
+        <Icon name="chevron" className="h-4 w-4 -rotate-90 text-ink-faint" />
+      </div>
+      <div className="mt-4 grid grid-cols-3 gap-2">
+        <div className="rounded-xl bg-[#ecfdf3] px-3 py-2.5"><p className="text-[11px] text-[#067647]">Delivered</p><p className="num text-[22px] font-semibold leading-tight text-[#067647]">{num(w.delivered)}</p></div>
+        <div className="rounded-xl bg-[#f9fafb] px-3 py-2.5"><p className="text-[11px] text-ink-faint">Delivered revenue</p><p className="num text-[18px] font-semibold leading-tight">{inr(w.deliveredRevenue)}</p></div>
+        <div className="rounded-xl bg-[#f9fafb] px-3 py-2.5"><p className="text-[11px] text-ink-faint">Delivery rate</p><p className={`num text-[18px] font-semibold leading-tight ${rateTone(rate)}`}>{rate == null ? "—" : `${rate}%`}</p></div>
+      </div>
+      <p className="mt-3 flex flex-wrap gap-x-3 gap-y-1 text-[12px] text-ink-soft">
+        <span><b className="num text-ink">{num(w.chats)}</b> chats</span><span><b className="num text-ink">{num(w.confirmed)}</b> confirmed</span>
+        <span><b className="num text-ink">{num(w.cancelled)}</b> cancelled</span><span><b className="num text-ink">{num(w.handedOver)}</b> sent to the team</span>
+      </p>
+    </Link>
+  );
+}
+
+/** Wai in detail: what came of the orders it confirmed, then its chats. */
+function WaiDetail({ w }: { w: WaiStats }) {
+  const rate = rateOf(w.delivered, w.rto);
+  return (
+    <ResultCards
+      big={[
+        { label: "Delivered orders", value: num(w.delivered), sub: `of ${num(w.confirmed)} orders Wai confirmed · ${num(w.open)} still open`, icon: "check" },
+        { label: "Delivered revenue", value: inr(w.deliveredRevenue), sub: `${inr(w.confirmedValue)} confirmed in all`, icon: "rupee" },
+        { label: "Delivery rate", value: rate == null ? "—" : `${rate}%`, sub: `${num(w.delivered)} delivered · ${num(w.rto)} RTO`, icon: "shipping", tone: rateTone(rate) },
+      ]}
+      small={[
+        { label: "Chats answered", value: num(w.chats), sub: `${num(w.replies)} messages sent` },
+        { label: "Orders confirmed", value: num(w.confirmed), sub: w.confirmed + w.cancelled ? `${pct(w.confirmed, w.confirmed + w.cancelled)}% of decided` : "None yet" },
+        { label: "Cancelled", value: num(w.cancelled), sub: "the customer typed it" },
+        { label: "Sent to the team", value: num(w.handedOver), sub: "chats Wai handed over" },
+        { label: "NDR / RTO chats", value: num(w.ndrChats), sub: "failed delivery and return customers" },
+      ]}
+    />
   );
 }
 
@@ -151,13 +232,13 @@ const workOf = (m: MemberStats) => ({
 });
 
 /** Who handled the most: outcomes recorded per member, split by calling job. */
-function Leaderboard({ members, link }: { members: MemberStats[]; link: (id: number) => string }) {
+function Leaderboard({ members, link }: { members: MemberStats[]; link: (id: number | "wai") => string }) {
   const rows = members.map((m) => ({ m, w: workOf(m) })).map((r) => ({ ...r, total: r.w.confirm + r.w.abandoned + r.w.ofd })).sort((a, b) => b.total - a.total);
   const max = Math.max(1, ...rows.map((r) => r.total));
   return (
     <section className="panel p-5">
       <div className="flex flex-wrap items-baseline justify-between gap-2">
-        <div><h2 className="text-[15px] font-semibold">Work done</h2><p className="text-[12px] text-ink-faint">Customers handled (an outcome recorded on the call)</p></div>
+        <div><h2 className="text-[14px] font-semibold text-ink-soft">Calls done</h2><p className="text-[12px] text-ink-faint">Customers handled (an outcome recorded on the call)</p></div>
         <Legend />
       </div>
       <ul className="mt-4 space-y-3">
@@ -179,25 +260,30 @@ function Leaderboard({ members, link }: { members: MemberStats[]; link: (id: num
   );
 }
 
-/** Delivered revenue per member: the money that actually came in from orders they worked on. */
-function RevenueBoard({ members, link }: { members: MemberStats[]; link: (id: number) => string }) {
-  const rows = [...members].sort((a, b) => b.deliveredRevenue - a.deliveredRevenue);
-  const max = Math.max(1, ...rows.map((r) => r.deliveredRevenue));
-  const total = rows.reduce((a, r) => a + r.deliveredRevenue, 0);
+/** Delivered per member (and Wai): orders delivered and the money, most first. This is what counts. */
+function RevenueBoard({ members, wai, link }: { members: MemberStats[]; wai: WaiStats | null; link: (id: number | "wai") => string }) {
+  const rows: { key: number | "wai"; name: string; d: number; rto: number; rev: number }[] = [
+    ...members.map((m) => ({ key: m.id as number | "wai", name: m.name, d: m.deliveredOrders, rto: m.rtoOrders, rev: m.deliveredRevenue })),
+    ...(wai ? [{ key: "wai" as const, name: "Wai", d: wai.delivered, rto: wai.rto, rev: wai.deliveredRevenue }] : []),
+  ].sort((a, b) => b.d - a.d || b.rev - a.rev);
+  const max = Math.max(1, ...rows.map((r) => r.d));
   return (
     <section className="panel p-5">
-      <h2 className="text-[15px] font-semibold">Delivered revenue</h2>
+      <h2 className="text-[15px] font-semibold">Delivered</h2>
       <p className="text-[12px] text-ink-faint">Orders they confirmed, recovered or called on delivery day that were delivered</p>
       <ul className="mt-4 space-y-3">
-        {rows.map((m) => (
-          <li key={m.id}>
-            <Link to={link(m.id)} preventScrollReset className="block">
-              <div className="flex items-center justify-between gap-2 text-[13px]"><span className="font-medium">{m.name}</span><span className="num font-semibold">{inr(m.deliveredRevenue)} <span className="text-[11.5px] font-normal text-ink-faint">{pct(m.deliveredRevenue, total)}%</span></span></div>
-              <div className="mt-1.5 h-3 overflow-hidden rounded-[4px] bg-[#f2f4f7]"><div className="h-full rounded-[4px] bg-[#0B5D4B]" style={{ width: `${(m.deliveredRevenue / max) * 100}%` }} /></div>
-              <p className="mt-1 text-[11.5px] text-ink-faint">{num(m.deliveredOrders)} delivered orders</p>
-            </Link>
-          </li>
-        ))}
+        {rows.map((r) => {
+          const rate = rateOf(r.d, r.rto);
+          return (
+            <li key={String(r.key)}>
+              <Link to={link(r.key)} preventScrollReset className="block">
+                <div className="flex items-center justify-between gap-2 text-[13px]"><span className="font-medium">{r.name}</span><span className="num"><b className="text-[15px]">{num(r.d)}</b> <span className="text-ink-faint">delivered · {inr(r.rev)}</span></span></div>
+                <div className="mt-1.5 h-3 overflow-hidden rounded-[4px] bg-[#f2f4f7]"><div className="h-full rounded-[4px] bg-[#0B5D4B]" style={{ width: `${(r.d / max) * 100}%` }} /></div>
+                <p className="mt-1 text-[11.5px] text-ink-faint">{rate == null ? "No delivered or RTO orders yet" : `${rate}% delivery rate · ${num(r.rto)} RTO`}</p>
+              </Link>
+            </li>
+          );
+        })}
       </ul>
     </section>
   );
@@ -269,8 +355,12 @@ function Trend({ daily, range, title }: { daily: D["daily"]; range: D["range"]; 
 }
 
 /** Every number for every member, side by side. */
-function Comparison({ members, link }: { members: MemberStats[]; link: (id: number) => string }) {
+function Comparison({ members, link }: { members: MemberStats[]; link: (id: number | "wai") => string }) {
   const cols: { key: string; label: string; get: (m: MemberStats) => number; fmt?: (v: number) => string; group: string }[] = [
+    { key: "del", label: "Delivered", get: (m) => m.deliveredOrders, group: "Result" },
+    { key: "rev", label: "Delivered revenue", get: (m) => m.deliveredRevenue, fmt: inr, group: "Result" },
+    { key: "drate", label: "Delivery %", get: (m) => rateOf(m.deliveredOrders, m.rtoOrders) ?? 0, fmt: (v) => `${v}%`, group: "Result" },
+    { key: "rto", label: "RTO", get: (m) => m.rtoOrders, group: "Result" },
     { key: "act", label: "Activities", get: (m) => m.actions, group: "" },
     { key: "att", label: "Call attempts", get: (m) => m.confirm.attempts, group: "Confirmation" },
     { key: "conf", label: "Confirmed", get: (m) => m.confirm.confirmed, group: "Confirmation" },
@@ -284,9 +374,8 @@ function Comparison({ members, link }: { members: MemberStats[]; link: (id: numb
     { key: "ready", label: "Ready", get: (m) => m.ofd.ready, group: "Out for delivery" },
     { key: "denied", label: "Denied", get: (m) => m.ofd.denied, group: "Out for delivery" },
     { key: "odel", label: "Delivered", get: (m) => m.ofd.delivered, group: "Out for delivery" },
-    { key: "rev", label: "Delivered revenue", get: (m) => m.deliveredRevenue, fmt: inr, group: "" },
   ];
-  const [sort, setSort] = useState("rev");
+  const [sort, setSort] = useState("del");
   const col = cols.find((c) => c.key === sort) ?? cols[0];
   const rows = [...members].sort((a, b) => col.get(b) - col.get(a));
   return (
