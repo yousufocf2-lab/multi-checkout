@@ -95,6 +95,9 @@ export default function MyPay() {
                 <tr><td className="py-2 font-medium">Money received <span className="block text-[12px] font-normal text-ink-faint">{b.counts.delivered} delivered orders</span></td><td className="num py-2 text-right font-semibold text-[#0a7a4b]">{inr(t.revenue)}</td></tr>
                 {costLines.map(([l, v, n]) => <tr key={l}><td className="py-2">{l}<span className="block text-[12px] text-ink-faint">{n}</span></td><td className="num py-2 text-right">−{inr(v).replace("−", "")}</td></tr>)}
                 <tr className="border-t-2 border-ink/10"><td className="py-2.5 font-bold">Profit</td><td className={`num py-2.5 text-right text-[16px] font-bold ${t.profit >= 0 ? "text-[#0a7a4b]" : "text-bad"}`}>{inr(t.profit)}</td></tr>
+                {b.allOrders && b.incentive > 0 && (
+                  <tr><td className="py-2 text-[12.5px] text-ink-soft">On the P&L page this incentive ({inr(b.incentive)}) is in Team pay too, so there the profit is</td><td className="num py-2 text-right text-[13px] text-ink-soft">{inr(t.profit - b.incentive)}</td></tr>
+                )}
               </tbody>
             </table>
           </div>

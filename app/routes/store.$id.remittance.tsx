@@ -218,7 +218,9 @@ const rp = (p: number) => inr(p / 100);
 function PnlView({ d, onCosts }: { d: LD; onCosts: () => void }) {
   const p = d.pnl;
   const cost = p.product + p.ads + p.shipping + p.packing + p.salaries + p.incentives + p.growpefy.total;
-  const margin = p.revenue ? Math.round((p.profit / p.revenue) * 100) : null;
+  // Profit on the money put in (every cost: product, ads, shipping, packing, team, Growpefy), the same way targets count it
+  const putIn = p.revenue - p.profit;
+  const margin = p.revenue && putIn > 0 ? Math.round((p.profit / putIn) * 100) : null;
   const missing = d.owner && (p.noProductCost > 0 || !p.pack.sets.length);
   return (
     <div className="space-y-5">
@@ -230,7 +232,7 @@ function PnlView({ d, onCosts }: { d: LD; onCosts: () => void }) {
         </button>
       )}
       <div className="grid grid-cols-2 gap-2.5 sm:gap-3 lg:grid-cols-4">
-        <Kpi i={0} label={p.profit >= 0 ? "Profit" : "Loss"} paise={p.profit} tone={p.profit >= 0 ? "good" : "bad"} sub={margin == null ? "No delivered orders yet" : `${margin}% of delivered value`} />
+        <Kpi i={0} label={p.profit >= 0 ? "Profit" : "Loss"} paise={p.profit} tone={p.profit >= 0 ? "good" : "bad"} sub={margin == null ? "No delivered orders yet" : `${margin}% on the money put in (₹${Math.round(putIn / 100).toLocaleString("en-IN")})`} />
         <Kpi i={1} label="Delivered value" paise={p.revenue} sub={`${p.delivered.toLocaleString("en-IN")} delivered order${p.delivered === 1 ? "" : "s"}`} />
         <Kpi i={2} label="Total cost" paise={cost} sub={`${rp(p.shipped ? cost / p.shipped : 0)} per shipped order`} />
         <Kpi i={3} label="Ads per shipped order" paise={p.perShipped.ads} sub={p.adsError ?? `${rp(p.ads)} ÷ ${p.shipped.toLocaleString("en-IN")} shipped`} />
@@ -334,13 +336,13 @@ function Breakdown({ d }: { d: LD }) {
         ))}
         <li className="bar-row border-t border-rule pt-3">
           <div className="mb-1.5 flex items-baseline justify-between gap-3">
-            <span className="text-[14px] font-semibold">{p.profit >= 0 ? "Profit" : "Loss"}{p.revenue > 0 && <span className="ml-1.5 text-[11.5px] font-normal text-ink-faint">{Math.round((p.profit / p.revenue) * 100)}% of delivered value</span>}</span>
+            <span className="text-[14px] font-semibold">{p.profit >= 0 ? "Profit" : "Loss"}{p.revenue > 0 && p.revenue - p.profit > 0 && <span className="ml-1.5 text-[11.5px] font-normal text-ink-faint">{Math.round((p.profit / (p.revenue - p.profit)) * 100)}% on the money put in</span>}</span>
             <Money paise={p.profit} className={`text-[15px] font-bold ${p.profit >= 0 ? "text-[#067647]" : "text-[#b42318]"}`} />
           </div>
           <div className="h-2 overflow-hidden rounded-full bg-paper-sunk"><div className="bar-fill grow h-full rounded-full" style={{ width: `${(Math.abs(p.profit) / max) * 100}%`, background: p.profit >= 0 ? "#12b76a" : "#f04438", animationDelay: "800ms" }} /></div>
         </li>
       </ul>
-      <p className="mt-3 text-[11.5px] text-ink-faint">% = share of delivered value.</p>
+      <p className="mt-3 text-[11.5px] text-ink-faint">Cost % = share of delivered value. Profit % = profit ÷ everything put in (all the costs above).</p>
     </section>
   );
 }
