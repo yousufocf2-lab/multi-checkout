@@ -1,0 +1,46 @@
+<footer class="footer{% if settings.preset == 'luma' %} footer--luma{% elsif settings.preset == 'thread' %} footer--thread{% elsif settings.preset == 'stride' %} footer--stride{% elsif settings.preset == 'playday' %} footer--playday{% elsif settings.preset == 'scentelier' %} footer--scentelier{% endif %}">
+  <div class="wrap footer__grid">
+    <div>
+      {%- assign flogo = section.settings.logo | default: settings.logo | default: shop.logo -%}<a class="footer__brand-lockup" href="{{ routes.root }}" aria-label="{{ shop.name }} home" style="--ft-logo:{{ section.settings.logo_width | default: 140 }}px">{%- if flogo -%}<img src="{{ flogo }}" alt="{{ shop.name }}" loading="lazy" style="width:min(var(--ft-logo),100%)!important;max-width:none!important;max-height:none!important;height:auto!important;object-fit:contain">{%- else -%}{%- if settings.preset == 'playday' -%}<span class="footer__brand-mark" aria-hidden="true">P</span>{%- elsif settings.preset == 'scentelier' -%}<span class="footer__brand-mark" aria-hidden="true">S</span>{%- endif -%}<span class="footer__brand">{{ shop.name }}</span>{%- endif -%}</a>
+      {%- if section.settings.about != blank -%}<p class="muted">{{ section.settings.about }}</p>{%- endif -%}
+      {%- if shop.phone -%}<p class="muted">Help: <a href="tel:{{ shop.phone }}">{{ shop.phone }}</a></p>{%- endif -%}
+      {%- if section.settings.contact_email != blank -%}<p class="muted footer__email"><a href="mailto:{{ section.settings.contact_email }}">{%- if settings.preset == 'playday' -%}Email our playroom team{%- elsif settings.preset == 'scentelier' -%}Write to the fragrance house{%- else -%}Email our team{%- endif -%}</a></p>{%- endif -%}
+      <p class="footer__social">
+        {%- if settings.social_instagram != blank -%}<a href="{{ settings.social_instagram }}" target="_blank" rel="noopener">Instagram</a>{%- endif -%}
+        {%- if settings.social_facebook != blank -%}<a href="{{ settings.social_facebook }}" target="_blank" rel="noopener">Facebook</a>{%- endif -%}
+        {%- if settings.social_youtube != blank -%}<a href="{{ settings.social_youtube }}" target="_blank" rel="noopener">YouTube</a>{%- endif -%}
+      </p>
+    </div>
+    {%- assign fmenu = footer_menu -%}
+    {%- if section.settings.menu != blank and menus[section.settings.menu] -%}{%- assign fmenu = menus[section.settings.menu] -%}{%- endif -%}
+    {%- if fmenu -%}
+    <div>
+      <p class="footer__head">{{ section.settings.menu_heading | default: fmenu.title }}</p>
+      {%- for l in fmenu.links -%}<a href="{{ l.url }}">{{ l.title }}</a>{%- for c in l.links -%}<a href="{{ c.url }}" style="padding-left:10px">{{ c.title }}</a>{%- endfor -%}{%- endfor -%}
+    </div>
+    {%- else -%}
+    <div>
+      <p class="footer__head">Shop</p>
+      <a href="{{ routes.all }}">All products</a>
+      {%- for c in collections limit: 5 -%}<a href="{{ c.url }}">{{ c.title }}</a>{%- endfor -%}
+    </div>
+    {%- endif -%}
+    {%- if pages.size > 0 -%}
+    <div>
+      <p class="footer__head">Help</p>
+      {%- for p in pages -%}<a href="{{ p.url }}">{{ p.title }}</a>{%- endfor -%}
+    </div>
+    {%- endif -%}
+  </div>
+  <p class="wrap footer__copy">© {{ 'now' | date: '%Y' }} {{ shop.name }}</p>
+</footer>
+{% schema %}
+{ "name": "Footer", "settings": [
+  { "id": "logo", "type": "image", "label": "Footer logo (empty = your main logo)" },
+  { "id": "logo_width", "type": "range", "label": "Footer logo width", "min": 60, "max": 320, "step": 5, "unit": "px", "default": 140 },
+  { "id": "about", "type": "textarea", "label": "Short line about your brand", "default": "" },
+  { "id": "contact_email", "type": "text", "label": "Customer care email (optional)", "default": "" },
+  { "id": "menu", "type": "menu", "label": "Menu (empty = the one set to Footer in Menus)", "default": "" },
+  { "id": "menu_heading", "type": "text", "label": "Menu heading (empty = menu name)", "default": "" }
+] }
+{% endschema %}

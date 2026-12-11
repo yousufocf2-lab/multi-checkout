@@ -1,0 +1,10 @@
+{
+  "sections": {
+    "hero": { "type": "frost-hero", "settings": { "tagline": "Clothing for a bolder you" } },
+    "edit": { "type": "edit-banner", "settings": { "eyebrow": "The new season", "heading": "The new edit", "text": "Fresh fits, made to stand out.", "button_label": "Shop the collection" } },
+    "spotlight": { "type": "product-carousel", "settings": { "eyebrow": "The collection", "heading": "Trending now", "limit": 8, "sort": "best_selling" } },
+    "products": { "type": "product-grid", "settings": { "heading": "Products", "limit": 8, "sort": "newest" } },
+    "faq": { "type": "faq", "settings": { "heading": "Frequently asked questions" } }
+  },
+  "order": ["hero", "edit", "spotlight", "products", "faq"]
+}

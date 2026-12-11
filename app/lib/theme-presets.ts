@@ -75,6 +75,10 @@ const ALL_PRESETS: Preset[] = [
     settings: { preset: "feast" },
   },
   {
+    id: "frost", name: "Frost", theme: "frost", tagline: "Icy streetwear: brand hero over a photo, campaign banner, spotlight slider", best: "Streetwear and apparel", swatch: ["#f0f4f8", "#101b24", "#c9dbe4"],
+    settings: { preset: "frost" },
+  },
+  {
     id: "pulse", name: "Pulse", theme: "pulse", tagline: "A sharp electronics store: live deal ticker, split hero, shoppable videos and a feature-rich product page", best: "Earbuds, smartwatches, speakers and gadgets", swatch: ["#ffffff", "#0e0f12", "#5146ff"],
     settings: { preset: "pulse" },
   },

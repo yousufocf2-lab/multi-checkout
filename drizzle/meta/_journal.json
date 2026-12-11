@@ -911,6 +911,13 @@
       "when": 1798837200000,
       "tag": "0129_aryan_target_only",
       "breakpoints": true
+    },
+    {
+      "idx": 130,
+      "version": "7",
+      "when": 1798923600000,
+      "tag": "0130_vyros_frost",
+      "breakpoints": true
     }
   ]
 }

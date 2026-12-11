@@ -1,0 +1,45 @@
+{%- comment -%}
+  A seasonal campaign block. The countdown only shows when a real end date is set and it is still ahead:
+  no end date (or a past one) = no countdown. Never a made-up timer.
+{%- endcomment -%}
+{%- assign s = section.settings -%}
+<section class="eb">
+  <div class="eb__card">
+    {%- if s.eyebrow != blank -%}<p class="eb__eyebrow">{{ s.eyebrow }}</p>{%- endif -%}
+    <h2 class="eb__title">{{ s.heading }}</h2>
+    {%- if s.text != blank -%}<p class="eb__text">{{ s.text }}</p>{%- endif -%}
+    {%- if s.ends_at != blank -%}
+    <div class="eb__clock" data-eb-clock data-end="{{ s.ends_at | escape }}" hidden aria-label="Offer ends in">
+      <div><b data-eb-d>00</b><span>Days</span></div><div><b data-eb-h>00</b><span>Hours</span></div><div><b data-eb-m>00</b><span>Mins</span></div><div><b data-eb-s>00</b><span>Secs</span></div>
+    </div>
+    {%- endif -%}
+    {%- if s.offer != blank -%}<p class="eb__offer">{{ s.offer }}</p>{%- endif -%}
+    {%- if s.button_label != blank -%}<a class="eb__btn" href="{{ s.button_link | default: routes.all }}">{{ s.button_label }} <span aria-hidden="true">↗</span></a>{%- endif -%}
+  </div>
+</section>
+{%- if s.ends_at != blank -%}
+<script>
+(function(){
+  var el=document.currentScript.previousElementSibling.querySelector('[data-eb-clock]'); if(!el)return;
+  var end=Date.parse(el.getAttribute('data-end')); if(!end||isNaN(end))return;
+  var q=function(k){return el.querySelector('[data-eb-'+k+']')}, pad=function(n){return (n<10?'0':'')+n};
+  function tick(){var left=Math.floor((end-Date.now())/1000); if(left<=0){el.hidden=true;return false}
+    el.hidden=false; q('d').textContent=pad(Math.floor(left/86400)); q('h').textContent=pad(Math.floor(left%86400/3600)); q('m').textContent=pad(Math.floor(left%3600/60)); q('s').textContent=pad(left%60); return true}
+  if(tick()){var t=setInterval(function(){if(!tick())clearInterval(t)},1000)}
+})();
+</script>
+{%- endif -%}
+{% schema %}
+{
+  "name": "Campaign banner",
+  "settings": [
+    { "id": "eyebrow", "type": "text", "label": "Small text above", "default": "The new season" },
+    { "id": "heading", "type": "text", "label": "Heading", "default": "The new edit" },
+    { "id": "text", "type": "text", "label": "Text", "default": "" },
+    { "id": "ends_at", "type": "text", "label": "Offer ends at (e.g. 2026-12-31T23:59:00+05:30). Empty = no countdown; it hides itself once the time passes.", "default": "" },
+    { "id": "offer", "type": "text", "label": "Offer line (only an offer that really applies at checkout)", "default": "" },
+    { "id": "button_label", "type": "text", "label": "Button", "default": "Shop the collection" },
+    { "id": "button_link", "type": "url", "label": "Button link" }
+  ]
+}
+{% endschema %}

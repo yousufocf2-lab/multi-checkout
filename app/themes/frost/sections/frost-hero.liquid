@@ -1,0 +1,43 @@
+{%- comment -%} Full-width campaign photo with the brand's logo (or a big heading) laid over it, a tagline and an optional button {%- endcomment -%}
+{%- assign s = section.settings -%}
+{%- assign img = s.image | default: hero_image -%}
+<section class="fh{% if s.align == 'center' %} fh--center{% endif %}" style="--fh-h:{{ s.height | default: 78 }}vh;--fh-shade:{{ s.shade | default: 18 | divided_by: 100.0 }}">
+  {%- if img != blank -%}
+  <picture class="fh__media">
+    {%- if s.mobile_image != blank -%}<source media="(max-width: 760px)" srcset="{{ s.mobile_image }}">{%- endif -%}
+    <img src="{{ img }}" alt="{{ s.alt | default: shop.name | escape }}" fetchpriority="high" decoding="async">
+  </picture>
+  {%- endif -%}
+  <div class="fh__shade"></div>
+  <div class="fh__copy wrap">
+    {%- if s.logo != blank -%}
+      <h1 class="fh__logo"><img src="{{ s.logo }}" alt="{{ shop.name | escape }}" style="width:min({{ s.logo_width | default: 520 }}px,78vw)"></h1>
+    {%- else -%}
+      <h1 class="fh__title">{{ s.heading | default: shop.name }}</h1>
+    {%- endif -%}
+    {%- if s.tagline != blank -%}<p class="fh__tag">{{ s.tagline }}</p>{%- endif -%}
+    {%- if s.button_label != blank -%}<a class="fh__btn" href="{{ s.button_link | default: routes.all }}">{{ s.button_label }} <span aria-hidden="true">↗</span></a>{%- endif -%}
+  </div>
+  {%- if s.scroll_hint -%}<a class="fh__down" href="#main-after-hero" aria-label="Scroll down"><span></span></a>{%- endif -%}
+</section>
+<span id="main-after-hero"></span>
+{% schema %}
+{
+  "name": "Brand hero",
+  "settings": [
+    { "id": "image", "type": "image", "label": "Photo (desktop)" },
+    { "id": "mobile_image", "type": "image", "label": "Photo (phones, optional)" },
+    { "id": "alt", "type": "text", "label": "Photo description" },
+    { "id": "logo", "type": "image", "label": "Logo over the photo (white or light works best)" },
+    { "id": "logo_width", "type": "range", "label": "Logo width", "min": 160, "max": 900, "step": 10, "unit": "px", "default": 520 },
+    { "id": "heading", "type": "text", "label": "Heading (when there's no logo)", "default": "" },
+    { "id": "tagline", "type": "text", "label": "Tagline", "default": "Clothing for a bolder you" },
+    { "id": "button_label", "type": "text", "label": "Button", "default": "" },
+    { "id": "button_link", "type": "url", "label": "Button link" },
+    { "id": "align", "type": "select", "label": "Text position", "options": ["left", "center"], "option_labels": ["Left", "Centre"], "default": "left" },
+    { "id": "height", "type": "range", "label": "Height (share of the screen)", "min": 40, "max": 100, "step": 2, "unit": "%", "default": 78 },
+    { "id": "shade", "type": "range", "label": "Darken the photo", "min": 0, "max": 70, "step": 2, "unit": "%", "default": 18 },
+    { "id": "scroll_hint", "type": "checkbox", "label": "Show a scroll-down hint", "default": true }
+  ]
+}
+{% endschema %}

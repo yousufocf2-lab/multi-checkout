@@ -1,0 +1,63 @@
+{%- comment -%} One product at a time, big photo, name and price, with arrows, dots and a 1 / N counter (swipe on phones) {%- endcomment -%}
+{%- assign s = section.settings -%}
+{%- assign list = section.products -%}
+{%- if list.size > 0 -%}
+<section class="ps" data-ps>
+  <div class="ps__inner">
+    {%- if s.eyebrow != blank -%}<p class="ps__eyebrow">{{ s.eyebrow }}</p>{%- endif -%}
+    <h2 class="ps__title">{{ s.heading }}</h2>
+    <span class="ps__rule" aria-hidden="true"></span>
+    <div class="ps__track" data-ps-track>
+      {%- for product in list -%}
+      <article class="ps__slide" data-ps-slide aria-roledescription="slide" aria-label="{{ forloop.index }} of {{ list.size }}">
+        <a class="ps__media" href="{{ product.url }}">
+          {%- if product.featured_image -%}<img src="{{ product.featured_image | img_url: 900 }}" alt="{{ product.title | escape }}"{% unless forloop.first %} loading="lazy"{% endunless %}>{%- endif -%}
+          {%- if s.badge != blank -%}<span class="ps__badge">{{ s.badge }}</span>{%- endif -%}
+        </a>
+        <div class="ps__meta">
+          <a class="ps__name" href="{{ product.url }}">{{ product.title }}</a>
+          <span class="ps__price">{%- if product.compare_at_price > product.price -%}<s>{{ product.compare_at_price | money }}</s>{%- endif -%}<b>{{ product.price | money }}</b></span>
+        </div>
+        <a class="ps__btn" href="{{ product.url }}">{{ s.button_label | default: 'Shop now' }}</a>
+      </article>
+      {%- endfor -%}
+    </div>
+    {%- if list.size > 1 -%}
+    <div class="ps__nav">
+      <button type="button" class="ps__arrow" data-ps-prev aria-label="Previous">‹</button>
+      <span class="ps__dots" aria-hidden="true">{%- for product in list -%}<i data-ps-dot></i>{%- endfor -%}</span>
+      <span class="ps__count" data-ps-count>1 / {{ list.size }}</span>
+      <button type="button" class="ps__arrow" data-ps-next aria-label="Next">›</button>
+    </div>
+    {%- endif -%}
+  </div>
+</section>
+<script>
+(function(){
+  var root=document.currentScript.previousElementSibling; if(!root||!root.hasAttribute('data-ps'))return;
+  var track=root.querySelector('[data-ps-track]'), slides=[].slice.call(root.querySelectorAll('[data-ps-slide]')), dots=[].slice.call(root.querySelectorAll('[data-ps-dot]')), count=root.querySelector('[data-ps-count]');
+  if(slides.length<2)return; var i=0, t;
+  function show(n){i=(n+slides.length)%slides.length; track.scrollTo({left:slides[i].offsetLeft-track.offsetLeft,behavior:'smooth'}); mark()}
+  function mark(){dots.forEach(function(d,k){d.classList.toggle('on',k===i)}); if(count)count.textContent=(i+1)+' / '+slides.length}
+  track.addEventListener('scroll',function(){clearTimeout(t);t=setTimeout(function(){var w=track.clientWidth||1;var n=Math.round(track.scrollLeft/w);if(n!==i){i=Math.max(0,Math.min(slides.length-1,n));mark()}},80)},{passive:true});
+  root.querySelector('[data-ps-prev]').addEventListener('click',function(){show(i-1)});
+  root.querySelector('[data-ps-next]').addEventListener('click',function(){show(i+1)});
+  mark();
+})();
+</script>
+{%- endif -%}
+{% schema %}
+{
+  "name": "Product spotlight slider",
+  "settings": [
+    { "id": "eyebrow", "type": "text", "label": "Small text above", "default": "The collection" },
+    { "id": "heading", "type": "text", "label": "Heading", "default": "Trending now" },
+    { "id": "collection", "type": "collection", "label": "Category (empty = all)", "default": "" },
+    { "id": "products", "type": "products", "label": "Or pick products (overrides the category)", "default": [] },
+    { "id": "sort", "type": "select", "label": "Order", "options": ["auto", "best_selling", "newest", "default"], "option_labels": ["Automatic", "Best selling first", "Newest first", "Store order / as picked"], "default": "best_selling" },
+    { "id": "limit", "type": "range", "label": "Products", "min": 2, "max": 16, "default": 8 },
+    { "id": "badge", "type": "text", "label": "Label on the photo", "default": "New drop" },
+    { "id": "button_label", "type": "text", "label": "Button", "default": "Shop now" }
+  ]
+}
+{% endschema %}
