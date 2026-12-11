@@ -113,7 +113,11 @@ export async function growpefyCosts(store: Store, from: Date, to: Date, days: nu
   return { saleFees, otp, whatsapp, hosting, subscription, monthly, total: saleFees + otp + whatsapp + hosting + subscription };
 }
 
-export async function pnl(store: Store, range: Range, opts: { all?: boolean } = {}) {
+/**
+ * opts.except: leave this member's monthly (batch / target) incentive out: their own incentive is worked out from this P&L.
+ * opts.inner: leave out every monthly incentive (a P&L made while working one out: no loops).
+ */
+export async function pnl(store: Store, range: Range, opts: { all?: boolean; except?: number; inner?: boolean } = {}) {
   const from = new Date(`${range.since}T00:00:00+05:30`);
   const to = new Date(`${addDays(range.until, 1)}T00:00:00+05:30`);
   const days = daysIn(range);
@@ -136,12 +140,12 @@ export async function pnl(store: Store, range: Range, opts: { all?: boolean } = 
   // Salaries day by day from each member's salary history, this store's share only
   const salaryPaise = team.book ? Math.round(team.list.reduce((a, m) => a + salaryFor(team.book!, m.id, range.since, range.until) * m.share, 0)) : 0;
   // "% of batch profit" incentives (paid on each month's batch of confirmed orders) for this store and these days
-  const batchRules = rules.filter((r) => (MONTHLY_RULES as readonly string[]).includes(r.type) && r.fromDate <= range.until && (!r.toDate || r.toDate >= range.since));
+  const batchRules = opts.inner ? [] : rules.filter((r) => (MONTHLY_RULES as readonly string[]).includes(r.type) && r.fromDate <= range.until && (!r.toDate || r.toDate >= range.since) && r.memberId !== opts.except);
   const batchNote = new Map<number, string[]>();
   if (batchRules.length) {
     const { batchIncentiveForRange } = await import("./payroll.server");
     for (const id of [...new Set(batchRules.map((r) => r.memberId))]) {
-      const b = await batchIncentiveForRange(store, id, range.since, range.until).catch(() => null);
+      const b = await batchIncentiveForRange(store, id, range.since, range.until, opts.except != null).catch(() => null);
       if (!b) continue;
       batchNote.set(id, b.notes);
       console.log(`[pnl] store ${store.id} member ${id} ${range.since}..${range.until}: batch incentive ${b.paise} · ${b.notes.join(" · ")}`);

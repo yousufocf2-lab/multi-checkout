@@ -36,13 +36,15 @@ export default function MyPay() {
   const t = b.totals;
   const costLines: [string, number, string][] = [
     ["Product cost", t.product, "purchase cost of delivered orders"],
-    ["Ads", t.ads, "that day's ad spend ÷ orders that day"],
+    ["Ads", t.ads, b.allOrders ? "the month's whole ad spend" : "that day's ad spend ÷ orders that day"],
     ["Shipping", t.shipping, "courier charges, RTO both ways"],
     ["Packing", t.packing, "boxes and labels"],
-    ["OTP, WhatsApp, Wai, server", t.growpefy, "the month's Growpefy costs ÷ orders"],
-    ["Salary", t.salary, `${b.member.name}'s salary for ${b.month.label}`],
+    ["OTP, WhatsApp, Wai, server", t.growpefy, b.allOrders ? "the month's Growpefy costs" : "the month's Growpefy costs ÷ orders"],
+    b.allOrders ? ["Team pay", t.salary, `the team's salaries and the others' incentives for ${b.month.label} (as on the P&L)`] : ["Salary", t.salary, `${b.member.name}'s salary for ${b.month.label}`],
   ];
-  const tiles: [string, number, string][] = [["Sent", b.counts.sent, ""], ["Delivered", b.counts.delivered, "text-[#0a7a4b]"], ["On the way", b.counts.transit, "text-[#8a6100]"], ["RTO", b.counts.rto, "text-bad"], ["Cancelled", b.counts.cancelled, "text-ink-soft"]];
+  const tiles: [string, number, string][] = b.allOrders
+    ? [["Shipped", b.counts.sent, ""], ["Delivered", b.counts.delivered, "text-[#0a7a4b]"], ["On the way", b.counts.transit, "text-[#8a6100]"], ["RTO", b.counts.rto, "text-bad"]]
+    : [["Sent", b.counts.sent, ""], ["Delivered", b.counts.delivered, "text-[#0a7a4b]"], ["On the way", b.counts.transit, "text-[#8a6100]"], ["RTO", b.counts.rto, "text-bad"], ["Cancelled", b.counts.cancelled, "text-ink-soft"]];
   return (
     <div className="space-y-5">
       <div className="flex flex-wrap items-center gap-3">
@@ -79,7 +81,7 @@ export default function MyPay() {
       <div className="panel p-5">
         <div className="flex flex-wrap items-baseline gap-2">
           <h2 className="text-[16px] font-bold">{b.month.label} batch</h2>
-          <p className="text-[13px] text-ink-soft">{b.allOrders ? "All the store's confirmed orders" : <>Orders {members ? `${b.member.name}` : "you"} confirmed on calls</>}, 1 – {b.month.until.slice(8)} {b.month.label.split(" ")[0]}</p>
+          <p className="text-[13px] text-ink-soft">{b.allOrders ? <>The store's P&L: orders shipped 1 – {b.month.until.slice(8)} {b.month.label.split(" ")[0]} (same as the P&L page, before {members ? `${b.member.name}'s` : "your"} own incentive)</> : <>Orders {members ? `${b.member.name}` : "you"} confirmed on calls, 1 – {b.month.until.slice(8)} {b.month.label.split(" ")[0]}</>}</p>
         </div>
         <div className="mt-4 grid grid-cols-2 gap-2 sm:grid-cols-5">
           {tiles.map(([l, n, c]) => <div key={l} className="rounded-xl bg-paper px-3 py-2.5"><p className="text-[12px] text-ink-soft">{l}</p><p className={`num text-[20px] font-bold ${c}`}>{n}</p></div>)}

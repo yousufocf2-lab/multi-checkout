@@ -16,7 +16,7 @@ import { db, incentiveRules, orders, paySnapshots, stores, teamMembers, type Sto
 import { istDay, orderProductCost, packingCost, productCosts, salaryBook, salaryFor } from "./costs.server";
 import { addDays } from "./dates";
 import { fetchSpend } from "./meta.server";
-import { growpefyCosts, packSets, setFor, versionOn } from "./pnl.server";
+import { growpefyCosts, packSets, pnl, setFor, versionOn } from "./pnl.server";
 
 const RTO = new Set(["rto", "rto_transit", "returned"]);
 const SALARY_DAY = 10, INCENTIVE_DAY = 25;
@@ -48,8 +48,9 @@ type StoreBatch = {
 };
 
 /** The batch of one member on one store for a month, as known at `asOf` (deliveries after it don't count yet). */
-async function storeBatch(store: Store, member: { id: number; name: string }, month: string, asOf: Date, rules: Rule[], book: Awaited<ReturnType<typeof salaryBook>>, share: number, all = false, teamSalary = 0): Promise<StoreBatch> {
+async function storeBatch(store: Store, member: { id: number; name: string }, month: string, asOf: Date, rules: Rule[], book: Awaited<ReturnType<typeof salaryBook>>, share: number, all = false, inner = false): Promise<StoreBatch> {
   const mi = monthInfo(month);
+  if (all) return storeBatchFromPnl(store, member, mi, rules, inner);
   const from = new Date(`${mi.since}T00:00:00+05:30`), to = endOfDay(mi.until);
   const name = member.name.trim().toLowerCase();
   // "All store orders" (e.g. the delivery manager: every order the callers confirmed is theirs to deliver)
@@ -97,9 +98,31 @@ async function storeBatch(store: Store, member: { id: number; name: string }, mo
   const sum = (k: "revenue" | "product" | "ads" | "shipping" | "packing" | "growpefy") => list.reduce((a, o) => a + o[k], 0);
   return {
     store: { id: store.id, name: store.name }, orders: list, rules,
-    // unpaid leave never changes the incentive; on all the store's orders: the whole team's pay on this store
-    salary: all ? teamSalary : Math.round(salaryFor(book, member.id, mi.since, mi.until, { withUnpaid: true }) * share), all,
+    // unpaid leave never changes the incentive
+    salary: Math.round(salaryFor(book, member.id, mi.since, mi.until, { withUnpaid: true }) * share),
     totals: { revenue: sum("revenue"), product: sum("product"), ads: sum("ads"), shipping: sum("shipping"), packing: sum("packing"), growpefy: sum("growpefy") },
+  };
+}
+
+/**
+ * "All store orders" (the delivery manager): the batch IS the store's P&L for the month (orders shipped that month, the
+ * month's whole ad spend, team salaries and the other members' incentives), so My pay and the P&L page show the same
+ * numbers. Only this member's own incentive is left out of the costs (it is worked out from this profit).
+ */
+async function storeBatchFromPnl(store: Store, member: { id: number; name: string }, mi: ReturnType<typeof monthInfo>, rules: Rule[], inner: boolean): Promise<StoreBatch> {
+  const p = await pnl(store, { preset: "custom" as never, since: mi.since, until: mi.until }, { all: true, except: member.id, inner });
+  const gpEach = p.shipped ? p.growpefy.total / p.shipped : 0;
+  const list: BatchOrder[] = p.list.map((o) => {
+    const delivered = o.status === "delivered", rto = RTO.has(o.status ?? "");
+    return {
+      id: o.id, name: o.name, store: store.name, confirmedOn: (o.at ?? "").slice(0, 10), status: delivered ? "Delivered" : rto ? "RTO" : "In transit", delivered, rto,
+      customer: o.customer, items: o.items, revenue: o.revenue, product: o.product ?? 0, ads: o.ads, shipping: o.shipping ?? 0, packing: o.packing, growpefy: Math.round(gpEach),
+    };
+  });
+  return {
+    store: { id: store.id, name: store.name }, orders: list, rules, all: true,
+    salary: p.salaries + p.incentives, // team salaries + the others' incentives on this store
+    totals: { revenue: p.revenue, product: p.product, ads: p.ads, shipping: p.shipping, packing: p.packing, growpefy: p.growpefy.total },
   };
 }
 
@@ -159,7 +182,7 @@ function incentiveOf(b: StoreBatch, cost?: Awaited<ReturnType<typeof productCost
 }
 
 /** Everything about one member's batch for a month, as of a moment. */
-export async function memberBatch(memberId: number, month: string, asOf = new Date()) {
+export async function memberBatch(memberId: number, month: string, asOf = new Date(), inner = false) {
   const [m] = await db.select().from(teamMembers).where(eq(teamMembers.id, memberId)).limit(1);
   if (!m || !m.ownerId) return null;
   const mi = monthInfo(month);
@@ -171,16 +194,10 @@ export async function memberBatch(memberId: number, month: string, asOf = new Da
   const rules = works.length ? await db.select().from(incentiveRules).where(and(eq(incentiveRules.memberId, m.id), inArray(incentiveRules.storeId, works.map((s) => s.id)),
     lte(incentiveRules.fromDate, mi.until), or(sql`${incentiveRules.toDate} is null`, gte(incentiveRules.toDate, mi.since)))) : [];
   const share = 1 / Math.max(1, works.length);
-  // A rule on "all store orders" (delivery manager): the store's whole batch, with the whole team's pay on it
-  const team = await db.select({ id: teamMembers.id, storeIds: teamMembers.storeIds }).from(teamMembers).where(eq(teamMembers.ownerId, m.ownerId));
-  const teamPayOn = (storeId: number) => team.reduce((a, t) => {
-    const ws = owned.filter((s) => !t.storeIds || t.storeIds.includes(s.id));
-    return ws.some((s) => s.id === storeId) ? a + salaryFor(book, t.id, mi.since, mi.until, { withUnpaid: true }) / Math.max(1, ws.length) : a;
-  }, 0);
   const batches = await Promise.all(works.map((s) => {
     const rs = rules.filter((r) => r.storeId === s.id);
     const all = rs.some((r) => r.scope === "all" && r.type !== "per_delivered" && r.type !== "per_unit" && r.type !== "profit_pct");
-    return storeBatch(s, { id: m.id, name: m.name }, month, asOf, rs, book, share, all, all ? Math.round(teamPayOn(s.id)) : 0);
+    return storeBatch(s, { id: m.id, name: m.name }, month, asOf, rs, book, share, all, inner);
   }));
   const used = batches.filter((b) => b.orders.length || b.rules.length);
   const lines = used.flatMap((b) => incentiveOf(b));
@@ -189,15 +206,18 @@ export async function memberBatch(memberId: number, month: string, asOf = new Da
     packing: a.packing + b.totals.packing, growpefy: a.growpefy + b.totals.growpefy,
   }), { revenue: 0, product: 0, ads: 0, shipping: 0, packing: 0, growpefy: 0 });
   const salary = salaryFor(book, m.id, mi.since, mi.until); // what is paid (unpaid leave days left out)
-  const salaryCost = salaryFor(book, m.id, mi.since, mi.until, { withUnpaid: true }); // in the profit: leave never changes the incentive
-  const unpaidLeave = salaryCost - salary;
+  const ownCost = salaryFor(book, m.id, mi.since, mi.until, { withUnpaid: true }); // in the profit: leave never changes the incentive
+  // On all store orders the store's team pay (P&L) is the cost; it already holds their own salary
+  const allOrders = used.some((b) => b.all);
+  const salaryCost = allOrders ? used.reduce((a, b) => a + (b.all ? b.salary : 0), 0) : ownCost;
+  const unpaidLeave = ownCost - salary;
   const costs = t.product + t.ads + t.shipping + t.packing + t.growpefy + salaryCost;
   const all = used.flatMap((b) => b.orders);
   return {
     member: { id: m.id, name: m.name }, month: mi, asOf: asOf.toISOString(), salary, unpaidLeave, totals: { ...t, salary: salaryCost, costs, profit: t.revenue - costs },
     counts: { sent: all.length, delivered: all.filter((o) => o.delivered).length, rto: all.filter((o) => o.rto).length, transit: all.filter((o) => o.status === "In transit" || o.status === "Not shipped").length, cancelled: all.filter((o) => o.status === "Cancelled").length },
     incentive: lines.reduce((a, l) => a + l.paise, 0), lines, hasRules: rules.length > 0, orders: all,
-    allOrders: used.some((b) => b.all), // counts every order of the store (delivery manager), not only theirs
+    allOrders, // counts every order of the store (delivery manager), not only theirs: the batch is the store's P&L
   };
 }
 export type MemberBatch = NonNullable<Awaited<ReturnType<typeof memberBatch>>>;
@@ -206,14 +226,14 @@ export type MemberBatch = NonNullable<Awaited<ReturnType<typeof memberBatch>>>;
  * P&L: the "% of batch profit" incentive a member earns on this store for these days. Each month's batch
  * (orders they confirmed that month, as known now) is counted for the part of the month inside the range.
  */
-export async function batchIncentiveForRange(store: Store, memberId: number, since: string, until: string) {
+export async function batchIncentiveForRange(store: Store, memberId: number, since: string, until: string, inner = false) {
   const out = { paise: 0, notes: [] as string[] };
   for (let month = monthOf(since); month <= monthOf(until); month = (() => { const [y, m] = month.split("-").map(Number); return m === 12 ? `${y + 1}-01` : `${y}-${String(m + 1).padStart(2, "0")}`; })()) {
     const mi = monthInfo(month);
     const s = since > mi.since ? since : mi.since, e = until < mi.until ? until : mi.until;
     const days = Math.round((Date.parse(`${e}T00:00:00Z`) - Date.parse(`${s}T00:00:00Z`)) / 86400_000) + 1;
     if (days <= 0) continue;
-    const b = await memberBatch(memberId, month);
+    const b = await memberBatch(memberId, month, new Date(), inner);
     for (const l of b?.lines ?? []) {
       if (l.store !== store.name || !l.monthly) continue;
       out.paise += Math.round((l.paise * days) / mi.days);
