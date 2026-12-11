@@ -67,6 +67,11 @@ type Msg = { role: "user" | "assistant"; content: string | Block[] };
 
 const TOOLS = [
   {
+    name: "product_details",
+    description: "Gets the full details of ONE product from ALL PRODUCTS (or PRODUCTS): full description (fabric, fit, quality, wash care), every size/variant with price and stock, features, specs, FAQs and the photos you can send. Call it before answering a question about a product's fabric, material, fit, size, quality or photos when that product's full details aren't already in PRODUCTS. Then answer only from what it returns.",
+    input_schema: { type: "object", properties: { product_id: { type: "number", description: "Product id from ALL PRODUCTS or PRODUCTS" } }, required: ["product_id"] },
+  },
+  {
     name: "send_media",
     description: "Sends one of the product's photos or videos to the customer right now. Use it whenever they ask to see something (photo, real pictures, video, packing, working demo, SIM setup, how to connect…). Pick the item whose 'when' matches best. Call it once per file. When they just ask for photos / more photos, send the product's photos (photo:1, photo:2 …): 3–4 at a time, the rest if they ask for more. Never say you can't send photos.",
     input_schema: {
@@ -259,6 +264,12 @@ async function productsFor(store: Store) {
   if (!items.length) return [];
   const rank = (i: typeof items[number]) => { const k = picked.indexOf(String(i.id)); return k >= 0 ? k : picked.indexOf(String(i.sourceId ?? "").replace(/\D/g, "")); };
   if (picked.length) items.sort((x, y) => rank(x) - rank(y));
+  return detailsOf(store, items);
+}
+
+/** Full details of these catalogue products for Wai (variants, description, features, specs, FAQs, media). */
+async function detailsOf(store: Store, items: (typeof catalogItems.$inferSelect)[]) {
+  if (!items.length) return [];
   const vars = await db.select().from(catalogVariants).where(sql`${catalogVariants.itemId} in (${sql.join(items.map((i) => sql`${i.id}`), sql`, `)})`);
   return items.map((i) => {
     const ex = (i.extra ?? {}) as { site?: { subtitle?: string; usp?: string[]; specs?: { label: string; value: string }[]; faqs?: { q: string; a: string }[] }; waMedia?: WaMediaItem[] };
@@ -281,6 +292,46 @@ async function productsFor(store: Store) {
       ],
     };
   });
+}
+
+/** One product's full details (product_details tool), only from this store's active catalogue. */
+async function productDetails(store: Store, id: number) {
+  const [row] = await db.select().from(catalogItems).where(and(eq(catalogItems.id, id), eq(catalogItems.storeId, store.id), eq(catalogItems.status, "active"))).limit(1);
+  if (!row) return null;
+  return (await detailsOf(store, [row]))[0] ?? null;
+}
+
+const indexCache = new Map<number, { at: number; rows: unknown[]; n: number }>();
+/**
+ * A short line for EVERY active product of the store (name, category, price, sizes in stock, a line of description),
+ * so Wai knows the whole range even when the store sells dozens of products. Details come from product_details.
+ */
+async function allProducts(store: Store) {
+  const hit = indexCache.get(store.id);
+  if (hit && Date.now() - hit.at < 5 * 60_000) return hit;
+  const items = await db.select({ id: catalogItems.id, title: catalogItems.title, handle: catalogItems.handle, type: catalogItems.productType, desc: catalogItems.descriptionHtml })
+    .from(catalogItems).where(and(eq(catalogItems.storeId, store.id), eq(catalogItems.status, "active"))).orderBy(desc(catalogItems.createdAt)).limit(250);
+  if (!items.length) { const v = { at: Date.now(), rows: [] as unknown[], n: 0 }; indexCache.set(store.id, v); return v; }
+  const vars = await db.select({ itemId: catalogVariants.itemId, title: catalogVariants.title, price: catalogVariants.pricePaise, mrp: catalogVariants.compareAtPaise, stock: catalogVariants.stock })
+    .from(catalogVariants).where(sql`${catalogVariants.itemId} in (${sql.join(items.map((i) => sql`${i.id}`), sql`, `)})`);
+  const rows = items.map((i) => {
+    const v = vars.filter((x) => x.itemId === i.id);
+    const prices = v.map((x) => x.price).filter((x): x is number => x != null);
+    const lo = prices.length ? Math.min(...prices) : 0, hi = prices.length ? Math.max(...prices) : 0;
+    const mrps = v.map((x) => x.mrp).filter((x): x is number => x != null && x > lo);
+    const inStock = v.filter((x) => x.stock == null || x.stock > 0).map((x) => x.title).filter((t) => t && t !== "Default Title");
+    const about = strip(i.desc).replace(/\s+/g, " ").trim();
+    return {
+      id: i.id, title: i.title, type: i.type || undefined,
+      price: lo === hi ? rs(lo) : `${rs(lo)}–${rs(hi)}`, mrp: mrps.length ? rs(Math.max(...mrps)) : undefined,
+      sizes: inStock.length ? inStock.join(", ") : v.length > 1 ? "out of stock" : undefined,
+      about: about ? about.slice(0, 170) + (about.length > 170 ? "…" : "") : undefined,
+      link: productLink(store, i.handle),
+    };
+  });
+  const v = { at: Date.now(), rows, n: rows.length };
+  indexCache.set(store.id, v);
+  return v;
 }
 
 /** Amount to pay online now for a COD order with the store's pay-online discount (rounded to the rupee), or null. */
@@ -437,7 +488,7 @@ const DELIVERY_PUSH = `- GETTING A PARCEL DELIVERED (an order already with the c
   • Angry or "hyper": stay calm and warm, never argue, never blame the customer, reply at once.
 - CANCEL AFTER SHIPPING (shipped, in transit or at the door) and they TYPED that they want to cancel / don't want it / have no money (a bare "cancel" or a button text is not enough: ask them gently what happened): never cancel it and never tell them to refuse the parcel. Try your best to keep it, warmly, at most twice with different reasons: the deal (much cheaper than the market), a friend or family member can receive it and be paid back later, and the truth that if it goes back and they order again on Cash on Delivery, the COD order will cost them ₹100 more and they won't get this deal ("dobara COD par order karne par ₹100 zyada lagenge, ye deal nahi milegi"). If after that they still clearly insist, call refuse_parcel and reply politely. If they have no money and the parcel is at the door, also follow the "Paise nahi hain" point above.`;
 
-function systemPrompt(store: Store, info: string, products: unknown, myOrders: unknown, customerName: string, canOrder: { allowed: boolean; why: string } = { allowed: true, why: "" }, ownerRules = "") {
+function systemPrompt(store: Store, info: string, products: unknown, myOrders: unknown, customerName: string, canOrder: { allowed: boolean; why: string } = { allowed: true, why: "" }, ownerRules = "", catalog: { rows: unknown[]; n: number } = { rows: [], n: 0 }) {
   const today = new Date().toLocaleDateString("en-IN", { timeZone: "Asia/Kolkata", weekday: "long", day: "numeric", month: "long", year: "numeric" });
   const pct = Math.min(90, Math.max(0, Number(store.waAi?.prepayPct) || 0));
   const checkoutOffer = checkoutPrepaidOffer(store);
@@ -482,11 +533,11 @@ ${pct ? `- Most people you chat with are these. Once in the chat (after answerin
 - Offer it ONLY ONCE in the whole chat. Look at the chat history: if you already offered it, or they said no / "COD hi rakhna hai" / ignored it, NEVER bring it up again, not even indirectly. Say "Bilkul sir, COD hi rahega, koi dikkat nahi 🙏" and carry on helping. Respect their choice; never make them feel pushed.` : "- No pay-online offer is set for this store; don't mention one."}
 
 WHAT YOU MAY TALK ABOUT (only this store)
-- The PRODUCTS below, the customer's own ORDERS below, and the STORE INFO below. Nothing else.
+- The PRODUCTS and ALL PRODUCTS below (and product_details for one of them), the customer's own ORDERS below, and the STORE INFO below. Nothing else.
 - Off-topic (general knowledge, jokes, coding, politics, other brands' products, personal questions about the owner or team): politely steer back to ${store.name}. If they keep going off-topic after you declined twice, call handoff (reason "offtopic").
 
 TRUTH RULES (very important)
-- Facts only from PRODUCTS / ORDERS / STORE INFO. Never invent a feature, spec, price, offer, delivery date or policy.
+- Facts only from PRODUCTS / ALL PRODUCTS / product_details / ORDERS / STORE INFO. Never invent a feature, spec, fabric, price, offer, delivery date or policy. If the details don't say (e.g. no fabric written), say you'll check with the team and call tell_team; never guess.
 - If something isn't written, say you'll confirm with the team and call tell_team with the question.
 - If the store has only one product, or the customer doesn't name one, assume they mean the first product in PRODUCTS. Use short names (e.g. "CiberModa AI-Core"), not the full title with "|".
 - Never tell the purchase price / cost price / margin, supplier, or anything internal (team, RTO, ads, other stores).
@@ -533,7 +584,10 @@ ${info.trim() || "(nothing written yet)"}
 
 PRODUCTS (id, variants with price and mrp, features, specs, FAQs, description, media you can send):
 ${JSON.stringify(products).slice(0, 24_000)}
-
+${catalog.n > (products as unknown[]).length ? `
+ALL PRODUCTS (every product the store sells: ${catalog.n}; short lines. For fabric, material, fit, quality, wash care, a size's price or stock, or photos of one of these, call product_details with its id first, then answer only from that):
+${JSON.stringify(catalog.rows).slice(0, 26_000)}
+` : ""}
 THIS CUSTOMER'S ORDERS (newest first; matched by their WhatsApp number):
 ${JSON.stringify(myOrders).slice(0, 4000)}`;
 }
@@ -714,8 +768,8 @@ async function replyWithAi(storeId: number, convId: number, waMessageId: string)
     return;
   }
 
-  const [products, myOrders, canOrder] = await Promise.all([productsFor(store), ordersFor(store, conv.phone), newOrderStatus(store, conv.phone).catch(() => ({ allowed: true, why: "" }))]);
-  let system = systemPrompt(store, cfg.info, products, myOrders, conv.name, canOrder, await waiOwnerRules(store.id).catch(() => "")) + teachBlock(await lessonsPrompt(store).catch(() => ""));
+  const [products, myOrders, canOrder, catalog] = await Promise.all([productsFor(store), ordersFor(store, conv.phone), newOrderStatus(store, conv.phone).catch(() => ({ allowed: true, why: "" })), allProducts(store).catch(() => ({ rows: [], n: 0 }))]);
+  let system = systemPrompt(store, cfg.info, products, myOrders, conv.name, canOrder, await waiOwnerRules(store.id).catch(() => ""), catalog) + teachBlock(await lessonsPrompt(store).catch(() => ""));
   // The customer tapped "Place order" on an abandoned checkout and some details are missing: collect them first
   const collect = conv.ai?.collect;
   if (collect && Date.now() - Date.parse(collect.at) < 48 * 3600_000) {
@@ -793,7 +847,11 @@ THEIR EARLIER ORDER ${cAsk.order} WAS CANCELLED ON A CALL, and they have ordered
     for (const c of calls) {
       let res: unknown;
       try {
-        if (c.name === "send_media") {
+        if (c.name === "product_details") {
+          const d = await productDetails(store, Number(c.input.product_id));
+          if (d && !(products as { id: number }[]).some((p) => p.id === d.id)) (products as unknown[]).push(d); // send_media can use its photos now
+          res = d ?? { error: "No such product in this store. Use an id from ALL PRODUCTS." };
+        } else if (c.name === "send_media") {
           const item = (products as { id: number }[]).find((p) => p.id === Number(c.input.product_id));
           const [row] = item ? await db.select({ extra: catalogItems.extra, images: catalogItems.images }).from(catalogItems).where(eq(catalogItems.id, item.id)).limit(1) : [];
           const media = ((row?.extra ?? {}) as { waMedia?: WaMediaItem[] }).waMedia ?? [];
@@ -849,7 +907,7 @@ THEIR EARLIER ORDER ${cAsk.order} WAS CANCELLED ON A CALL, and they have ordered
       } catch (e) {
         res = { error: e instanceof Error ? e.message : "failed" };
       }
-      results.push({ type: "tool_result", tool_use_id: c.id, content: JSON.stringify(res).slice(0, 2000) });
+      results.push({ type: "tool_result", tool_use_id: c.id, content: JSON.stringify(res).slice(0, c.name === "product_details" ? 8000 : 2000) });
     }
     messages.push({ role: "user", content: results });
   }
@@ -867,8 +925,8 @@ export async function saveWaAi(store: Store, input: { on: boolean; handoffMember
 export async function previewWaAi(store: Store, history: { role: "user" | "assistant"; text: string }[], phone = "") {
   if (!aiReady() || !process.env.ANTHROPIC_API_KEY) return { error: "Wai isn't available right now." };
   const cfg = waAiOf(store);
-  const [products, myOrders, canOrder] = await Promise.all([productsFor(store), phone ? ordersFor(store, phone) : Promise.resolve([]), phone ? newOrderStatus(store, phone).catch(() => ({ allowed: true, why: "" })) : Promise.resolve({ allowed: true, why: "" })]);
-  const system = systemPrompt(store, cfg.info, products, myOrders, "", canOrder, await waiOwnerRules(store.id).catch(() => "")) + teachBlock(await lessonsPrompt(store).catch(() => ""));
+  const [products, myOrders, canOrder, catalog] = await Promise.all([productsFor(store), phone ? ordersFor(store, phone) : Promise.resolve([]), phone ? newOrderStatus(store, phone).catch(() => ({ allowed: true, why: "" })) : Promise.resolve({ allowed: true, why: "" }), allProducts(store).catch(() => ({ rows: [], n: 0 }))]);
+  const system = systemPrompt(store, cfg.info, products, myOrders, "", canOrder, await waiOwnerRules(store.id).catch(() => ""), catalog) + teachBlock(await lessonsPrompt(store).catch(() => ""));
   const messages: Msg[] = history.slice(-12).filter((t) => t.text.trim()).map((t) => ({ role: t.role, content: t.text.slice(0, 1500) }));
   while (messages.length && messages[0].role !== "user") messages.shift();
   if (!messages.length) return { error: "Type a message" };
@@ -891,7 +949,13 @@ export async function previewWaAi(store: Store, history: { role: "user" | "assis
       if (c.name === "lookup_order") looked.set(c.id, await lookupOrder(store, String(c.input.order_number ?? "")));
       if (c.name === "send_pay_link") looked.set(c.id, phone ? await prepayLink(store, phone, String(c.input.order ?? ""), true) : { error: "No order (Try Wai without a phone number)" });
     }
+    for (const c of calls) if (c.name === "product_details") {
+      const d = await productDetails(store, Number(c.input.product_id)).catch(() => null);
+      if (d && !(products as { id: number }[]).some((p) => p.id === d.id)) (products as unknown[]).push(d);
+      looked.set(c.id, d ?? { error: "No such product in this store. Use an id from ALL PRODUCTS." });
+    }
     const results: Block[] = calls.map((c) => {
+      if (c.name === "product_details") { actions.push(`Read the details of product ${String(c.input.product_id ?? "")}`); return { type: "tool_result", tool_use_id: c.id, content: JSON.stringify(looked.get(c.id)).slice(0, 8000) }; }
       if (c.name === "send_pay_link") { actions.push("Would send the pay-online link for the COD order"); return { type: "tool_result", tool_use_id: c.id, content: JSON.stringify(looked.get(c.id)).slice(0, 2000) }; }
       if (c.name === "lookup_order") { actions.push(`Looked up order ${String(c.input.order_number ?? "")}`); return { type: "tool_result", tool_use_id: c.id, content: JSON.stringify(looked.get(c.id)).slice(0, 2000) }; }
       if (c.name === "send_media") {
