@@ -22,7 +22,7 @@
     <div>
       <p class="footer__head">Shop</p>
       <a href="{{ routes.all }}">All products</a>
-      {%- for c in collections limit: 5 -%}<a href="{{ c.url }}">{{ c.title }}</a>{%- endfor -%}
+      {%- for c in collections limit: 7 -%}{%- unless c.handle == 'frontpage' -%}<a href="{{ c.url }}">{{ c.title }}</a>{%- endunless -%}{%- endfor -%}
     </div>
     {%- endif -%}
     {%- if pages.size > 0 -%}
