@@ -42,7 +42,7 @@ import { AppUpdateBar, InstallAppBanner, InstallAppLink } from "~/components/Ins
 import { storeCode, storeIdFromCode, storePath } from "~/lib/store-code";
 import { WaiLauncher } from "~/components/Wai";
 import { activeAvatar, openCount, openQuestions } from "~/lib/wai-avatar.server";
-import { handoffCount } from "~/lib/wa-ai.server";
+import { handoffCount, handoffIds } from "~/lib/wa-ai.server";
 import { startWalletBilling } from "~/lib/wallet-billing.server";
 
 export const links: LinksFunction = () => [
@@ -108,9 +108,10 @@ export async function loader({ request }: LoaderFunctionArgs) {
     : null;
   const avatar = superAdmin ? null : await activeAvatar().then((a) => (a ? a.name || "Yusuf Ameen" : null)).catch(() => null);
   // WhatsApp chats Wai handed to a person: the chosen team member (and the owner) see a bar
-  const handMember = sel?.waAi?.on ? sel.waAi.handoffMemberId : null;
-  const seesHandoffs = sel && sel.waAi?.on && (viewer.role === "owner" && (viewer.member ? viewer.member.id === handMember : sel.ownerId === viewer.userId));
-  const waHandoffs = seesHandoffs ? await handoffCount(sel.id).then((n) => (n ? { n, storeId: sel.id } : null)).catch(() => null) : null;
+  // Each chosen person sees the chats handed to them; with nobody chosen they all go to the owner (who sees every one)
+  const handMembers = sel?.waAi?.on ? handoffIds(sel.waAi) : [];
+  const seesHandoffs = sel && sel.waAi?.on && (viewer.role === "owner" && (viewer.member ? handMembers.includes(viewer.member.id) : sel.ownerId === viewer.userId));
+  const waHandoffs = seesHandoffs ? await handoffCount(sel.id, viewer.member ? viewer.member.id : undefined).then((n) => (n ? { n, storeId: sel.id } : null)).catch(() => null) : null;
   return json({
     waHandoffs,
     waiAsks,

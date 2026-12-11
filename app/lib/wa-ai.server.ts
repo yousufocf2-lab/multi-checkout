@@ -46,6 +46,11 @@ LESSONS FROM YOUR TEAM (they corrected you; these override everything above exce
 When a customer asks something like one of these, do what RIGHT says, in your own words and the customer's language, short and warm. Never say anything like WRONG.${lessons}` : "";
 
 export const waAiOf = (s: Pick<Store, "waAi">): WaAi => s.waAi ?? { on: false, handoffMemberId: null, info: "" };
+/** The people Wai hands chats to (several, or one). Empty = the store owner. */
+export const handoffIds = (w: Pick<WaAi, "handoffMemberId" | "handoffMemberIds"> | null | undefined) =>
+  w?.handoffMemberIds?.length ? w.handoffMemberIds : w?.handoffMemberId ? [w.handoffMemberId] : [];
+/** Who gets this chat: one of the chosen people (the same one for the same chat, spread across chats), or null = the owner. */
+const handoffFor = (w: WaAi, convId: number) => { const ids = handoffIds(w); return ids.length ? ids[convId % ids.length] : null; };
 export const waAiActive = (s: Store) => Boolean(s.waAi?.on && (ownConnected(s.waOwn) || waApproved(s)) && aiReady() && process.env.ANTHROPIC_API_KEY);
 /** Wai answers on the number the customer wrote to, if the store may use it. */
 const lineOk = (s: Store, line: string) => (line === "own" ? ownConnected(s.waOwn) : viaGrowpefy(s) && waApproved(s));
@@ -669,9 +674,10 @@ export async function clearHandoff(storeId: number, convId: number) {
 }
 
 /** Chats waiting for a person, for the store's team bar / inbox. */
-export async function handoffCount(storeId: number) {
+export async function handoffCount(storeId: number, memberId?: number) {
   const [r] = await db.select({ n: sql<number>`count(*)::int` }).from(waConversations)
-    .where(and(eq(waConversations.storeId, storeId), await hiddenConversationSql(storeId), sql`${waConversations.ai}->'handoff' is not null and ${waConversations.ai}->'handoff' <> 'null'::jsonb`));
+    .where(and(eq(waConversations.storeId, storeId), await hiddenConversationSql(storeId), sql`${waConversations.ai}->'handoff' is not null and ${waConversations.ai}->'handoff' <> 'null'::jsonb`,
+      memberId != null ? sql`(${waConversations.ai}->'handoff'->>'memberId')::int = ${memberId}` : undefined));
   return r?.n ?? 0;
 }
 
@@ -762,7 +768,7 @@ async function replyWithAi(storeId: number, convId: number, waMessageId: string)
   // Same question 3 times → a person
   const ins = recent.filter((m) => m.direction === "in" && m.kind === "text").slice(0, 10).map((m) => norm(m.body)).filter(Boolean);
   if (ins.length >= 3 && ins[0].length > 3 && ins.filter((t) => t === ins[0]).length >= 3) {
-    await setHandoff(store.id, conv.id, "repeat", `Asked the same thing again: "${lastIn.body.slice(0, 120)}"`, cfg.handoffMemberId);
+    await setHandoff(store.id, conv.id, "repeat", `Asked the same thing again: "${lastIn.body.slice(0, 120)}"`, handoffFor(cfg, conv.id));
     const text = "Aapka sawaal humari team tak pahuncha diya hai, wo aapse jaldi baat karenge 🙏";
     await out({ type: "text", text: { body: text } }, { kind: "text", body: text });
     return;
@@ -896,11 +902,11 @@ THEIR EARLIER ORDER ${cAsk.order} WAS CANCELLED ON A CALL, and they have ordered
         } else if (c.name === "tell_team") {
           // A note for the team; Wai keeps answering (a stronger hand-off already waiting stays)
           const [cur] = await db.select({ ai: waConversations.ai }).from(waConversations).where(eq(waConversations.id, conv.id)).limit(1);
-          if (!cur?.ai?.handoff) await setHandoff(store.id, conv.id, "note", String(c.input.note ?? ""), cfg.handoffMemberId, true);
+          if (!cur?.ai?.handoff) await setHandoff(store.id, conv.id, "note", String(c.input.note ?? ""), handoffFor(cfg, conv.id), true);
           res = { ok: true, note: "Noted for the team. Tell the customer the team will get back on that point, and keep helping." };
         } else if (c.name === "handoff") {
           const reason = HANDOFF_REASONS[String(c.input.reason)] ? String(c.input.reason) : "other";
-          await setHandoff(store.id, conv.id, reason, String(c.input.note ?? ""), cfg.handoffMemberId);
+          await setHandoff(store.id, conv.id, reason, String(c.input.note ?? ""), handoffFor(cfg, conv.id));
           handedOff = true;
           res = { ok: true, note: "The team has been told. Now tell the customer politely that the team will contact them soon. Don't promise a time." };
         } else res = { error: "Unknown tool" };
@@ -915,8 +921,9 @@ THEIR EARLIER ORDER ${cAsk.order} WAS CANCELLED ON A CALL, and they have ordered
   console.log(`[wa-ai] store ${store.id} conv ${conv.id}: ${tin} in + ${cr} cached / ${tout} out${handedOff ? ", handed off" : ""}${sent.length ? `, ${sent.length} media` : ""}`);
 }
 
-export async function saveWaAi(store: Store, input: { on: boolean; handoffMemberId: number | null; info: string; products: { id: string; title: string; image: string | null }[]; prepayPct?: number }) {
-  const v: WaAi = { on: input.on, handoffMemberId: input.handoffMemberId, info: input.info.replace(/\r\n/g, "\n").slice(0, 6000), prepayPct: Math.min(90, Math.max(0, Math.round(input.prepayPct ?? 0))), products: input.products.slice(0, 20), updatedAt: new Date().toISOString() };
+export async function saveWaAi(store: Store, input: { on: boolean; handoffMemberIds: number[]; info: string; products: { id: string; title: string; image: string | null }[]; prepayPct?: number }) {
+  const ids = [...new Set(input.handoffMemberIds.filter((x) => Number.isInteger(x) && x > 0))].slice(0, 10);
+  const v: WaAi = { on: input.on, handoffMemberId: ids[0] ?? null, handoffMemberIds: ids, info: input.info.replace(/\r\n/g, "\n").slice(0, 6000), prepayPct: Math.min(90, Math.max(0, Math.round(input.prepayPct ?? 0))), products: input.products.slice(0, 20), updatedAt: new Date().toISOString() };
   await db.update(stores).set({ waAi: v }).where(eq(stores.id, store.id));
   return v;
 }

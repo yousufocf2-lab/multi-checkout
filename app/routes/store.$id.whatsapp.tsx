@@ -6,7 +6,7 @@ import { and, asc, count, eq } from "drizzle-orm";
 import { useRef, useState } from "react";
 import { Notice, SubmitButton } from "~/components/ui";
 import { db, storeDocuments, stores, teamMembers } from "~/db.server";
-import { saveWaAi, waAiOf } from "~/lib/wa-ai.server";
+import { saveWaAi, handoffIds, waAiOf } from "~/lib/wa-ai.server";
 import { aiReady } from "~/lib/ai.server";
 import { can, requireStore, requireViewer } from "~/lib/auth.server";
 import { storeCode } from "~/lib/store-code";
@@ -49,7 +49,7 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
   const templates = connected ? await ownTemplateStatus(store).catch((e) => ({ error: e instanceof Error ? e.message : "Couldn't read" } as Record<string, string>)) : null;
   return json({
     templates, appBase: base,
-    wai: { on: wai.on, handoffMemberId: wai.handoffMemberId, info: wai.info, prepayPct: wai.prepayPct ?? 0, products: wai.products ?? [], ready: aiReady(), team },
+    wai: { on: wai.on, handoffMemberIds: handoffIds(wai), info: wai.info, prepayPct: wai.prepayPct ?? 0, products: wai.products ?? [], ready: aiReady(), team },
     storeId: store.id, isAdmin: viewer.role === "admin", canSettings: can(viewer, "settings"),
     confirmAsk: Boolean(store.confirmEnabled && store.confirmWhatsapp && store.waVerify?.status === "approved"),
     own: {
@@ -120,10 +120,10 @@ export async function action({ request, params }: ActionFunctionArgs) {
     }
     if (intent === "ownWai") {
       const on = fd.get("on") === "1";
-      const member = Number(fd.get("handoff")) || null;
+      // Several people can share the chats Wai hands over; nobody chosen = the store owner gets them
+      const members = fd.getAll("handoff").map((x) => Number(x)).filter((x) => x > 0);
       if (on && !aiReady()) return res(null, "Wai isn't available right now. Contact Growpefy support.");
-      if (on && !member) return res(null, "Choose who gets the chats Wai can't handle");
-      await saveWaAi(store, { on, handoffMemberId: member, info: String(fd.get("info") ?? ""), products: parsePicked(fd.get("waiProducts")), prepayPct: Number(fd.get("prepayPct") ?? 0) || 0 });
+      await saveWaAi(store, { on, handoffMemberIds: members, info: String(fd.get("info") ?? ""), products: parsePicked(fd.get("waiProducts")), prepayPct: Number(fd.get("prepayPct") ?? 0) || 0 });
       return res(on ? "Wai now answers customers on WhatsApp." : "Saved. Wai won't reply on WhatsApp (off).");
     }
     if (intent === "ownAlertsTest") {
@@ -584,14 +584,18 @@ function WaiReplies({ d, msg }: { d: D; msg: (f: string) => React.ReactNode }) {
           </label>
         </div>
         {!w.ready && <Notice tone="error">Wai isn't available right now. Contact Growpefy support.</Notice>}
-        <label className="block">
+        <div>
           <span className="mb-1 block text-xs font-medium text-ink-soft">Chats Wai hands over go to</span>
-          <select name="handoff" defaultValue={w.handoffMemberId ?? ""} className="input max-w-xs" disabled={!d.canSettings}>
-            <option value="">Choose a team member</option>
-            {w.team.map((m) => <option key={m.id} value={m.id}>{m.name}</option>)}
-          </select>
-          <span className="mt-1 block text-[11.5px] text-ink-faint">Wai hands over when the customer wants to buy, asks for a call, is upset, has a return or warranty problem, keeps going off-topic or repeats a question. That person sees it in the inbox; Wai stays quiet in that chat until they tap "Done".</span>
-        </label>
+          {!w.team.length && <span className="block text-[13px] text-ink-soft">You (the store owner). Add team members in Team & access to share them.</span>}
+          <span className="flex flex-wrap gap-2">
+            {w.team.map((m) => (
+              <label key={m.id} className="flex cursor-pointer items-center gap-1.5 rounded-lg border border-rule px-2.5 py-1.5 text-[13px] has-[:checked]:border-[#1f8f5f] has-[:checked]:bg-[#ecfdf3]">
+                <input type="checkbox" name="handoff" value={m.id} defaultChecked={w.handoffMemberIds.includes(m.id)} className="h-3.5 w-3.5 accent-[#1f8f5f]" disabled={!d.canSettings} />{m.name}
+              </label>
+            ))}
+          </span>
+          <span className="mt-1 block text-[11.5px] text-ink-faint">Pick one or more people (each chat goes to one of them). Pick nobody and the chats come to you, the store owner. Wai hands over when the customer wants to buy, asks for a call, is upset, has a return or warranty problem, keeps going off-topic or repeats a question. They see it in the inbox; Wai stays quiet in that chat until they tap "Done".</span>
+        </div>
         <div>
           <span className="mb-1 block text-xs font-medium text-ink-soft">Products Wai talks about</span>
           <ProductPicker storeId={d.storeId} name="waiProducts" initial={w.products} placeholder="Search your products (empty = your order-alert products)" />
