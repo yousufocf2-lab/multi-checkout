@@ -15,6 +15,7 @@ import { decideShield, resolveShield, type ShipCounts, type ShipStatus } from ".
 import { INDIAN_STATES } from "./states";
 import { teamDiscountError } from "./order-edit.server";
 import { linkedCodBlocked } from "./store-connect.server";
+import { onLeave } from "./team-time.server";
 
 export const ABANDON_PERM = "abandoned_calls";
 export const ABANDON_TAG = "Abandoned Recovered";
@@ -135,9 +136,13 @@ export async function assignAbandoned(store: Store) {
     and(or(isNull(checkoutSessions.callStatus), eq(checkoutSessions.callStatus, "follow_up")),
       or(isNull(checkoutSessions.callAssignedTo), notInArray(checkoutSessions.callAssignedTo, ids))));
   const real = (await filterTrueAbandoned(cands)).reverse(); // oldest first
+  // Approved full-day leave today: no new checkouts for them (the ones they already have stay with them)
+  const away = await onLeave(ids).catch(() => new Set<number>());
+  const pool = team.filter((m) => !away.has(m.id));
+  if (!pool.length) return 0;
   let rr = store.abandonRr ?? 0;
   for (const s of real) {
-    const m = team[rr % team.length];
+    const m = pool[rr % pool.length];
     rr++;
     await db.update(checkoutSessions).set({ callAssignedTo: m.id, callAssignedAt: new Date() }).where(eq(checkoutSessions.id, s.id));
   }
