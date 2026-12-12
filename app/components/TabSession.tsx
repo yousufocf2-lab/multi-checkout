@@ -15,6 +15,9 @@ export function TabSession() {
   useEffect(() => {
     if (typeof BroadcastChannel === "undefined") return;
     if (/GrowpefyApp/.test(navigator.userAgent)) return; // the phone app keeps its login when closed
+    // Phones and tablets: Safari (and others) drop sessionStorage when a tab is reloaded after being in the
+    // background, so this check logged people out on refresh. There the login simply lasts 7 days (see auth.server).
+    if (/Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent) || (navigator.maxTouchPoints > 1 && /Macintosh/.test(navigator.userAgent))) return;
     let ch: BroadcastChannel;
     try { ch = new BroadcastChannel(CHANNEL); } catch { return; }
     ch.onmessage = (e) => { if (e.data === "anyone?") ch.postMessage("here"); };

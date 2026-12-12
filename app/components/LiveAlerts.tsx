@@ -69,26 +69,54 @@ export function LiveAlerts() {
 
   useEffect(() => {
     let stop = false;
+    let busy = false;
+    // Deliveries are celebrated only while the screen is on. One that comes while the phone is locked, the tab is in the
+    // background or nobody is logged in waits, and is celebrated the moment this person comes back or logs in.
+    // The browser keeps, per login, the time of the last delivery it celebrated.
+    const MARKS = "gp:del-marks";
+    const marks = (): Record<string, number> => { try { return JSON.parse(localStorage.getItem(MARKS) ?? "{}") ?? {}; } catch { return {}; } };
+    const saveMark = (w: string, at: number) => { try { const m = marks(); m[w] = at; localStorage.setItem(MARKS, JSON.stringify(m)); localStorage.setItem("gp:del-who", w); } catch { /* storage off */ } };
+    let who = ""; try { who = localStorage.getItem("gp:del-who") ?? ""; } catch { /* ignore */ }
+    const FIRST_LOOK = 12 * 3600_000; // a login this browser hasn't seen: deliveries of the last 12 hours
+    const markOf = (w: string) => marks()[w] ?? Date.now() - FIRST_LOOK;
+    const visible = () => document.visibilityState === "visible";
+
     const tick = async () => {
+      if (busy || stop) return;
+      busy = true;
       try {
         const first = since.current === 0;
-        const r = await fetch(`/api/feed?since=${first ? 0 : since.current - 60_000}`, { headers: { Accept: "application/json" } });
+        const r = await fetch(`/api/feed?since=${first ? 0 : since.current - 60_000}&del=${who ? markOf(who) : Date.now() - FIRST_LOOK}`, { headers: { Accept: "application/json" } });
         if (!r.ok) return;
-        const d = (await r.json()) as { now: number; items: Ev[] };
+        const d = (await r.json()) as { now: number; who?: string; items: Ev[] };
+        if (stop) return;
         since.current = d.now;
+        if (d.who && d.who !== who) { who = d.who; try { localStorage.setItem("gp:del-who", who); } catch { /* ignore */ } }
+        const pr = prefsNow();
         const fresh = d.items.filter((e) => !seen.current.has(e.key));
         fresh.forEach((e) => seen.current.add(e.key));
-        if (first || stop || !fresh.length) return; // nothing old on page load
-        window.dispatchEvent(new Event("gp:new-order")); // Home / Orders refresh themselves
-        const pr = prefsNow();
-        const shown = fresh.filter((e) => e.kind === "order" ? pr.orders : pr.deliveries === "all" || (pr.deliveries === "mine" && e.mine)).slice(-4);
-        if (!shown.length) return;
-        setToasts((t) => [...t, ...shown.map((e) => ({ ...e, id: ++n.current }))].slice(-5));
-        const del = shown.some((e) => e.kind === "delivered");
-        if (del) blast();
-        chime(del ? "delivered" : "order", pr);
-        if (typeof Notification !== "undefined" && Notification.permission === "granted" && document.visibilityState !== "visible") {
-          for (const e of shown) {
+        if (fresh.length && !first) window.dispatchEvent(new Event("gp:new-order")); // Home / Orders refresh themselves
+
+        // New orders: only what came after the page opened
+        const newOrders = first ? [] : fresh.filter((e) => e.kind === "order" && pr.orders);
+        // Deliveries not celebrated yet for this login (held while the screen was off)
+        const mark = markOf(who);
+        const due = d.items.filter((e) => e.kind === "delivered" && Date.parse(e.at) > mark);
+        const wanted = due.filter((e) => pr.deliveries === "all" || (pr.deliveries === "mine" && e.mine));
+        const celebrate = visible() ? wanted : [];
+        if (visible() && due.length) saveMark(who, Math.max(...due.map((e) => Date.parse(e.at))));
+
+        const shown = [...newOrders, ...celebrate].sort((a, b) => a.at.localeCompare(b.at)).slice(-4);
+        if (shown.length) {
+          setToasts((t) => [...t, ...shown.map((e) => ({ ...e, id: ++n.current }))].slice(-5));
+          const del = celebrate.length > 0;
+          if (del) blast();
+          chime(del ? "delivered" : "order", pr);
+        }
+        // Screen off / other tab: a system notification for what just arrived (the celebration waits for later)
+        const alertNow = first ? [] : fresh.filter((e) => e.kind === "order" ? pr.orders : pr.deliveries === "all" || (pr.deliveries === "mine" && e.mine));
+        if (alertNow.length && typeof Notification !== "undefined" && Notification.permission === "granted" && !visible()) {
+          for (const e of alertNow.slice(-4)) {
             try {
               new Notification(`${e.name.replace(/^#/, "")} · ${e.customer} · ${inr(e.amount)}${e.kind === "delivered" ? " · Delivered ✅" : ""}`, {
                 body: [e.place, e.pay, e.items].filter(Boolean).join(" · "), tag: e.key, icon: "/favicon.ico",
@@ -96,11 +124,16 @@ export function LiveAlerts() {
             } catch { /* some phones need a service worker for this */ }
           }
         }
-      } catch { /* offline */ }
+      } catch { /* offline */ } finally { busy = false; }
     };
     void tick();
     const t = setInterval(() => void tick(), 20_000);
-    return () => { stop = true; clearInterval(t); };
+    // Back on the screen (phone unlocked, tab opened again, page restored): check right away so held deliveries pop now
+    const back = () => { if (visible()) void tick(); };
+    document.addEventListener("visibilitychange", back);
+    window.addEventListener("pageshow", back);
+    window.addEventListener("focus", back);
+    return () => { stop = true; clearInterval(t); document.removeEventListener("visibilitychange", back); window.removeEventListener("pageshow", back); window.removeEventListener("focus", back); };
   }, []);
 
   useEffect(() => {

@@ -32,6 +32,8 @@ const keepFor = (request: Request) => {
   // Phone browsers throw a browser-session cookie away when the tab is reloaded from memory or the app is switched,
   // which logged people out on refresh: on phones the login lasts 7 days (renewed on use)
   if (/Android|iPhone|iPad|iPod|Mobile/i.test(ua)) return { maxAge: 7 * 86400 };
+  // iPad Safari says "Macintosh"; it can't be told apart from a Mac here, so Safari on Mac/iPad keeps the login too
+  if (/Macintosh/.test(ua) && /Safari/.test(ua) && !/Chrome|Chromium|Edg|Firefox/.test(ua)) return { maxAge: 7 * 86400 };
   return undefined;
 };
 

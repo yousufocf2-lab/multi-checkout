@@ -7,6 +7,10 @@ export async function loader({ request }: LoaderFunctionArgs) {
   const viewer = await requireViewer(request);
   const s = Number(new URL(request.url).searchParams.get("since"));
   const since = new Date(Number.isFinite(s) && s > 0 ? s : Date.now() - 60_000);
-  const items = await liveEvents(viewer, since).catch((e) => { console.error("[live]", e instanceof Error ? e.message : e); return []; });
-  return json({ now: Date.now(), items }, { headers: { "Cache-Control": "no-store" } });
+  const d = Number(new URL(request.url).searchParams.get("del"));
+  const delSince = Number.isFinite(d) && d > 0 ? new Date(d) : undefined;
+  const items = await liveEvents(viewer, since, delSince).catch((e) => { console.error("[live]", e instanceof Error ? e.message : e); return []; });
+  // who: whose deliveries these are (the browser keeps a "last celebrated" mark per login)
+  const who = viewer.role === "owner" ? `${viewer.userId}:${viewer.member?.id ?? 0}` : "admin";
+  return json({ now: Date.now(), who, items }, { headers: { "Cache-Control": "no-store" } });
 }
