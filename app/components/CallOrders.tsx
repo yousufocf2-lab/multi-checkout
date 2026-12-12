@@ -270,7 +270,7 @@ function CallList({ d, onOpen }: { d: D; onOpen: (id: string) => void }) {
               <span className="block text-xs text-ink-soft">{payment}</span>
             </span>
             <span className="col-span-2 flex min-w-0 items-center gap-2 pl-12 md:col-span-1 md:block md:pl-0">
-              <span className={`inline-flex shrink-0 rounded-full px-2 py-0.5 text-[11px] font-semibold ${status[1]}`}>{o.shipped ? "Shipped" : status[0]}</span>
+              <span className={`inline-flex shrink-0 rounded-full px-2 py-0.5 text-[11px] font-semibold ${o.shipped ? o.shipped.tone === "green" ? "bg-[#e3f1ea] text-[#1f6f4a]" : o.shipped.tone === "red" ? "bg-[#fdeceb] text-[#b42318]" : "bg-[#e9eef5] text-[#1c5cab]" : status[1]}`}>{o.shipped ? o.shipped.status : status[0]}</span>
               {meta && <span className="block truncate text-xs text-ink-soft md:mt-1">{meta}</span>}
               <span className="flex flex-wrap gap-x-2 text-[11px] md:mt-0.5">
                 <span className={o.attempts ? "font-medium text-ink" : "text-ink-faint"}>{o.attempts ? `${o.attempts} attempt${o.attempts === 1 ? "" : "s"}` : "Not tried"}</span>
@@ -455,7 +455,7 @@ function OrderCall({ o, d, onDone, onNext }: { o: O; d: D; onDone: (r: Res, outc
           {o.method === "prepaid" ? `Paid ${inr(o.total)}` : `${o.method === "partial" ? "Partial COD · " : "COD · "}collect ${inr(o.toCollect)}`}
         </span>
         {o.wa && <span title={o.wa === "confirmed" ? "The customer confirmed on WhatsApp. Still call to confirm." : o.wa === "cancelled" ? "The customer cancelled on WhatsApp. Call to check: if they still want it, mark Confirmed." : undefined} className={`inline-flex items-center gap-1 rounded-md px-1.5 py-px font-medium ${o.wa === "confirmed" ? "bg-[#e3f1ea] text-[#1f6f4a]" : o.wa === "cancelled" ? "bg-[#fdeceb] text-[#b42318]" : "bg-black/[.05] text-ink-soft"}`}>{o.wa === "confirmed" && <svg viewBox="0 0 18 12" className="h-2.5 w-[15px]" fill="none" stroke="#1d9bf0" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M1 6.5 4 9.5 10.5 2.5M7.5 9.5 14 2.5"/></svg>}{o.wa === "sent" ? "WhatsApp: no reply yet" : o.wa === "confirmed" ? "Customer confirmed on WhatsApp" : o.wa === "cancelled" ? "Customer cancelled on WhatsApp" : `WhatsApp: ${o.wa}`}</span>}
-        {o.shipped && <span className="rounded-md bg-[#e9eef5] px-1.5 py-px font-medium text-[#1c5cab]">Shipped · {o.shipped.awb}</span>}
+        {o.shipped && <span className="rounded-md bg-[#e9eef5] px-1.5 py-px font-medium text-[#1c5cab]">{o.shipped.status} · {o.shipped.awb}</span>}
         {o.risk?.customer && <span title={`This mobile number across Growpefy stores: ${o.risk.customer.rto} RTO, ${o.risk.customer.delivered} delivered${o.risk.customer.stores > 1 ? ` (${o.risk.customer.stores} stores)` : ""}.`}
           className={`rounded-md px-1.5 py-px font-semibold ${o.risk.customer.level === "high" ? "bg-[#d92d20] text-white" : "bg-[#fef0c7] text-[#93370d]"}`}>{o.risk.customer.level === "high" ? "High risk customer" : "Risky customer"} · {o.risk.customer.rto} RTO</span>}
         {o.risk?.area && <span title={`${o.risk.area.courier} on ${o.risk.area.where} across Growpefy: ${o.risk.area.delivered} delivered, ${o.risk.area.rto} RTO.`}

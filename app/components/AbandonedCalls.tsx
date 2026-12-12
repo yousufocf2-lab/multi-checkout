@@ -16,9 +16,11 @@ export type AbItem = {
   customer: { firstName: string; lastName: string; email: string; address1: string; address2: string; city: string; state: string; pincode: string };
   missing: string[]; cart: AbLine[]; edited: boolean; attempts: number; followUpAt: string | null; note: string;
   callBy: string | null; callAt: string | null; orderId: string | null; assignee: string | null; assigneeId: number | null;
+  order?: { name: string; status: string; tone: "red" | "green" | "blue" | "grey"; link: string } | null;
 };
+const ORDER_TONE = { red: "bg-[#fdeceb] text-[#b42318]", green: "bg-[#e3f1ea] text-[#1f6f4a]", blue: "bg-[#e9eef5] text-[#1c5cab]", grey: "bg-paper text-ink-soft" };
 export type AbTeam = { id: number; name: string; you: boolean; waiting: number; follow: number; converted: number; lost: number };
-export type AbData = { items: AbItem[]; counts: Record<"to_call" | "follow_up" | "converted" | "not_interested" | "all", number>; team: AbTeam[] };
+export type AbData = { items: AbItem[]; counts: Record<"to_call" | "follow_up" | "converted" | "not_interested" | "all", number>; team: AbTeam[]; page?: number; pages?: number; total?: number; perPage?: number };
 type Res = { ok?: string | null; error?: string | null; phone?: string; orderId?: string; products?: Found[] };
 type Found = { variantId: string; productId: string; title: string; variantTitle: string | null; image: string | null; pricePaise: number; comparePaise: number | null; stock: number | null; available: boolean };
 
@@ -108,6 +110,7 @@ export function AbandonedCalls({ data, tab, manager, capped, query, onToast }: {
                   </span>
                   <span className="col-span-2 flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5 pl-12 md:col-span-1 md:block md:pl-0">
                     <span className={`inline-flex rounded-full px-2 py-0.5 text-[11px] font-semibold ${st[1]}`}>{st[0]}</span>
+                    {a.order && <span className={`ml-1 inline-flex rounded-full px-2 py-0.5 text-[11px] font-semibold ${ORDER_TONE[a.order.tone]}`}><span className="num">{a.order.name}</span>&nbsp;· {a.order.status}</span>}
                     <span className="block text-xs text-ink-soft md:mt-1">{a.tab === "follow_up" && a.followUpAt ? (Date.parse(a.followUpAt) <= Date.now() ? "Call now" : at(a.followUpAt)) : `Left ${ago(a.lastActive)}`}</span>
                     <span className="flex flex-wrap gap-x-2 text-[11px]">
                       <span className={a.attempts ? "font-medium text-ink" : "text-ink-faint"}>{a.attempts ? `${a.attempts} attempt${a.attempts === 1 ? "" : "s"}` : "Not tried"}</span>
@@ -120,6 +123,7 @@ export function AbandonedCalls({ data, tab, manager, capped, query, onToast }: {
               </li>;
             })}
           </ul>
+          <AbPager data={data} />
         </div>
       )}
       {openId && tab !== "team" && <AbSheet key={openId} items={data.items} startId={openId} team={data.team} manager={manager} capped={Boolean(capped)} onClose={() => setOpenId(null)} onToast={onToast} />}
@@ -288,7 +292,7 @@ function AbCard({ a, team, manager, capped, onDone }: { a: AbItem; team: AbTeam[
         {dial.data?.error && <p role="alert" className="text-xs text-red-700">{dial.data.error}</p>}
         {a.missing.length > 0 && !done && <p className="rounded-lg bg-[#fdeceb] px-3 py-2 text-[12.5px] text-[#8e1f0b]"><b className="font-semibold">Customer didn't fill in:</b> {a.missing.join(", ")}. Ask on the call and fill it below.</p>}
         {a.note && <p className="whitespace-pre-line rounded-lg bg-[#fffbeb] px-3 py-2 text-[12.5px] text-[#6b5a27]"><b className="font-medium">Notes:</b> {a.note}</p>}
-        {done && a.orderId && <p className="rounded-lg bg-[#e3f1ea] px-3 py-2 text-[12.5px] text-[#1f6f4a]">Order placed {a.callAt ? at(a.callAt) : ""}{a.callBy ? ` by ${a.callBy}` : ""}.</p>}
+        {done && a.orderId && <p className="rounded-lg bg-[#e3f1ea] px-3 py-2 text-[12.5px] text-[#1f6f4a]">Order {a.order ? <Link to={a.order.link} className="num font-semibold underline">{a.order.name}</Link> : ""} placed {a.callAt ? at(a.callAt) : ""}{a.callBy ? ` by ${a.callBy}` : ""}.{a.order ? <> Now: <b>{a.order.status}</b>.</> : null}</p>}
 
         <section>
           <h3 className="mb-1.5 text-[12.5px] font-semibold">Delivery details</h3>
@@ -403,6 +407,25 @@ function AbCard({ a, team, manager, capped, onDone }: { a: AbItem; team: AbTeam[
           </div>
         </div>
       )}
+    </div>
+  );
+}
+
+/** 100 checkouts per page: "1–100 of 599" with Previous / Next. */
+function AbPager({ data }: { data: AbData }) {
+  const [params] = useSearchParams();
+  const page = data.page ?? 1, pages = data.pages ?? 1, total = data.total ?? data.items.length, per = data.perPage ?? 100;
+  if (pages <= 1) return null;
+  const href = (p: number) => { const n = new URLSearchParams(params); if (p <= 1) n.delete("page"); else n.set("page", String(p)); return `?${n.toString()}`; };
+  const from = (page - 1) * per + 1, to = Math.min(total, page * per);
+  const btn = "inline-flex h-9 items-center gap-1 rounded-lg px-3 text-[13px] font-semibold shadow-[inset_0_0_0_1px_#e3e3e3]";
+  return (
+    <div className="flex items-center justify-between gap-2 border-t border-rule px-4 py-3">
+      <span className="text-[12.5px] text-ink-soft"><span className="num">{from}–{to}</span> of <span className="num">{total}</span> · page {page} of {pages}</span>
+      <span className="flex gap-2">
+        {page > 1 ? <Link to={href(page - 1)} preventScrollReset={false} className={btn}><Icon name="chevron" className="h-4 w-4 rotate-90" />Previous</Link> : <span className={`${btn} opacity-30`}>Previous</span>}
+        {page < pages ? <Link to={href(page + 1)} className={btn}>Next<Icon name="chevron" className="h-4 w-4 -rotate-90" /></Link> : <span className={`${btn} opacity-30`}>Next</span>}
+      </span>
     </div>
   );
 }

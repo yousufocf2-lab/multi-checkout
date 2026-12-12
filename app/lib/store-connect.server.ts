@@ -69,3 +69,38 @@ export async function linkedCodBlocked(storeId: number, phone: string): Promise<
     return false;
   }
 }
+
+/** linkedCodBlocked for many numbers at once (one query): the numbers whose COD is blocked. */
+export async function linkedCodBlockedMany(storeId: number, phones: string[]): Promise<Set<string>> {
+  const out = new Set<string>();
+  try {
+    const g = await groupFor(storeId);
+    const list = [...new Set(phones.filter((p) => /^\d{10}$/.test(p)))];
+    if (!g || !list.length) return out;
+    const ids = g.storeIds.filter((id) => g.sameStore || id !== storeId);
+    if (!ids.length) return out;
+    const states: SQL[] = [];
+    const since = new Date(Date.now() - PLACED_WINDOW_DAYS * 86400_000);
+    if (g.blockOn.placed) states.push(and(isNull(orders.shipStatus), gte(orders.createdAt, since))!);
+    if (g.blockOn.inTransit) states.push(sql`${orders.shipStatus} in ('in_transit', 'pickup_pending', 'out_for_delivery', 'ndr')`);
+    if (g.blockOn.delivered) states.push(sql`${orders.shipStatus} = 'delivered'`);
+    if (!states.length) return out;
+    for (let i = 0; i < list.length; i += 500) {
+      const chunk = list.slice(i, i + 500);
+      const rows = await db.selectDistinct({ phone: sql<string>`${orders.customer}->>'phone'` }).from(orders).where(and(
+        inArray(orders.storeId, ids),
+        sql`${orders.customer}->>'phone' in (${sql.join(chunk.map((p) => sql`${p}`), sql`, `)})`,
+        or(inArray(orders.status, ["cod_placed", "paid"]), and(eq(orders.checkoutChannel, "shopify_history"), eq(orders.status, "pending_payment"))),
+        isNull(orders.cancelledAt),
+        sql`coalesce(${orders.confirmStatus}, '') <> 'cancelled'`,
+        sql`coalesce(${orders.callStatus}, '') <> 'cancelled'`,
+        sql`(${orders.standInFor} is null or ${orders.callStatus} = 'confirmed' or ${orders.confirmStatus} = 'confirmed')`,
+        or(...states),
+      ));
+      for (const r of rows) out.add(r.phone);
+    }
+  } catch (e) {
+    console.error("[store-connect]", e instanceof Error ? e.message : e);
+  }
+  return out;
+}

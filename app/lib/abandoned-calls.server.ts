@@ -14,7 +14,8 @@ import { finalizeOrder, newOrderId } from "./orders.server";
 import { decideShield, resolveShield, type ShipCounts, type ShipStatus } from "./rto-shield";
 import { INDIAN_STATES } from "./states";
 import { teamDiscountError } from "./order-edit.server";
-import { linkedCodBlocked } from "./store-connect.server";
+import { linkedCodBlockedMany } from "./store-connect.server";
+import { SHIP_STATUS_LABELS } from "./rto-shield";
 import { onLeave } from "./team-time.server";
 
 export const ABANDON_PERM = "abandoned_calls";
@@ -79,9 +80,11 @@ export async function filterTrueAbandoned<T extends TrueRow>(rows: T[]): Promise
     for (const e of await db.select({ storeId: rtoShieldExempt.storeId, phone: rtoShieldExempt.phone }).from(rtoShieldExempt).where(inArray(rtoShieldExempt.storeId, shieldStores))) exempt.add(`${e.storeId}:${e.phone}`);
   }
 
+  // COD blocked while they have a live order on a connected store: one query per store (was one per number: slow)
+  const linkedBlocked = new Map<number, Set<string>>();
+  for (const sid of storeIds) linkedBlocked.set(sid, await linkedCodBlockedMany(sid, withPhone.filter((x) => x.r.storeId === sid).map((x) => x.phone)));
   const seen = new Set<string>();
   const out: T[] = [];
-  const linkedCache = new Map<string, Promise<boolean>>();
   for (const { r, phone } of withPhone) {
     const key = `${r.storeId}:${phone}`;
     if (seen.has(key)) continue; // newest checkout per customer only
@@ -94,8 +97,7 @@ export async function filterTrueAbandoned<T extends TrueRow>(rows: T[]): Promise
       || hit("city", c.city?.trim().toLowerCase().replace(/\s+/g, " ")) || hit("state", c.state ? stateName(c.state) : null)) continue;
     const sh = shieldOf.get(r.storeId);
     if (sh && !exempt.has(key) && decideShield(sh, counts.get(key) ?? {})) continue;
-    if (!linkedCache.has(key)) linkedCache.set(key, linkedCodBlocked(r.storeId, phone));
-    if (await linkedCache.get(key)) continue; // COD blocked while they have a live order on a connected store
+    if (linkedBlocked.get(r.storeId)?.has(phone)) continue;
     out.push(r);
   }
   return out;
@@ -190,14 +192,17 @@ export function missingFields(c: Partial<OrderCustomer>) {
  * who see every caller's checkouts). Open checkouts (to call / follow-up) are re-checked so a customer who ordered
  * by themselves, or got blocked, drops out.
  */
-export async function abandonBoard(store: Store, me: number | null, tab: AbandonTab, query = "") {
-  await assignAbandoned(store);
+export const AB_PAGE = 100;
+const lastAssign = new Map<number, number>();
+export async function abandonBoard(store: Store, me: number | null, tab: AbandonTab, query = "", page = 1) {
+  // Hand out new checkouts at most every 20 s per store (every page load did it before: slow)
+  if (Date.now() - (lastAssign.get(store.id) ?? 0) > 20_000) { lastAssign.set(store.id, Date.now()); await assignAbandoned(store); }
   const team = await abandonCallersFor(store);
   const since = new Date(Date.now() - 30 * 86400_000);
   const rows = await db.select().from(checkoutSessions).where(and(
     eq(checkoutSessions.storeId, store.id), gte(checkoutSessions.createdAt, since),
     me == null ? isNotNull(checkoutSessions.callAssignedTo) : eq(checkoutSessions.callAssignedTo, me),
-  )).orderBy(desc(checkoutSessions.updatedAt)).limit(1000);
+  )).orderBy(desc(checkoutSessions.updatedAt)).limit(6000);
   const open = rows.filter((r) => r.callStatus == null || r.callStatus === "follow_up");
   const stillTrue = new Set((await filterTrueAbandoned(open)).map((r) => r.id));
   const live = rows.filter((r) => (r.callStatus == null || r.callStatus === "follow_up") ? stillTrue.has(r.id) : true);
@@ -205,14 +210,29 @@ export async function abandonBoard(store: Store, me: number | null, tab: Abandon
   for (const r of live) counts[tabOf(r)]++;
   const q = query.trim().toLowerCase();
   const digits = q.replace(/\D/g, "").slice(-10);
-  const list = live
+  const all = live
     .filter((r) => tab === "all" || tabOf(r) === tab)
     .filter((r) => !q || [r.customer?.firstName, r.customer?.lastName, r.customer?.city].filter(Boolean).join(" ").toLowerCase().includes(q)
       || (digits.length === 10 && normPhone(r.customer?.phone ?? "") === digits) || r.id.toLowerCase().endsWith(q))
     .sort((a, b) => tab === "follow_up"
       ? (a.callFollowUpAt?.getTime() ?? Infinity) - (b.callFollowUpAt?.getTime() ?? Infinity)
-      : b.updatedAt.getTime() - a.updatedAt.getTime())
-    .slice(0, 200);
+      : b.updatedAt.getTime() - a.updatedAt.getTime());
+  // 100 per page, with next / previous
+  const total = all.length;
+  const pages = Math.max(1, Math.ceil(total / AB_PAGE));
+  const pg = Math.min(Math.max(1, Math.floor(page) || 1), pages);
+  const list = all.slice((pg - 1) * AB_PAGE, pg * AB_PAGE);
+  // Orders the callers placed: their order number and where the parcel is now
+  const oids = list.map((s) => s.callOrderId).filter((x): x is string => Boolean(x));
+  const placed = new Map((oids.length ? await db.select({ id: orders.id, name: orders.shopifyOrderName, status: orders.status, ship: orders.shipStatus })
+    .from(orders).where(inArray(orders.id, oids)) : []).map((o) => [o.id, o]));
+  const orderInfo = (id: string | null) => {
+    const o = id ? placed.get(id) : undefined;
+    if (!o) return null;
+    const label = o.status === "cancelled" ? "Cancelled" : o.ship ? SHIP_STATUS_LABELS[o.ship] ?? o.ship : "Not shipped yet";
+    const tone: "red" | "green" | "blue" | "grey" = o.status === "cancelled" || o.ship === "rto" || o.ship === "returned" || o.ship === "rto_transit" ? "red" : o.ship === "delivered" ? "green" : o.ship ? "blue" : "grey";
+    return { name: o.name ?? `#${o.id.slice(-6).toUpperCase()}`, status: label, tone, link: `/dashboard/orders/${encodeURIComponent(o.id)}` };
+  };
   const nameOf = new Map(team.map((t) => [t.id, t.name]));
   const dayStart = (() => { const d = new Date(Date.now() + 5.5 * 3600_000); d.setUTCHours(0, 0, 0, 0); return d.getTime() - 5.5 * 3600_000; })();
   const teamStats = team.map((t) => {
@@ -225,7 +245,7 @@ export async function abandonBoard(store: Store, me: number | null, tab: Abandon
     };
   });
   return {
-    team: teamStats, counts,
+    team: teamStats, counts, page: pg, pages, total, perPage: AB_PAGE,
     items: list.map((s) => {
       const c = s.customer ?? {};
       return {
@@ -238,7 +258,7 @@ export async function abandonBoard(store: Store, me: number | null, tab: Abandon
         missing: missingFields(c),
         cart: cartOf(s), edited: Boolean(s.callCart?.length),
         attempts: s.callAttempts, followUpAt: s.callFollowUpAt?.toISOString() ?? null, note: s.callNote ?? "",
-        callBy: s.callBy, callAt: s.callAt?.toISOString() ?? null, orderId: s.callOrderId,
+        callBy: s.callBy, callAt: s.callAt?.toISOString() ?? null, orderId: s.callOrderId, order: orderInfo(s.callOrderId),
         assignee: s.callAssignedTo != null ? nameOf.get(s.callAssignedTo) ?? "Former member" : null, assigneeId: s.callAssignedTo,
       };
     }),

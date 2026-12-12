@@ -6,6 +6,7 @@ import { OUTSOURCE_TAG } from "./order-route";
 import { and, asc, desc, eq, gte, inArray, isNull, lt, or, sql, type SQL } from "drizzle-orm";
 import { stopWaiForCancel } from "./inbox-rules.server";
 import { onLeave } from "./team-time.server";
+import { SHIP_STATUS_LABELS } from "./rto-shield";
 import { db, orderCallEvents, orders, stores, teamMembers, type Order, type OrderEvent, type Store } from "~/db.server";
 import { cancelOrders } from "./order-actions.server";
 
@@ -102,7 +103,7 @@ export async function assignCalls(store: Store) {
 
 const istStart = () => { const d = new Date(Date.now() + 5.5 * 3600_000); d.setUTCHours(0, 0, 0, 0); return new Date(d.getTime() - 5.5 * 3600_000); };
 
-type Mine = Pick<Order, "id" | "shopifyOrderName" | "createdAt" | "paymentMethod" | "status" | "total" | "subtotal" | "shipping" | "advance" | "amountPaid" | "items" | "customer" | "confirmStatus" | "callStatus" | "followUpAt" | "staffNote" | "customerNote" | "callAt" | "callBy" | "assignedTo" | "timeline" | "awb" | "courier" | "manualTags" | "deliverOn" | "callBrief" | "waiCall">;
+type Mine = Pick<Order, "id" | "shopifyOrderName" | "createdAt" | "paymentMethod" | "status" | "total" | "subtotal" | "shipping" | "advance" | "amountPaid" | "items" | "customer" | "confirmStatus" | "callStatus" | "followUpAt" | "staffNote" | "customerNote" | "callAt" | "callBy" | "assignedTo" | "timeline" | "awb" | "courier" | "shipStatus" | "manualTags" | "deliverOn" | "callBrief" | "waiCall">;
 
 export const CALL_TABS = ["to_call", "follow_up", "wai", "confirmed", "cancelled", "shipped", "all"] as const;
 export type CallTab = (typeof CALL_TABS)[number];
@@ -152,7 +153,7 @@ export async function callBoard(store: Store, me: number | null, tab: CallTab, s
     id: orders.id, shopifyOrderName: orders.shopifyOrderName, createdAt: orders.createdAt, paymentMethod: orders.paymentMethod, status: orders.status, manualTags: orders.manualTags,
     total: orders.total, subtotal: orders.subtotal, shipping: orders.shipping, advance: orders.advance, amountPaid: orders.amountPaid, items: orders.items, customer: orders.customer, confirmStatus: orders.confirmStatus,
     callStatus: orders.callStatus, followUpAt: orders.followUpAt, staffNote: orders.staffNote, customerNote: orders.customerNote, deliverOn: orders.deliverOn,
-    callAt: orders.callAt, callBy: orders.callBy, assignedTo: orders.assignedTo, timeline: orders.timeline, awb: orders.awb, courier: orders.courier,
+    callAt: orders.callAt, callBy: orders.callBy, assignedTo: orders.assignedTo, timeline: orders.timeline, awb: orders.awb, courier: orders.courier, shipStatus: orders.shipStatus,
     callBrief: orders.callBrief, waiCall: orders.waiCall,
   };
   const term = query.replace(/[\\%_]/g, "\\$&");
@@ -213,7 +214,7 @@ export async function callBoard(store: Store, me: number | null, tab: CallTab, s
     customer: { ...o.customer, phone: "" }, wa: o.confirmStatus, call: o.callStatus, tab: o.tab, followUpAt: o.followUpAt?.toISOString() ?? null,
     staffNote: o.staffNote ?? "", customerNote: o.customerNote ?? "", callAt: o.callAt?.toISOString() ?? null, callBy: o.callBy,
     deliverOn: o.deliverOn ?? null,
-    shipped: o.awb ? { awb: o.awb, courier: o.courier } : null,
+    shipped: o.awb ? { awb: o.awb, courier: o.courier, status: o.shipStatus ? SHIP_STATUS_LABELS[o.shipStatus] ?? o.shipStatus : "Shipped", tone: o.shipStatus === "delivered" ? "green" : o.shipStatus && ["rto", "returned", "rto_transit"].includes(o.shipStatus) ? "red" : "blue" } : null,
     assignee: o.assignedTo != null ? nameOf.get(o.assignedTo) ?? "Former member" : null,
     log: (o.timeline ?? []).slice(-4).reverse() as OrderEvent[],
     brief: o.callBrief || null,

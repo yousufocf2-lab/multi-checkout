@@ -96,7 +96,7 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
   // Abandoned checkout calling: its own tabs and cards
   if ((sp.get("mode") === "abandoned" && modes.abandoned) || !modes.orders) {
     const abTab = [...ABANDON_TABS, "team"].includes(sp.get("tab") as AbandonTab) ? (sp.get("tab") as AbandonTab | "team") : "to_call";
-    const ab = await abandonBoard(store, abMe, abTab === "team" ? "all" : abTab, query);
+    const ab = await abandonBoard(store, abMe, abTab === "team" ? "all" : abTab, query, Number(sp.get("page")) || 1);
     return json({ mode: "abandoned" as const, modes, alerts, manager, capped: !isPrincipal(viewer), abTab, query, ab: abTab === "team" ? { ...ab, items: [] } : ab });
   }
   return json({ mode: "orders" as const, modes, alerts, capped: !isPrincipal(viewer), allStores: false, ...(await ordersPayload(store, me, manager, sp)) });
