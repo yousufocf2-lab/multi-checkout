@@ -4,14 +4,16 @@
 // Each person sees only the tabs that have something for them. A new due follow-up or an urgent delivery alert
 // rings once and shakes the bell; a new follow-up also opens the panel on that tab.
 import { Link } from "@remix-run/react";
+import { softPing } from "~/lib/soft-ping";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Icon } from "./Icons";
 import { WaiLogo } from "./Wai";
 
 type A = {
-  key: string; kind: "complaint" | "no_reply" | "asked" | "replied" | "not_sent" | "no_money" | "later_date" | "refused"; about: "ndr" | "rto" | "other";
+  key: string; kind: "complaint" | "no_reply" | "asked" | "replied" | "not_sent" | "no_money" | "later_date" | "refused" | "boy"; about: "ndr" | "rto" | "other";
   storeId: number; store: string; orderId: string; orderLink: string; name: string; customer: string; phone: string; city: string;
   said: string; text: string; summary?: string; at: string; chat: string | null; link: string; issueId?: number; ticket?: string[]; late?: boolean;
+  boy?: { phone?: string; shots: string[]; said?: string };
 };
 type Due = { id: string; kind?: "confirm" | "ofd"; name: string; customer: string; city: string; total: number; cod: boolean; followUpAt: string; note: string; items: string; link: string };
 type Tab = "follow" | "delivery";
@@ -25,6 +27,7 @@ const LOOK: Record<A["kind"], { label: string; dot: string; chip: string }> = {
   no_money: { label: "No money right now · no ticket", dot: "#7a5af8", chip: "bg-[#f4f3ff] text-[#5925dc]" },
   later_date: { label: "Wants delivery later · no ticket", dot: "#7a5af8", chip: "bg-[#f4f3ff] text-[#5925dc]" },
   refused: { label: "Customer wants to cancel · no ticket", dot: "#7a5af8", chip: "bg-[#f4f3ff] text-[#5925dc]" },
+  boy: { label: "Delivery boy number", dot: "#0e9384", chip: "bg-[#f0fdf9] text-[#107569]" },
 };
 const inr = (p: number) => "₹" + Math.round(p / 100).toLocaleString("en-IN");
 const ago = (iso: string) => {
@@ -40,21 +43,7 @@ const late = (iso: string) => {
 };
 const spaced = (p: string) => `${p.slice(0, 5)} ${p.slice(5)}`;
 
-function ding() {
-  try {
-    const Ctx = window.AudioContext ?? (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
-    const ctx = new Ctx();
-    [[880, 0], [1175, 0.12]].forEach(([f, t]) => {
-      const o = ctx.createOscillator(), g = ctx.createGain();
-      o.type = "sine"; o.frequency.value = f;
-      g.gain.setValueAtTime(0.0001, ctx.currentTime + t);
-      g.gain.exponentialRampToValueAtTime(0.14, ctx.currentTime + t + 0.02);
-      g.gain.exponentialRampToValueAtTime(0.0001, ctx.currentTime + t + 0.35);
-      o.connect(g).connect(ctx.destination); o.start(ctx.currentTime + t); o.stop(ctx.currentTime + t + 0.4);
-    });
-    setTimeout(() => void ctx.close(), 900);
-  } catch { /* sound blocked until the page is used */ }
-}
+const ding = softPing; // short, gentle (was a long tone)
 
 export function WaiAlerts({ followUps = true }: { followUps?: boolean }) {
   const [items, setItems] = useState<A[]>([]);
@@ -105,9 +94,9 @@ export function WaiAlerts({ followUps = true }: { followUps?: boolean }) {
 
   if (!total) return null;
 
-  const act = async (a: A, intent: "copied" | "done" | "seen" | "seen_flag") => {
+  const act = async (a: A, intent: "copied" | "done" | "seen" | "seen_flag" | "seen_boy") => {
     const fd = new FormData();
-    fd.set("intent", intent); fd.set("storeId", String(a.storeId)); fd.set("id", intent === "seen" || intent === "seen_flag" ? a.orderId : String(a.issueId ?? ""));
+    fd.set("intent", intent); fd.set("storeId", String(a.storeId)); fd.set("id", intent === "seen" || intent === "seen_flag" || intent === "seen_boy" ? a.orderId : String(a.issueId ?? ""));
     if (intent !== "copied") setItems((l) => l.filter((x) => x.key !== a.key));
     const r = await fetch("/api/wai-alerts", { method: "POST", body: fd, credentials: "same-origin" }).then((x) => x.json()).catch(() => null) as { ok?: string; error?: string } | null;
     if (r?.ok || r?.error) { setMsg(r.ok ?? r.error ?? null); setTimeout(() => setMsg(null), 3500); }
@@ -243,6 +232,21 @@ export function WaiAlerts({ followUps = true }: { followUps?: boolean }) {
                     {a.said && <p className="text-[12.5px] text-ink-soft">Courier marked: <b className="text-ink">{a.said}</b></p>}
                     <p className="mt-0.5 text-[12.5px]">{a.text}</p>
                     {a.summary && <p className="mt-1 rounded-lg bg-[#eff8ff] px-2.5 py-1.5 text-[12.5px] text-[#1e3a5f]">💬 {a.summary}</p>}
+                    {a.boy && (
+                      <div className="mt-2 rounded-lg bg-[#f0fdf9] px-2.5 py-2 text-[12.5px] text-[#0b4a43]">
+                        <p className="font-semibold">🛵 Delivery boy{a.boy.phone ? <>: <a href={`tel:${a.boy.phone}`} className="underline">{a.boy.phone}</a></> : ""}</p>
+                        {a.boy.said && <p className="mt-0.5">{a.boy.said}</p>}
+                        {a.boy.shots.length > 0 && (
+                          <div className="mt-1.5 flex flex-wrap gap-1.5">
+                            {a.boy.shots.map((u, i) => (
+                              <a key={u} href={u} target="_blank" rel="noreferrer" className="block h-16 w-16 overflow-hidden rounded-md ring-1 ring-black/10" title={`Screenshot ${i + 1}`}>
+                                <img src={u} alt={`Screenshot ${i + 1}`} className="h-full w-full object-cover" loading="lazy" />
+                              </a>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    )}
                     {a.ticket && a.ticket.length > 0 && (
                       <div className="mt-2 space-y-1.5">
                         <p className="text-[11px] font-semibold uppercase tracking-wide text-ink-faint">Courier ticket{a.ticket.length > 1 ? ` · ${a.ticket.length} parts` : ""}</p>
@@ -269,7 +273,7 @@ export function WaiAlerts({ followUps = true }: { followUps?: boolean }) {
                       {a.chat && <Link to={a.chat} onClick={() => setOpen(false)} className="btn-secondary h-8 px-3 text-[12px]">Open chat</Link>}
                       {a.kind === "complaint"
                         ? <button type="button" onClick={() => void act(a, "done")} className="btn-secondary h-8 px-3 text-[12px]">Solved</button>
-                        : <button type="button" onClick={() => void act(a, a.kind === "no_money" || a.kind === "later_date" || a.kind === "refused" ? "seen_flag" : "seen")} className="btn-secondary h-8 px-3 text-[12px]">Got it</button>}
+                        : <button type="button" onClick={() => void act(a, a.kind === "boy" ? "seen_boy" : a.kind === "no_money" || a.kind === "later_date" || a.kind === "refused" ? "seen_flag" : "seen")} className="btn-secondary h-8 px-3 text-[12px]">Got it</button>}
                     </div>
                   </li>
                 );

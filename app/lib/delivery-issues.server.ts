@@ -7,7 +7,7 @@
 // Not acted on within 30 working minutes (9 am – 7 pm): the store owner gets an alert too.
 // The customer is never told a name: only "hamare delivery manager".
 import { and, asc, desc, eq, inArray, isNull, lt, sql } from "drizzle-orm";
-import { db, deliveryIssues, orders, stores, teamMembers, type Store } from "~/db.server";
+import { db, deliveryIssues, orders, stores, teamMembers, waMessages, type Store } from "~/db.server";
 import { ofdCallersFor } from "./ofd-calls.server";
 import { sendReply } from "./inbox.server";
 import { pushToPeople } from "./push.server";
@@ -248,4 +248,41 @@ export function startIssueWatcher() {
   if (started) return;
   started = true;
   setInterval(() => void escalate().catch((e) => console.error("[delivery-issue] escalate", e instanceof Error ? e.message : e)), 5 * 60_000).unref?.();
+}
+
+/**
+ * Out for delivery: the customer gave Wai the delivery boy's number and / or sent a screenshot (of his call, SMS or
+ * the courier's message). Kept on the order and sent to the delivery manager, who sees it in the Wai alerts.
+ */
+export async function deliveryBoy(store: Store, conv: { id: number; phone: string }, input: { order?: string; phone?: string; screenshot?: boolean; said?: string }) {
+  const rows = (await db.select().from(orders).where(and(eq(orders.storeId, store.id), sql`right(regexp_replace(${orders.customer}->>'phone', '\\D', '', 'g'), 10) = ${digits(conv.phone)}`))
+    .orderBy(desc(orders.createdAt)).limit(6)).filter((o) => (o.awb || o.courierRef) && !o.deliveredAt && !o.cancelledAt && !["rto", "returned", "cancelled", "delivered"].includes(o.shipStatus ?? ""));
+  const n = String(input.order ?? "").replace(/[^0-9A-Za-z]/g, "");
+  const o = (n && rows.find((x) => (x.shopifyOrderName ?? "").replace(/[^0-9A-Za-z]/g, "") === n)) || rows.find((x) => atDoor(x)) || rows[0];
+  if (!o) return { error: "No order of this customer is with the courier right now." };
+  const raw = String(input.phone ?? "").replace(/\D/g, "").replace(/^(91|0)(?=\d{10}$)/, "");
+  const phone = /^\d{10}$/.test(raw) ? raw : undefined;
+  // Photos the customer sent in this chat in the last 3 hours
+  const shots = input.screenshot
+    ? (await db.select({ id: waMessages.id }).from(waMessages).where(and(eq(waMessages.conversationId, conv.id), eq(waMessages.direction, "in"),
+        sql`${waMessages.media}->>'type' = 'image'`, sql`${waMessages.createdAt} > now() - interval '3 hours'`)).orderBy(desc(waMessages.id)).limit(4)).map((m) => m.id)
+    : [];
+  if (!phone && !shots.length) return { error: "No 10-digit number and no photo found. Ask them to type the number or send the screenshot." };
+  const prev = o.deliveryBoy;
+  const merged = {
+    phone: phone ?? prev?.phone, shots: [...new Set([...(prev?.shots ?? []), ...shots])].slice(-6),
+    said: String(input.said ?? "").trim().slice(0, 200) || prev?.said, at: new Date().toISOString(), seen: false,
+  };
+  await db.update(orders).set({ deliveryBoy: merged }).where(eq(orders.id, o.id));
+  const name = o.shopifyOrderName ?? `#${o.id.slice(-6).toUpperCase()}`;
+  if (store.ownerId) {
+    const memberId = await deliveryManagerFor(store, o.ofdAssignedTo);
+    await pushToPeople(store.ownerId, memberId, {
+      title: `🛵 ${num(name)} · ${o.customer.city ?? ""} · Delivery boy ${merged.phone ? merged.phone : "screenshot"}`,
+      body: `${merged.phone ? `Delivery boy number: ${merged.phone}` : ""}${merged.phone && shots.length ? " · " : ""}${shots.length ? `${shots.length} screenshot` : ""}${merged.said ? ` · ${merged.said}` : ""}`.slice(0, 240),
+      link: "/dashboard/calls?mode=alerts", tag: `db${o.id}`,
+    }).catch(() => 0);
+  }
+  console.log(`[delivery-boy] store ${store.id} ${name}: ${merged.phone ?? "-"} · ${shots.length} shot(s)`);
+  return { ok: true, tell: "Thank them in one short line, e.g. 'Shukriya! Hamare delivery manager delivery boy se baat karke aapka parcel jaldi pahunchwa denge.' Never share any team member's name." };
 }

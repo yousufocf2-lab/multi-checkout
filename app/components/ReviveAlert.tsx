@@ -1,27 +1,14 @@
 // Red alert: a customer whose order was cancelled on a call wants it after all (Wai sent it back to this caller).
 // Opens just that customer's chat, where the caller can reply and bring the order back.
 import { Link, useLocation } from "@remix-run/react";
+import { softPing } from "~/lib/soft-ping";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Icon } from "~/components/Icons";
 
 type Item = { id: string; name: string; customer: string; city: string; total: number; items: string; message: string; at: string; link: string };
 const inr = (paise: number) => "₹" + Math.round(paise / 100).toLocaleString("en-IN");
 
-function siren() {
-  try {
-    const Ctx = window.AudioContext ?? (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
-    const ctx = new Ctx();
-    [0, 0.22, 0.44].forEach((t, i) => {
-      const o = ctx.createOscillator(), g = ctx.createGain();
-      o.type = "square"; o.frequency.value = i % 2 ? 660 : 990;
-      g.gain.setValueAtTime(0.0001, ctx.currentTime + t);
-      g.gain.exponentialRampToValueAtTime(0.12, ctx.currentTime + t + 0.02);
-      g.gain.exponentialRampToValueAtTime(0.0001, ctx.currentTime + t + 0.2);
-      o.connect(g).connect(ctx.destination); o.start(ctx.currentTime + t); o.stop(ctx.currentTime + t + 0.21);
-    });
-    setTimeout(() => void ctx.close(), 900);
-  } catch { /* sound blocked until the page is used */ }
-}
+const siren = softPing; // short, gentle (was a long tone)
 
 export function ReviveAlert() {
   const [items, setItems] = useState<Item[]>([]);

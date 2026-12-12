@@ -421,7 +421,7 @@ export default function DashboardLayout() {
           {viewer.role === "owner" && <InstallAppBanner />}
           <AppUpdateBar />
           {viewer.role === "owner" && viewer.isMember && <TeamBar />}
-          {viewer.role === "owner" && <LiveAlerts />}
+          {(viewer.role === "owner" || (viewer.role === "admin" && !viewer.isTeam)) && <LiveAlerts />}
           {viewer.role === "owner" && <AppPush />}
           <PullToRefresh />
           <Outlet />

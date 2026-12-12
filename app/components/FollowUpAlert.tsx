@@ -1,6 +1,7 @@
 // Yellow, nudging reminder when a follow-up call is due (order confirmation or delivery-day calls). One order at a time (the oldest due first); calling or
 // copying the number from it is a call attempt and brings up the next one. Shows on every dashboard page.
 import { Link } from "@remix-run/react";
+import { softPing } from "~/lib/soft-ping";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Icon } from "~/components/Icons";
 
@@ -17,22 +18,7 @@ function late(iso: string, now: number) {
 }
 const spaced = (p: string) => `${p.slice(0, 5)} ${p.slice(5)}`;
 
-function beep() {
-  try {
-    const Ctx = window.AudioContext ?? (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
-    const ctx = new Ctx();
-    [0, 0.18].forEach((t, i) => {
-      const o = ctx.createOscillator(), g = ctx.createGain();
-      o.frequency.value = i ? 1046 : 784;
-      g.gain.setValueAtTime(0.0001, ctx.currentTime + t);
-      g.gain.exponentialRampToValueAtTime(0.18, ctx.currentTime + t + 0.02);
-      g.gain.exponentialRampToValueAtTime(0.0001, ctx.currentTime + t + 0.16);
-      o.connect(g).connect(ctx.destination);
-      o.start(ctx.currentTime + t); o.stop(ctx.currentTime + t + 0.17);
-    });
-    setTimeout(() => void ctx.close(), 600);
-  } catch { /* sound blocked until the page is used; the card still shows */ }
-}
+const beep = softPing; // short, gentle (was a long tone)
 
 export function FollowUpAlert() {
   const [items, setItems] = useState<Due[]>([]);

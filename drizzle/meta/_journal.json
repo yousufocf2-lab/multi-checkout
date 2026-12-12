@@ -932,6 +932,13 @@
       "when": 1799096400000,
       "tag": "0132_open_calls_to_ziya",
       "breakpoints": true
+    },
+    {
+      "idx": 133,
+      "version": "7",
+      "when": 1799182800000,
+      "tag": "0133_delivery_boy",
+      "breakpoints": true
     }
   ]
 }

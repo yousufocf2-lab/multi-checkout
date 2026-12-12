@@ -1,5 +1,6 @@
 // Red alert on every dashboard page when a parcel the courier marked Delivered changes to something else (usually RTO).
 import { Link } from "@remix-run/react";
+import { softPing } from "~/lib/soft-ping";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Icon } from "./Icons";
 
@@ -7,21 +8,7 @@ type F = { id: string; name: string; customer: string; city: string; total: numb
 const inr = (p: number) => "₹" + Math.round(p / 100).toLocaleString("en-IN");
 const when = (iso: string) => new Date(iso).toLocaleString("en-IN", { timeZone: "Asia/Kolkata", day: "numeric", month: "short", hour: "numeric", minute: "2-digit" });
 
-function chime() {
-  try {
-    const Ctx = window.AudioContext ?? (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
-    const ctx = new Ctx();
-    [0, 0.2, 0.4].forEach((t) => {
-      const o = ctx.createOscillator(), g = ctx.createGain();
-      o.frequency.value = 660;
-      g.gain.setValueAtTime(0.0001, ctx.currentTime + t);
-      g.gain.exponentialRampToValueAtTime(0.16, ctx.currentTime + t + 0.02);
-      g.gain.exponentialRampToValueAtTime(0.0001, ctx.currentTime + t + 0.15);
-      o.connect(g).connect(ctx.destination); o.start(ctx.currentTime + t); o.stop(ctx.currentTime + t + 0.16);
-    });
-    setTimeout(() => void ctx.close(), 800);
-  } catch { /* sound blocked until the page is used */ }
-}
+const chime = softPing; // short, gentle (was a long tone)
 
 export function FlipAlert() {
   const [items, setItems] = useState<F[]>([]);

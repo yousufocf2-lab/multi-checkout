@@ -11,6 +11,6 @@ export async function loader({ request }: LoaderFunctionArgs) {
   const delSince = Number.isFinite(d) && d > 0 ? new Date(d) : undefined;
   const items = await liveEvents(viewer, since, delSince).catch((e) => { console.error("[live]", e instanceof Error ? e.message : e); return []; });
   // who: whose deliveries these are (the browser keeps a "last celebrated" mark per login)
-  const who = viewer.role === "owner" ? `${viewer.userId}:${viewer.member?.id ?? 0}` : "admin";
+  const who = viewer.role === "owner" ? `${viewer.userId}:${viewer.member?.id ?? 0}` : viewer.staff ? `staff:${viewer.staff.id}` : "admin";
   return json({ now: Date.now(), who, items }, { headers: { "Cache-Control": "no-store" } });
 }

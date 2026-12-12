@@ -157,7 +157,7 @@ public class MainActivity extends BridgeActivity {
             { "o_sale", "New order · Sale", "order_sale" }, { "d_ding", "Delivered · Order ding", "delivered_ding" }, { "a_emergency", "Alert · Emergency", "alert_emergency" },
             { "o_chime", "New order · Chime", "order_chime" }, { "o_pop", "New order · Pop", "order_pop" }, { "o_bell", "New order · Desk bell", "order_bell" },
             { "d_coins", "Delivered · Coins", "delivered_coins" }, { "d_kaching", "Delivered · Ka-ching", "delivered_kaching" }, { "d_celebrate", "Delivered · Celebrate", "delivered_celebrate" },
-            { "a_siren", "Alert · Siren", "alert_siren" }, { "a_alarm", "Alert · Alarm", "alert_alarm" }, { "a_horn", "Alert · Two-tone", "alert_horn" },
+            { "a_siren", "Alert · Siren", "alert_siren" }, { "a_alarm", "Alert · Alarm", "alert_alarm" }, { "a_horn", "Alert · Two-tone", "alert_horn" }, { "a_soft", "Alert · Soft ping", "alert_soft" },
         };
         for (String[] c : list) {
             NotificationChannel ch = new NotificationChannel(c[0], c[1], NotificationManager.IMPORTANCE_HIGH);

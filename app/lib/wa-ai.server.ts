@@ -20,7 +20,7 @@ import { requestAddressChange } from "./address-request.server";
 import { abandonedFor, missingFields, placeAbandonedForWai, saveCheckoutDetails } from "./cart-whatsapp.server";
 import { waiOwnerRules } from "./inbox-rules.server";
 import { lessonsPrompt } from "./wai-lessons.server";
-import { reportDeliveryIssue, deliveryNote, refuseParcel } from "./delivery-issues.server";
+import { reportDeliveryIssue, deliveryBoy, deliveryNote, refuseParcel } from "./delivery-issues.server";
 import { waImageUrl } from "./wa-img";
 import { WA_SLOTS, type WaMediaItem } from "./wa-media";
 import { chargeUsage } from "./wallet.server";
@@ -183,6 +183,16 @@ const TOOLS = [
       order: { type: "string", description: "Order number from THIS CUSTOMER'S ORDERS (optional if only one is with the courier)" },
       said: { type: "string", description: "What they said, one short line in Hinglish" },
     }, required: ["said"] },
+  },
+  {
+    name: "delivery_boy",
+    description: "An order OUT FOR DELIVERY (or failed delivery): the customer typed the delivery boy's mobile number and/or sent a screenshot of his call, SMS or the courier's message. Saves it on the order for the delivery manager (with the photo).",
+    input_schema: { type: "object", properties: {
+      order: { type: "string", description: "Order number from THIS CUSTOMER'S ORDERS (optional if only one is out for delivery)" },
+      phone: { type: "string", description: "The delivery boy's 10-digit mobile number, if they typed one" },
+      screenshot: { type: "boolean", description: "true when they sent a photo / screenshot just now" },
+      said: { type: "string", description: "Anything else they said about the delivery boy, one short line in Hinglish (optional)" },
+    } },
   },
   {
     name: "delivery_note",
@@ -484,6 +494,7 @@ async function newOrderStatus(store: Store, phone: string) {
 
 /** The owner's lines for getting a parcel with the courier delivered (no money right now / wants it much later). */
 const DELIVERY_PUSH = `- GETTING A PARCEL DELIVERED (an order already with the courier). Try your very best, warmly and politely, to get it delivered; never rude, never threaten, never invent anything.
+  • OUT FOR DELIVERY TODAY (status out for delivery): in your first reply about that order (whatever they wrote), also ask once, politely, for the delivery boy's number, e.g. "Sir, kya delivery partner ka call ya SMS aaya hai? Unka mobile number bhej dijiye, ya call/SMS ka screenshot bhej dijiye, taaki hamare delivery manager unse baat karke aapka parcel jaldi pahunchwa sakein." Ask only once per chat. When they type a number, call delivery_boy with phone. When they send a photo / screenshot (you see a 📷 message), call delivery_boy with screenshot true (and the number too if one is written). Never share the delivery boy's number back, never say a team member's name.
   • "Paise nahi hain / abhi nahi le sakta / baad mein lunga": call delivery_note (kind no_money) once, NOT delivery_issue (no ticket). Then explain very lovingly, in your own words, like: "Sir, itni sasti deal is ghadi par aage milna mushkil hai. Pichhle 3 saal se har saal iska daam badha hai, aur abhi bonus ye hai ki jo ghadi market mein lagbhag ₹3,150 ki milti hai wo aapko yahan sirf ₹1,899 mein mil rahi hai (4GB wali jo market mein lagbhag ₹2,899 ki hai, wo sirf ₹1,699 mein). Main chahunga ki aap ye mauka na jaane dein: abhi kisi dost ya rishtedaar se lekar parcel receive kar lijiye, aur jab aapke paas paise aa jayein tab unhe lauta dijiyega. Dobara order karne par yahi rate milega, iski guarantee nahi hai. Aap chahein to try kar sakte hain, baaki aapki marzi." Use the market prices only for the CiberModa watch (the price they pay comes from ORDERS / PRODUCTS); for any other product leave the market-price part out. Never say a fixed date for a price rise, and never say the price will surely go up.
   • They want it delivered MORE THAN 3 DAYS from today (e.g. today is 10 Dec and they say 14 Dec): call delivery_note (kind later_date, with the date) once, NOT delivery_issue. Then explain politely: "Sir, hum aapka parcel courier ke paas zyada se zyada 3 din hi rukwa sakte hain, usse zyada nahi; warna majbooran ye wapas (RTO) chala jayega aur aap itni achhi aur sasti deal kho denge. Dobara order karne par yahi price milega iski guarantee nahi hai." Ask them to take it within the next 3 days (a friend or family member can receive it). If they agree to a day within 3 days, call delivery_issue (kind reschedule) with that day.
   • If they still say no after you have tried twice with different reasons, stop pushing: thank them politely and leave it ("theek hai sir, aapki marzi").
@@ -889,6 +900,8 @@ THEIR EARLIER ORDER ${cAsk.order} WAS CANCELLED ON A CALL, and they have ordered
           res = await refuseParcel(store, conv, c.input as never);
         } else if (c.name === "delivery_note") {
           res = await deliveryNote(store, conv, c.input as never);
+        } else if (c.name === "delivery_boy") {
+          res = await deliveryBoy(store, conv, c.input as never);
         } else if (c.name === "cancel_order") {
           res = await cancelForCustomer(store, conv.phone, String(c.input.order ?? ""), String(c.input.reason ?? ""));
         } else if (c.name === "place_abandoned_order") {
@@ -986,6 +999,10 @@ export async function previewWaAi(store: Store, history: { role: "user" | "assis
       if (c.name === "refuse_parcel") {
         actions.push(`Would note that the customer still wants to cancel the shipped order: ${String(c.input.said ?? "")}`);
         return { type: "tool_result", tool_use_id: c.id, content: JSON.stringify({ ok: true, tell: "Say politely: 'Theek hai sir, aapki baat note kar li gayi hai.'" }) };
+      }
+      if (c.name === "delivery_boy") {
+        actions.push(`Would save the delivery boy's ${c.input.phone ? `number ${String(c.input.phone)}` : ""}${c.input.screenshot ? " screenshot" : ""} for the delivery manager`);
+        return { type: "tool_result", tool_use_id: c.id, content: JSON.stringify({ ok: true, tell: "Thank them in one short line." }) };
       }
       if (c.name === "delivery_note") {
         actions.push(`Would alert the delivery manager (no ticket): ${String(c.input.kind ?? "")} · ${String(c.input.said ?? "")}`);
