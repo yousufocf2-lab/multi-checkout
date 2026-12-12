@@ -10,6 +10,12 @@ export const meta: MetaFunction = () => [{ title: "Team attendance · Growpefy" 
 
 async function owner(request: Request) {
   const v = await requireViewer(request);
+  // Super admin: a store owner's team, from ?owner= (the store selected in the menu)
+  if (v.role === "admin") {
+    const id = Number(new URL(request.url).searchParams.get("owner"));
+    if (!id) throw new Response("Not found", { status: 404 });
+    return { ownerId: id, by: v.name, isOwner: true };
+  }
   if (v.role !== "owner") throw new Response("Not found", { status: 404 });
   return { ownerId: v.userId, by: v.member?.name ?? v.name, isOwner: !v.member };
 }

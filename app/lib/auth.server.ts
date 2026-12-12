@@ -26,7 +26,14 @@ const isIdle = (seen: number | undefined) => IDLE_MS > 0 && (!seen || Date.now()
 
 let storage: ReturnType<typeof createCookieSessionStorage<SessionData>> | null = null;
 /** The phone app keeps its login for 30 days (renewed on use), like other apps; browsers keep a session cookie. */
-const keepFor = (request: Request) => (/GrowpefyApp/.test(request.headers.get("user-agent") ?? "") ? { maxAge: 30 * 86400 } : undefined);
+const keepFor = (request: Request) => {
+  const ua = request.headers.get("user-agent") ?? "";
+  if (/GrowpefyApp/.test(ua)) return { maxAge: 30 * 86400 };
+  // Phone browsers throw a browser-session cookie away when the tab is reloaded from memory or the app is switched,
+  // which logged people out on refresh: on phones the login lasts 7 days (renewed on use)
+  if (/Android|iPhone|iPad|iPod|Mobile/i.test(ua)) return { maxAge: 7 * 86400 };
+  return undefined;
+};
 
 function getStorage() {
   storage ??= createCookieSessionStorage<SessionData>({

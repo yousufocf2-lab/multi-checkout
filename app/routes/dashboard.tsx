@@ -102,8 +102,9 @@ export async function loader({ request }: LoaderFunctionArgs) {
   const sel = list.find((s) => s.id === selected) ?? (list.length === 1 ? list[0] : null);
   const inboxUnread = sel && ownConnected(sel.waOwn) && can(viewer, "inbox") ? await unreadCount(sel.id).catch(() => 0) : 0;
   // Leave requests waiting for the owner (or a manager with team access): a badge on Team attendance
-  const leavesPending = viewer.role === "owner" && can(viewer, "team")
-    ? await db.select({ n: sql<number>`count(*)::int` }).from(teamLeaves).where(and(eq(teamLeaves.ownerId, viewer.userId), eq(teamLeaves.status, "pending"))).then((r) => r[0]?.n ?? 0).catch(() => 0)
+  const leaveOwner = viewer.role === "owner" && can(viewer, "team") ? viewer.userId : viewer.role === "admin" ? sel?.ownerId ?? null : null;
+  const leavesPending = leaveOwner
+    ? await db.select({ n: sql<number>`count(*)::int` }).from(teamLeaves).where(and(eq(teamLeaves.ownerId, leaveOwner), eq(teamLeaves.status, "pending"))).then((r) => r[0]?.n ?? 0).catch(() => 0)
     : 0;
   // Questions Wai (as the founder's digital avatar) passed on: the super admin sees a bar until they're answered
   const superAdmin = admin && !viewer.staff;
@@ -209,7 +210,7 @@ export default function DashboardLayout() {
     ] },
     { label: "Inbox", to: storeHref("inbox"), icon: "inbox", match: /\/inbox$|next=inbox/, show: ownWa && may("inbox"), badge: inboxUnread || undefined },
     { label: "Team performance", to: storeHref("team-report"), icon: "users", match: /\/team-report$|next=team-report\b/, show: may("team") || may("analytics") },
-    { label: "Team attendance", to: "/dashboard/attendance", icon: "clock", show: !isAdmin && may("team"), badge: leavesPending || undefined },
+    { label: "Team attendance", to: isAdmin ? `/dashboard/attendance?owner=${focus?.ownerId ?? ""}` : "/dashboard/attendance", icon: "clock", show: isAdmin ? Boolean(focus?.ownerId) : may("team"), badge: leavesPending || undefined },
     { label: "Call logs", to: storeHref("call-logs"), icon: "phone", match: /\/call-logs$|next=call-logs\b/, show: may("team") || may("analytics") },
     { label: "Analytics", to: storeHref("live"), icon: "chart", match: /\/(live|funnel|diagnostics)$|next=(live|funnel|diagnostics)\b/, show: may("analytics"), children: [
       { label: "Live view", to: storeHref("live"), match: /\/live$|next=live\b/, show: true },
