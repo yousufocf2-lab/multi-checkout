@@ -4,6 +4,12 @@
 import { useEffect } from "react";
 
 const MARK = "gp:tab";
+// Every open dashboard tab writes this every few seconds. A tab opened within a minute of the last beat is a reload
+// (or a tab the browser threw away and brought back), not a fresh start after closing everything: no logout then.
+const BEAT = "gp:tab-beat";
+const BEAT_GRACE = 60_000;
+const beat = () => { try { localStorage.setItem(BEAT, String(Date.now())); } catch { /* storage off */ } };
+const recentBeat = () => { try { return Date.now() - Number(localStorage.getItem(BEAT) || 0) < BEAT_GRACE; } catch { return true; } };
 const CHANNEL = "gp-admin-tabs";
 
 /** Called on the login / signup pages: the tab that logs in is a live admin tab. */
@@ -23,7 +29,14 @@ export function TabSession() {
     ch.onmessage = (e) => { if (e.data === "anyone?") ch.postMessage("here"); };
     let has = false;
     try { has = sessionStorage.getItem(MARK) === "1"; } catch { has = true; }
-    if (has) return () => ch.close();
+    const reload = recentBeat(); // read before this tab beats
+    if (!has && reload) { markTabLoggedIn(); has = true; }
+    const iv = window.setInterval(beat, 5_000);
+    beat();
+    const bye = () => beat();
+    window.addEventListener("pagehide", bye);
+    const off = () => { window.clearInterval(iv); window.removeEventListener("pagehide", bye); };
+    if (has) return () => { off(); ch.close(); };
     let answered = false;
     const listen = (e: MessageEvent) => { if (e.data === "here") answered = true; };
     ch.addEventListener("message", listen);
@@ -34,7 +47,7 @@ export function TabSession() {
       fetch("/logout", { method: "POST", body: new URLSearchParams({ reason: "closed" }), credentials: "same-origin" })
         .finally(() => { window.location.replace(`/login?closed=1&next=${encodeURIComponent(location.pathname + location.search)}`); });
     }, 600);
-    return () => { window.clearTimeout(t); ch.close(); };
+    return () => { window.clearTimeout(t); off(); ch.close(); };
   }, []);
   return null;
 }

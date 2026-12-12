@@ -145,6 +145,11 @@ export async function requireViewer(request: Request) {
     const to = new URL(request.url);
     const s = await getStorage().getSession(request.headers.get("Cookie"));
     const expired = (s.get("admin") || s.get("uid") || s.get("tid")) ? "expired=1&" : "";
+    // Diagnostics for "logged out on reload" reports: was a login cookie sent at all?
+    if (request.method === "GET" && !to.pathname.startsWith("/api/")) {
+      const names = (request.headers.get("Cookie") ?? "").split(";").map((c) => c.trim().split("=")[0]).filter(Boolean);
+      console.log(`[auth] no login on ${to.pathname} · cookie=${names.includes("__cx_session") ? "sent-but-invalid" : "missing"} · ua=${(request.headers.get("user-agent") ?? "").slice(0, 140)}`);
+    }
     throw redirect(`/login?${expired}next=${encodeURIComponent(to.pathname + to.search)}`);
   }
   if (memberBlocked(v, request)) throw new Response("You don't have access to this page. Ask your admin to give you access.", { status: 403 });
@@ -336,6 +341,7 @@ export async function loginStamp(request: Request) {
 }
 
 export async function endSession(request: Request, reason?: string) {
+  console.log(`[auth] logout reason=${reason || "button"} · ua=${(request.headers.get("user-agent") ?? "").slice(0, 140)}`);
   const st = getStorage();
   const s = await st.getSession(request.headers.get("Cookie"));
   return redirect(reason === "idle" ? "/login?expired=1" : reason === "closed" ? "/login?closed=1" : "/login", { headers: [["Set-Cookie", await st.destroySession(s)], ["Set-Cookie", await clearUnlocksHeader()]] });
