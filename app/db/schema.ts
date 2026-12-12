@@ -2174,3 +2174,111 @@ export const siteBotChats = pgTable(
   (t) => [index("site_bot_chats_store_idx").on(t.storeId, t.updatedAt)],
 );
 export type SiteBotChat = typeof siteBotChats.$inferSelect;
+
+// ---------- Stock (owner level, shared by all the owner's stores) ----------
+// An item is the owner's own product name (e.g. "CiberModa Watch"); models are the manufacturer's models behind it
+// (T500, S8 Pro…), which change over time. Each purchase brings lots (model × qty × rate) and one courier charge shared
+// per piece. Pieces go out oldest first, but RTO pieces back at the warehouse go first of all.
+export type PackStyle = "box" | "panni";
+export type ReturnCondition = "ok" | "outer_damaged" | "inner_damaged" | "product_damaged" | "stolen";
+export type PackKey = "label" | "outer_box" | "inner_box" | "heat_panni" | "meesho_panni";
+
+export const stockItems = pgTable("stock_items", {
+  id: serial("id").primaryKey(),
+  ownerId: integer("owner_id").notNull(),
+  name: text("name").notNull(),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+}, (t) => [index("stock_items_owner_idx").on(t.ownerId)]);
+
+export const stockModels = pgTable("stock_models", {
+  id: serial("id").primaryKey(),
+  itemId: integer("item_id").notNull().references(() => stockItems.id, { onDelete: "cascade" }),
+  name: text("name").notNull(),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
+/** Which store products are this stock item (an order line of one of them takes a piece). */
+export const stockLinks = pgTable("stock_links", {
+  id: serial("id").primaryKey(),
+  itemId: integer("item_id").notNull().references(() => stockItems.id, { onDelete: "cascade" }),
+  storeId: integer("store_id").notNull(),
+  catalogItemId: integer("catalog_item_id").notNull(),
+}, (t) => [uniqueIndex("stock_links_uq").on(t.storeId, t.catalogItemId)]);
+
+export const stockPurchases = pgTable("stock_purchases", {
+  id: serial("id").primaryKey(),
+  ownerId: integer("owner_id").notNull(),
+  receivedOn: date("received_on", { mode: "string" }).notNull(),
+  courierPaise: integer("courier_paise").notNull().default(0),
+  note: text("note"),
+  createdBy: text("created_by"),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+}, (t) => [index("stock_purchases_owner_idx").on(t.ownerId, t.receivedOn)]);
+
+export const stockLots = pgTable("stock_lots", {
+  id: serial("id").primaryKey(),
+  purchaseId: integer("purchase_id").notNull().references(() => stockPurchases.id, { onDelete: "cascade" }),
+  ownerId: integer("owner_id").notNull(),
+  itemId: integer("item_id").notNull(),
+  modelId: integer("model_id").notNull(),
+  qty: integer("qty").notNull(),
+  unitPaise: integer("unit_paise").notNull(),
+  courierEachPaise: integer("courier_each_paise").notNull().default(0),
+}, (t) => [index("stock_lots_owner_idx").on(t.ownerId)]);
+
+/** Packing material rates from a date (label ₹0.40, outer box ₹12.5 …). */
+export const stockPackRates = pgTable("stock_pack_rates", {
+  id: serial("id").primaryKey(),
+  ownerId: integer("owner_id").notNull(),
+  key: text("key").$type<PackKey>().notNull(),
+  paise: integer("paise").notNull(),
+  fromDate: date("from_date", { mode: "string" }).notNull(),
+  createdBy: text("created_by"),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+}, (t) => [index("stock_pack_rates_owner_idx").on(t.ownerId, t.key, t.fromDate)]);
+
+/** How new pieces are packed from a date: box (inner box + heat panni + outer box) or panni (inner box + heat panni + Meesho panni). */
+export const stockPackStyles = pgTable("stock_pack_styles", {
+  id: serial("id").primaryKey(),
+  ownerId: integer("owner_id").notNull(),
+  style: text("style").$type<PackStyle>().notNull(),
+  fromDate: date("from_date", { mode: "string" }).notNull(),
+  createdBy: text("created_by"),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
+/** One piece sent out with an order. source: lot (new stock), return (an RTO piece sent again), short (no stock entered), skip (order has no stock items). */
+export const stockMoves = pgTable("stock_moves", {
+  id: serial("id").primaryKey(),
+  ownerId: integer("owner_id").notNull(),
+  orderId: text("order_id").notNull(),
+  storeId: integer("store_id").notNull(),
+  itemId: integer("item_id").notNull(),
+  modelId: integer("model_id"),
+  source: text("source").$type<"lot" | "return" | "short" | "skip">().notNull(),
+  lotId: integer("lot_id"),
+  returnId: integer("return_id"),
+  productPaise: integer("product_paise"),
+  packPaise: integer("pack_paise").notNull().default(0),
+  packStyle: text("pack_style").$type<PackStyle>(),
+  at: timestamp("at", { withTimezone: true }).notNull().defaultNow(),
+}, (t) => [index("stock_moves_order_idx").on(t.orderId), index("stock_moves_owner_idx").on(t.ownerId, t.at), index("stock_moves_lot_idx").on(t.lotId)]);
+
+/** A piece back from RTO, checked by the stock manager. Usable ones go out again first. */
+export const stockReturns = pgTable("stock_returns", {
+  id: serial("id").primaryKey(),
+  ownerId: integer("owner_id").notNull(),
+  moveId: integer("move_id").notNull(),
+  orderId: text("order_id").notNull(),
+  storeId: integer("store_id").notNull(),
+  itemId: integer("item_id").notNull(),
+  modelId: integer("model_id"),
+  productPaise: integer("product_paise"),
+  packStyle: text("pack_style").$type<PackStyle>(),
+  condition: text("condition").$type<ReturnCondition>().notNull(),
+  repackStyle: text("repack_style").$type<PackStyle>(),
+  repackPaise: integer("repack_paise").notNull().default(0),
+  receivedAt: timestamp("received_at", { withTimezone: true }).notNull().defaultNow(),
+  receivedBy: text("received_by"),
+  usedMoveId: integer("used_move_id"),
+}, (t) => [uniqueIndex("stock_returns_move_uq").on(t.moveId), index("stock_returns_owner_idx").on(t.ownerId, t.receivedAt)]);

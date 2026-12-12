@@ -25,6 +25,7 @@ export const OWNER_PERMS: (Perm & { group: "Sell" | "Grow" | "Manage" })[] = [
   { id: "confirm", label: "Order confirmation (calling)", description: "Gets new orders in turn to call the customer: confirm, follow up or cancel, fix the address and add notes. Sees mobile numbers only of their own orders.", group: "Sell" },
   { id: "abandoned_calls", label: "Abandoned checkout calling", description: "Gets abandoned checkouts in turn to call the customer: fill in missing details, change the cart and price, and place the order. Sees only real abandoned checkouts, and mobile numbers only of their own.", group: "Sell" },
   { id: "ofd_calls", label: "Out for delivery calling", description: "Gets parcels that are out for delivery in turn to call the customer: mark Ready, Follow-up or Denied, and ask the courier to re-attempt failed deliveries (NDR). Sees mobile numbers only of their own parcels.", group: "Sell" },
+  { id: "stock", label: "Stock", description: "Stock of your own products: new stock coming in, packing rates, and checking RTO parcels that come back (good, box damaged, product damaged or stolen).", group: "Sell" },
   { id: "rto", label: "Shipping", description: "Shipping rates, couriers, shipments, failed shipping, remittance, RTO Shield and RTO suite.", group: "Sell" },
   { id: "ads", label: "Marketing & ads", description: "Meta and Google ad reports, profit share.", group: "Grow" },
   { id: "offers", label: "Discounts & offers", description: "Discounts, coupons, bank offers and free gifts.", group: "Grow" },
@@ -61,6 +62,7 @@ export const OWNER_ROLES: OwnerRole[] = [
   { id: "caller", label: "Order confirmation (calling)", group: "Store", description: "Calls customers to confirm new orders. Orders are shared out in turn between everyone with this role.", perms: ["confirm"] },
   { id: "abandoned", label: "Abandoned checkout calling", group: "Store", description: "Calls customers who left the checkout, fixes the cart and places their order. Checkouts are shared out in turn.", perms: ["abandoned_calls"] },
   { id: "ofd", label: "Out for delivery calling", group: "Store", description: "Calls customers on delivery day: Ready, Follow-up or Denied, and re-attempts failed deliveries. Parcels are shared out in turn.", perms: ["ofd_calls"] },
+  { id: "stock", label: "Stock manager", group: "Store", description: "Enters new stock, checks every RTO parcel that comes back and keeps the packing rates up to date.", perms: ["stock"] },
   { id: "support", label: "Customer support", group: "Store", description: "Answers customers and looks up their orders.", perms: ["orders", "inbox"] },
   { id: "marketing", label: "Marketer", group: "Store", description: "Ads, discounts and the numbers behind them.", perms: ["ads", "offers", "analytics", "orders"] },
   { id: "merchandiser", label: "Merchandiser", group: "Store", description: "Adds products, prices and stock, runs product offers.", perms: ["products", "offers"] },
@@ -113,6 +115,7 @@ function needFor(scope: Scope, path: string): Need {
   if (p.startsWith("/dashboard/my-pay")) return "open"; // own pay, breaks and leave
   if (p === "/dashboard/app-settings") return "open"; // own notification sounds
   if (p === "/dashboard/attendance") return "team";
+  if (p === "/dashboard/stock") return "stock";
   if (p === "/dashboard/ads" || p === "/dashboard/compare") return "ads";
   if (p.startsWith("/dashboard/wallet/")) return "billing";
   if (store) return store[2] ? STORE_SECTION[store[2]] ?? null : "open";

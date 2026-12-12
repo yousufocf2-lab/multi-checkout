@@ -11,6 +11,7 @@ import { ratesFor } from "./wallet.server";
 import { accountFor } from "./subscription-billing.server";
 import { planById } from "./plans";
 import { incentives, istDay, orderProductCost, packingCost, productCosts, salaryBook, salaryFor, MONTHLY_RULES } from "./costs.server";
+import { stockCostsFor } from "./stock.server";
 import { addDays, type Range } from "./dates";
 import { fetchSpend } from "./meta.server";
 import { codAmount } from "./store-fulfil.server";
@@ -185,7 +186,12 @@ export async function pnl(store: Store, range: Range, opts: { all?: boolean; exc
   }
   for (const p of perSet.values()) p.fresh = p.n - p.repacks;
   const packOf = (id: string) => { const o = orderPack.get(id); if (!o) return 0; const p = o.set ? perSet.get(o.set) : undefined; return Math.max(0, o.full - (p && p.n ? p.saving / p.n : 0)); };
-  const packTotal = Math.round(shipped.reduce((a, o) => a + packOf(o.id), 0));
+  // Stock: orders whose pieces came from the stock book use those pieces' real cost and packing; stolen / damaged
+  // RTO pieces marked in the range are a loss
+  const stock = await stockCostsFor(store.id, store.ownerId ?? null, shipped.map((o) => o.id), from, to).catch((e) => { console.error("[pnl] stock", e); return null; });
+  const legacyPackOf = packOf;
+  const packOfOrder = (id: string) => { const x = stock?.per.get(id); return x ? x.pack : legacyPackOf(id); };
+  const packTotal = Math.round(shipped.reduce((a, o) => a + packOfOrder(o.id), 0));
   const pack = { total: packTotal, fresh: [...perSet.values()].reduce((a, p) => a + p.fresh, 0), repacks: [...perSet.values()].reduce((a, p) => a + p.repacks, 0) };
   const packEach = n ? pack.total / n : 0;
   const adsEach = n ? adsPaise / n : 0, salaryEach = n ? (salaryPaise + incentivePaise) / n : 0;
@@ -196,13 +202,14 @@ export async function pnl(store: Store, range: Range, opts: { all?: boolean; exc
     const value = isDel ? (o.method === "prepaid" ? (o.amountPaid ?? o.total) : o.total) : 0; // COD: cash at the door + any advance paid online
     const ship = isRto ? o.rtoCost : o.shipCost;
     // Product cost only once it's delivered (RTO stock comes back), at the cost on the order's date
-    const pc = isDel ? orderProductCost(o.items, istDay(o.createdAt), cost) : { paise: 0, missing: 0 };
+    const sx = stock?.per.get(o.id);
+    const pc = !isDel ? { paise: 0, missing: 0 } : sx && sx.product != null ? { paise: sx.product, missing: 0 } : orderProductCost(o.items, istDay(o.createdAt), cost);
     if (ship == null) missing++;
     if (pc.missing) noCost++;
     revenue += value; shipping += ship ?? 0; productPaise += pc.paise;
     if (isRto) { rto++; rtoLoss += ship ?? 0; }
     if (isDel) delivered++;
-    const packing = packOf(o.id);
+    const packing = packOfOrder(o.id);
     const total = Math.round(adsEach + salaryEach + packing + (ship ?? 0) + pc.paise);
     return {
       id: o.id, name: o.name ?? `#${o.id.slice(-6).toUpperCase()}`, status: o.ship, method: o.method === "prepaid" ? "Prepaid" : "COD",
@@ -212,11 +219,14 @@ export async function pnl(store: Store, range: Range, opts: { all?: boolean; exc
       at: o.shippedAt?.toISOString() ?? null,
     };
   }).sort((a, b) => (b.at ?? "").localeCompare(a.at ?? ""));
+  const stockLoss = stock?.loss ?? 0;
+  productPaise += stockLoss;
   const costs = adsPaise + shipping + pack.total + salaryPaise + incentivePaise + productPaise + gp.total;
   const nameOf = new Map(team.list.map((m) => [m.id, m.name]));
   return {
     shipped: n, delivered, rto, inTransit: n - delivered - rto, days,
     revenue, ads: adsPaise, shipping, rtoLoss, growpefy: gp, packing: pack.total, salaries: salaryPaise, incentives: incentivePaise, product: productPaise, profit: revenue - costs, teamPay,
+    stockLoss, stockLossPieces: stock?.lossPieces ?? 0,
     perShipped: { ads: Math.round(adsEach), salary: Math.round(salaryEach), packing: Math.round(packEach), shipping: n ? Math.round(shipping / n) : 0 },
     pack: { ...pack, sets },
     adsError: store.metaAdAccountId ? spend?.error ?? null : "Connect Meta ads to include ad spend.",

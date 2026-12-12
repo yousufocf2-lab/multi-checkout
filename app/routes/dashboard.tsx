@@ -214,6 +214,7 @@ export default function DashboardLayout() {
     { label: "Inbox", to: storeHref("inbox"), icon: "inbox", match: /\/inbox$|next=inbox/, show: ownWa && may("inbox"), badge: inboxUnread || undefined },
     { label: "Team performance", to: storeHref("team-report"), icon: "users", match: /\/team-report$|next=team-report\b/, show: may("team") || may("analytics") },
     { label: "Team attendance", to: isAdmin ? `/dashboard/attendance?owner=${focus?.ownerId ?? ""}` : "/dashboard/attendance", icon: "clock", show: isAdmin ? Boolean(focus?.ownerId) : may("team"), badge: leavesPending || undefined },
+    { label: "Stock", to: isAdmin ? `/dashboard/stock?owner=${focus?.ownerId ?? ""}` : "/dashboard/stock", icon: "box", match: /\/dashboard\/stock/, show: isAdmin ? Boolean(focus?.ownerId) : may("stock") },
     { label: "Call logs", to: storeHref("call-logs"), icon: "phone", match: /\/call-logs$|next=call-logs\b/, show: may("team") || may("analytics") },
     { label: "Analytics", to: storeHref("live"), icon: "chart", match: /\/(live|funnel|diagnostics)$|next=(live|funnel|diagnostics)\b/, show: may("analytics"), children: [
       { label: "Live view", to: storeHref("live"), match: /\/live$|next=live\b/, show: true },
