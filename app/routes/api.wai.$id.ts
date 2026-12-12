@@ -46,6 +46,8 @@ export async function action({ request, params }: ActionFunctionArgs) {
       avatar,
       here: await describePage(store.id, body.page), files: read.parts, design, nav, by, products: own && can(viewer, "products"), offers: can(viewer, "offers"),
       orders: can(viewer, "orders"), ndr: can(viewer, "rto") || can(viewer, "orders"), settings: can(viewer, "settings"),
+      // Profit and cost price: only the store's owner himself (or the super admin), never team members or staff
+      owner: (viewer.role === "owner" && !viewer.member && viewer.userId === store.ownerId) || (viewer.role === "admin" && !viewer.staff),
     });
     await recordAiUsage(store.id, "usage" in r ? r.usage : undefined).catch((e) => console.error("[ai] usage:", e instanceof Error ? e.message : e));
     return json({ ok: true as const, text: read.notes.length ? `${r.text}\n\n(${read.notes.join(" · ")})` : r.text, designChanged: r.tools.includes("update_website_draft"), created: r.tools.some((t) => t === "create_product" || t === "create_coupon"), navigate: nav.path ?? null, navigateLabel: nav.label ?? null });
