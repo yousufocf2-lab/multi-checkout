@@ -6,7 +6,7 @@ import { Form, Link, useActionData, useLoaderData, useNavigation, useSearchParam
 import { useEffect, useMemo, useState } from "react";
 import { requireViewer } from "~/lib/auth.server";
 import {
-  addItem, addModel, addPurchase, checkInReturns, deletePurchase, linkableProducts, recheckReturn, renameItem, setLinks, setRate, setStyle, stockPage,
+  addItem, addModel, addPurchase, checkInReturns, deleteItem, deleteModel, deletePurchase, linkableProducts, recheckReturn, renameItem, setLinks, setRate, setStyle, stockPage,
 } from "~/lib/stock.server";
 import { CONDITION_LABEL, STYLE_LABEL, conditionsFor } from "~/lib/stock";
 import type { PackKey, PackStyle, ReturnCondition } from "~/db/schema";
@@ -63,6 +63,8 @@ export async function action({ request }: ActionFunctionArgs) {
     return json({ ok: "Product added." });
   }
   if (intent === "model") { await addModel(o.ownerId, Number(fd.get("itemId")), String(fd.get("name") ?? "")); return json({ ok: "Model added." }); }
+  if (intent === "delete-item") return json(await deleteItem(o.ownerId, Number(fd.get("itemId"))));
+  if (intent === "delete-model") return json(await deleteModel(o.ownerId, Number(fd.get("modelId"))));
   if (intent === "rename") { await renameItem(o.ownerId, Number(fd.get("itemId")), String(fd.get("name") ?? "")); return json({ ok: "Renamed." }); }
   if (intent === "links") {
     const picks = fd.getAll("link").map((x) => { const [s, c] = String(x).split(":"); return { storeId: Number(s), catalogItemId: Number(c) }; }).filter((p) => p.storeId && p.catalogItemId);
@@ -115,11 +117,42 @@ export default function Stock() {
           <button type="button" onClick={() => go("setup")} className="font-semibold text-pine underline">Add product</button>
         </div>
       )}
+      {tab === "stock" && <Checklist d={d} go={go} />}
       {tab === "stock" && <Overview d={d} go={go} />}
       {tab === "rto" && <CheckIn d={d} />}
       {tab === "purchases" && <Purchases d={d} />}
       {tab === "packing" && <Packing d={d} />}
       {tab === "setup" && <Setup d={d} />}
+    </div>
+  );
+}
+
+// Shown until the stock is set up: what to do, in order
+function Checklist({ d, go }: { d: D; go: (t: string) => void }) {
+  const rated = d.pack.rates.filter((r) => r.now > 0).length;
+  const steps = [
+    { done: d.items.length > 0 && d.items.every((i) => i.models.length > 0), tab: "setup", title: "Add the product and its models",
+      note: d.items.length > 1 ? `You have ${d.items.length} products. Keep one (e.g. CiberModa Watch) and delete the extra ones in Products.` : "e.g. CiberModa Watch, with models T500, S8 Pro." },
+    { done: d.items.length > 0 && d.items.every((i) => i.links.length > 0), tab: "setup", title: "Tick the store products that are this product", note: "In Products, tick the CiberModa products of every store and press Save links." },
+    { done: rated >= 3, tab: "packing", title: "Set the packing rates", note: "Label, outer box, inner box, heat-gun panni, courier panni: type the rate and press Set." },
+    { done: d.purchases.length > 0, tab: "purchases", title: "Add the stock you have today", note: "In New stock: today's date, note \"Opening stock\", each model with its quantity and rate." },
+  ];
+  if (steps.every((x) => x.done)) return null;
+  return (
+    <div className="panel p-4">
+      <h2 className="text-[15px] font-bold">Set up stock: 4 steps</h2>
+      <ol className="mt-2 space-y-2">
+        {steps.map((x, i) => (
+          <li key={i} className="flex items-start gap-3">
+            <span className={`mt-0.5 grid h-6 w-6 shrink-0 place-items-center rounded-full text-[12px] font-bold ${x.done ? "bg-[#067647] text-white" : "bg-paper text-ink ring-1 ring-rule"}`}>{x.done ? "✓" : i + 1}</span>
+            <div className="min-w-0 flex-1">
+              <p className={`text-[13.5px] font-semibold ${x.done ? "text-ink-faint line-through" : ""}`}>{x.title}</p>
+              {!x.done && <p className="text-[12.5px] text-ink-soft">{x.note}</p>}
+            </div>
+            {!x.done && <button type="button" onClick={() => go(x.tab)} className="btn-secondary h-8 shrink-0 px-3 text-[12.5px]">Open</button>}
+          </li>
+        ))}
+      </ol>
     </div>
   );
 }
@@ -395,6 +428,7 @@ function Packing({ d }: { d: D }) {
 function Setup({ d }: { d: D }) {
   const busy = useNavigation().state !== "idle";
   const [q, setQ] = useState<Record<number, string>>({});
+  const [del, setDel] = useState<number | null>(null);
   return (
     <div className="space-y-4">
       <Form method="post" className="panel space-y-3 p-4">
@@ -413,13 +447,31 @@ function Setup({ d }: { d: D }) {
         const list = d.products.filter((p) => linked.has(`${p.storeId}:${p.id}`) || (text && p.title.toLowerCase().includes(text)));
         return (
           <div key={it.id} className="panel space-y-3 p-4">
-            <Form method="post" className="flex flex-wrap items-end gap-2">
-              <input type="hidden" name="intent" value="rename" /><input type="hidden" name="itemId" value={it.id} />
-              <label className="text-[12.5px] font-semibold">Product<input name="name" defaultValue={it.name} className="mt-1 h-10 rounded-lg border border-rule px-2 text-[14px] font-bold" /></label>
-              <button disabled={busy} className="btn-secondary h-10 px-3 text-[12.5px]">Rename</button>
-            </Form>
+            <div className="flex flex-wrap items-end justify-between gap-2">
+              <Form method="post" className="flex flex-wrap items-end gap-2">
+                <input type="hidden" name="intent" value="rename" /><input type="hidden" name="itemId" value={it.id} />
+                <label className="text-[12.5px] font-semibold">Product<input name="name" defaultValue={it.name} className="mt-1 h-10 rounded-lg border border-rule px-2 text-[14px] font-bold" /></label>
+                <button disabled={busy} className="btn-secondary h-10 px-3 text-[12.5px]">Rename</button>
+              </Form>
+              <Form method="post">
+                <input type="hidden" name="intent" value="delete-item" /><input type="hidden" name="itemId" value={it.id} />
+                {del === it.id
+                  ? <span className="inline-flex items-center gap-1.5"><span className="text-[12.5px]">Delete {it.name}?</span><button disabled={busy} className="h-9 rounded-lg bg-[#b42318] px-3 text-[12.5px] font-semibold text-white">Yes, delete</button><button type="button" onClick={() => setDel(null)} className="btn-secondary h-9 px-3 text-[12.5px]">No</button></span>
+                  : <button type="button" onClick={() => setDel(it.id)} className="h-9 rounded-lg px-3 text-[12.5px] font-semibold text-[#b42318] ring-1 ring-[#fda29b] hover:bg-[#fef3f2]">Delete product</button>}
+              </Form>
+            </div>
             <div>
-              <p className="text-[12.5px] font-semibold">Models: {it.models.map((m) => m.name).join(", ") || "none yet"}</p>
+              <p className="text-[12.5px] font-semibold">Models</p>
+              <div className="mt-1 flex flex-wrap gap-1.5">
+                {it.models.map((m) => (
+                  <Form key={m.id} method="post" className="inline-flex items-center gap-1 rounded-full bg-paper py-1 pl-3 pr-1 text-[12.5px] font-semibold ring-1 ring-rule">
+                    <input type="hidden" name="intent" value="delete-model" /><input type="hidden" name="modelId" value={m.id} />
+                    {m.name}
+                    <button disabled={busy || m.bought > 0} title={m.bought > 0 ? "Has stock, can't delete" : `Delete ${m.name}`} className="grid h-5 w-5 place-items-center rounded-full text-ink-faint hover:bg-[#fef3f2] hover:text-[#b42318] disabled:opacity-30">×</button>
+                  </Form>
+                ))}
+                {!it.models.length && <span className="text-[12.5px] text-[#b42318]">No model yet: add one below.</span>}
+              </div>
               <Form method="post" className="mt-1 flex gap-2">
                 <input type="hidden" name="intent" value="model" /><input type="hidden" name="itemId" value={it.id} />
                 <input name="name" placeholder="New model, e.g. S9 Ultra" className="h-9 rounded-lg border border-rule px-2 text-[13px]" required />

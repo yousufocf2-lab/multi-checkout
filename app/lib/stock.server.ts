@@ -221,6 +221,26 @@ export async function addModel(ownerId: number, itemId: number, name: string) {
   const [m] = await db.insert(stockModels).values({ itemId, name: name.trim().slice(0, 60) }).returning();
   return m.id;
 }
+/** Remove a product added by mistake: only while no stock was entered for it and no order took a piece of it. */
+export async function deleteItem(ownerId: number, itemId: number) {
+  const [it] = await db.select().from(stockItems).where(and(eq(stockItems.id, itemId), eq(stockItems.ownerId, ownerId))).limit(1);
+  if (!it) return { error: "Product not found." };
+  const [l] = await db.select({ n: sql<number>`count(*)::int` }).from(stockLots).where(eq(stockLots.itemId, itemId));
+  const [m] = await db.select({ n: sql<number>`count(*)::int` }).from(stockMoves).where(and(eq(stockMoves.itemId, itemId), sql`${stockMoves.source} <> 'skip'`));
+  if ((l?.n ?? 0) > 0 || (m?.n ?? 0) > 0) return { error: `"${it.name}" already has stock entries or orders, so it can't be deleted. Remove its stock entries in New stock first.` };
+  await db.delete(stockItems).where(eq(stockItems.id, itemId)); // models and links go with it
+  return { ok: `"${it.name}" deleted.` };
+}
+/** Remove a model added by mistake: only while no stock of it was entered. */
+export async function deleteModel(ownerId: number, modelId: number) {
+  const [m] = await db.select({ m: stockModels }).from(stockModels).innerJoin(stockItems, eq(stockItems.id, stockModels.itemId))
+    .where(and(eq(stockModels.id, modelId), eq(stockItems.ownerId, ownerId))).limit(1);
+  if (!m) return { error: "Model not found." };
+  const [l] = await db.select({ n: sql<number>`count(*)::int` }).from(stockLots).where(eq(stockLots.modelId, modelId));
+  if ((l?.n ?? 0) > 0) return { error: `${m.m.name} already has stock entries, so it can't be deleted.` };
+  await db.delete(stockModels).where(eq(stockModels.id, modelId));
+  return { ok: `${m.m.name} deleted.` };
+}
 export async function renameItem(ownerId: number, itemId: number, name: string) {
   if (!name.trim()) return;
   await db.update(stockItems).set({ name: name.trim().slice(0, 80) }).where(and(eq(stockItems.id, itemId), eq(stockItems.ownerId, ownerId)));
