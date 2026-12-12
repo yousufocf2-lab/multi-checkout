@@ -14,7 +14,7 @@ import { dropshipAlertCount, startDropshipWatcher } from "~/lib/dropship.server"
 import { startRecoveryWatcher } from "~/lib/recovery.server";
 import { startWelcomeWatcher } from "~/lib/welcome.server";
 import { startNativeOrdersWatcher } from "~/lib/native-orders.server";
-import { db, stores as storesTable, storeThemes } from "~/db.server";
+import { db, stores as storesTable, storeThemes, teamLeaves } from "~/db.server";
 import { myPayThisMonth } from "~/lib/costs.server";
 import { and, eq, inArray, isNotNull, sql } from "drizzle-orm";
 import { selectCookie, selectedStore } from "~/lib/selection.server";
@@ -101,6 +101,10 @@ export async function loader({ request }: LoaderFunctionArgs) {
   // Store's own WhatsApp connected: its inbox moves to the main menu with an unread count
   const sel = list.find((s) => s.id === selected) ?? (list.length === 1 ? list[0] : null);
   const inboxUnread = sel && ownConnected(sel.waOwn) && can(viewer, "inbox") ? await unreadCount(sel.id).catch(() => 0) : 0;
+  // Leave requests waiting for the owner (or a manager with team access): a badge on Team attendance
+  const leavesPending = viewer.role === "owner" && can(viewer, "team")
+    ? await db.select({ n: sql<number>`count(*)::int` }).from(teamLeaves).where(and(eq(teamLeaves.ownerId, viewer.userId), eq(teamLeaves.status, "pending"))).then((r) => r[0]?.n ?? 0).catch(() => 0)
+    : 0;
   // Questions Wai (as the founder's digital avatar) passed on: the super admin sees a bar until they're answered
   const superAdmin = admin && !viewer.staff;
   const waiAsks = superAdmin
@@ -116,6 +120,7 @@ export async function loader({ request }: LoaderFunctionArgs) {
     waHandoffs,
     waiAsks,
     inboxUnread,
+    leavesPending,
     kycPending: needsKyc(viewer),
     dropshipAlerts, waPending, connectPending, support, nextDemo, adminWa, hasPasskey, login: nextDemo ? await loginStamp(request) : "",
     viewer: {
@@ -148,7 +153,7 @@ type StoreItem = ReturnType<typeof useLoaderData<typeof loader>>["stores"][numbe
 const STORE_TOOL = /^\/dashboard(\/?$|\/orders|\/ads$|\/compare$)|^\/store\//;
 
 export default function DashboardLayout() {
-  const { kycPending, viewer, stores, selected, idleMs, dropshipAlerts, waPending, connectPending, support, nextDemo, login, adminWa, hasPasskey, inboxUnread, waiAsks, waHandoffs } = useLoaderData<typeof loader>();
+  const { kycPending, viewer, stores, selected, idleMs, dropshipAlerts, waPending, connectPending, support, nextDemo, login, adminWa, hasPasskey, inboxUnread, waiAsks, waHandoffs, leavesPending } = useLoaderData<typeof loader>();
   const [open, setOpen] = useState(false);
   const [palette, setPalette] = useState(false);
   const [themeMode, setThemeMode] = useState<"light" | "dark">("light");
@@ -204,6 +209,7 @@ export default function DashboardLayout() {
     ] },
     { label: "Inbox", to: storeHref("inbox"), icon: "inbox", match: /\/inbox$|next=inbox/, show: ownWa && may("inbox"), badge: inboxUnread || undefined },
     { label: "Team performance", to: storeHref("team-report"), icon: "users", match: /\/team-report$|next=team-report\b/, show: may("team") || may("analytics") },
+    { label: "Team attendance", to: "/dashboard/attendance", icon: "clock", show: !isAdmin && may("team"), badge: leavesPending || undefined },
     { label: "Call logs", to: storeHref("call-logs"), icon: "phone", match: /\/call-logs$|next=call-logs\b/, show: may("team") || may("analytics") },
     { label: "Analytics", to: storeHref("live"), icon: "chart", match: /\/(live|funnel|diagnostics)$|next=(live|funnel|diagnostics)\b/, show: may("analytics"), children: [
       { label: "Live view", to: storeHref("live"), match: /\/live$|next=live\b/, show: true },
@@ -231,7 +237,6 @@ export default function DashboardLayout() {
     { label: "Messages & OTP", to: storeHref("message-usage"), icon: "chat", match: /\/message-usage$|next=message-usage\b/, show: may("billing") },
     { label: "Railway Usage", to: storeHref("railway-usage"), icon: "layers", match: /\/railway-usage$|next=railway-usage\b/, show: Boolean(focus?.usageBilling) && may("billing") },
     { label: "Team & access", to: "/dashboard/team", icon: "users", show: !isAdmin && may("team") },
-    { label: "Team attendance", to: "/dashboard/attendance", icon: "clock", show: !isAdmin && may("team") },
     { label: viewer.isMember ? "My pay" : "Team pay", to: "/dashboard/my-pay", icon: "wallet", show: !isAdmin && (viewer.isMember || may("team")) },
     { label: "App settings", to: "/dashboard/app-settings", icon: "bell", show: !isAdmin },
     { label: "Team & access", to: `/dashboard/team?owner=${focus?.ownerId ?? ""}`, icon: "users", match: (p, q) => p === "/dashboard/team" && q.includes(`owner=${focus?.ownerId}`), show: isAdmin && Boolean(focus?.ownerId) && may("stores") },
