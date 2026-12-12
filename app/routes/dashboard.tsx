@@ -244,6 +244,7 @@ export default function DashboardLayout() {
     { label: "Team & access", to: "/dashboard/team", icon: "users", show: !isAdmin && may("team") },
     { label: viewer.isMember ? "My pay" : "Team pay", to: "/dashboard/my-pay", icon: "wallet", show: !isAdmin && (viewer.isMember || may("team")) },
     { label: "App settings", to: "/dashboard/app-settings", icon: "bell", show: !isAdmin },
+    { label: "Notifications", to: "/dashboard/notify-stores", icon: "bell", show: isAdmin && !viewer.isTeam },
     { label: "Team & access", to: `/dashboard/team?owner=${focus?.ownerId ?? ""}`, icon: "users", match: (p, q) => p === "/dashboard/team" && q.includes(`owner=${focus?.ownerId}`), show: isAdmin && Boolean(focus?.ownerId) && may("stores") },
     { label: "Payments", to: storeHref("payments"), icon: "rupee", match: /\/payments$|next=payments/, show: may("settings") },
     { label: "Checkout experience", to: storeHref("checkout"), icon: "cart", match: /\/(checkout|design|payment-rules)$|next=(checkout|design|payment-rules)\b/, show: may("settings") },

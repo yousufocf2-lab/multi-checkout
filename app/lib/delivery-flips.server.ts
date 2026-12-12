@@ -1,6 +1,7 @@
 // Parcels the courier marked delivered and later changed (usually to RTO). Shown at once as a red alert on every
 // dashboard page, and listed in Order confirmation → Parcel alerts until someone deals with it.
 import { and, desc, eq, inArray, isNotNull, sql } from "drizzle-orm";
+import { alertScope } from "./admin-alerts.server";
 import { db, orders, type Store } from "~/db.server";
 import { can, viewerStores, type Viewer } from "./auth.server";
 import { createTicket } from "./ofd-tickets.server";
@@ -27,7 +28,8 @@ export async function flipsFor(storeIds: number[], opts: { unseen?: boolean; lim
 /** Stores whose parcel alerts this login may see. */
 export async function flipStores(viewer: Viewer) {
   const all = await viewerStores(viewer);
-  return all.filter((s) => s.active && (viewer.role === "admin" || can(viewer, "orders") || can(viewer, "rto") || can(viewer, "ofd_calls"))).map((s) => s.id);
+  // Super admin: only the stores turned on for notifications
+  return alertScope(viewer, all.filter((s) => s.active && (viewer.role === "admin" || can(viewer, "orders") || can(viewer, "rto") || can(viewer, "ofd_calls"))).map((s) => s.id));
 }
 
 export async function markFlipSeen(storeIds: number[], id: string, by: string) {

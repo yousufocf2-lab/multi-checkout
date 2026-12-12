@@ -2,6 +2,7 @@
 // Owners hear about every order and delivery in their stores; a team member hears about new orders in their
 // stores and deliveries of the orders they confirmed (that's their incentive growing).
 import { and, desc, eq, gt, inArray, isNotNull, or, sql } from "drizzle-orm";
+import { adminAlertStores } from "./admin-alerts.server";
 import { db, orders, stores } from "~/db.server";
 import type { Viewer } from "./auth.server";
 import { stateName } from "./states";
@@ -15,18 +16,20 @@ const HELD_DELIVERIES_MS = 3 * 86400_000;
 
 /** delSince: the last delivery this person already saw celebrated; deliveries after it come back even if older than 30 min. */
 export async function liveEvents(viewer: Viewer, since: Date, delSince?: Date): Promise<LiveEvent[]> {
-  // Super admin (not platform staff): the founder's own stores, i.e. every store of the owners of ADMIN_LIVE_STORES (default Zavli #3 and Fusion Prime #8)
+  // Super admin (not platform staff): only the stores turned on for notifications
   if (viewer.role === "admin" && !viewer.staff) {
-    const seed = (process.env.ADMIN_LIVE_STORES || "3,8").split(",").map(Number).filter((n) => n > 0);
-    const owners = [...new Set((await db.select({ o: stores.ownerId }).from(stores).where(inArray(stores.id, seed))).map((r) => r.o).filter((x): x is number => x != null))];
+    const ids = await adminAlertStores();
+    if (!ids.length) return [];
+    const st = await db.select({ o: stores.ownerId }).from(stores).where(inArray(stores.id, ids));
+    const owners = [...new Set(st.map((r) => r.o).filter((x): x is number => x != null))];
     if (!owners.length) return [];
-    return eventsFor({ key: "admin", ownerIds: owners, mem: undefined }, since, delSince);
+    return eventsFor({ key: `admin:${ids.join(",")}`, ownerIds: owners, storeIds: ids }, since, delSince);
   }
   if (viewer.role !== "owner") return [];
   return eventsFor({ key: `${viewer.userId}:${viewer.member?.id ?? 0}`, ownerIds: [viewer.userId], mem: viewer.member }, since, delSince);
 }
 
-async function eventsFor(who: { key: string; ownerIds: number[]; mem?: { id: number; name: string; storeIds?: number[] | null } }, since: Date, delSince?: Date): Promise<LiveEvent[]> {
+async function eventsFor(who: { key: string; ownerIds: number[]; storeIds?: number[]; mem?: { id: number; name: string; storeIds?: number[] | null } }, since: Date, delSince?: Date): Promise<LiveEvent[]> {
   const floor = new Date(Math.max(since.getTime(), Date.now() - 30 * 60_000)); // never more than 30 min back
   const delFloor = delSince ? new Date(Math.min(floor.getTime(), Math.max(delSince.getTime(), Date.now() - HELD_DELIVERIES_MS))) : floor;
   const ck = `${who.key}:${Math.floor(floor.getTime() / 15_000)}:${Math.floor(delFloor.getTime() / 15_000)}`;
@@ -35,6 +38,7 @@ async function eventsFor(who: { key: string; ownerIds: number[]; mem?: { id: num
   let own = await db.select({ id: stores.id, name: stores.name }).from(stores).where(and(inArray(stores.ownerId, who.ownerIds), eq(stores.active, true)));
   const mem = who.mem;
   if (mem?.storeIds) own = own.filter((s) => mem.storeIds!.includes(s.id));
+  if (who.storeIds) own = own.filter((s) => who.storeIds!.includes(s.id));
   if (!own.length) return [];
   const ids = own.map((s) => s.id);
   const nameOf = new Map(own.map((s) => [s.id, s.name]));

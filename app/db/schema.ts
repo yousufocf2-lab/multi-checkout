@@ -1323,6 +1323,8 @@ export const platformSettings = pgTable("platform_settings", {
   payuSalt: text("payu_salt"),
   payuMode: text("payu_mode").notNull().default("test"),
   messaging: jsonb("messaging").$type<MessagingSettings>().notNull().default({}),
+  /** Super admin gets notifications (orders, delivered, Wai alerts, parcel flips) only for these stores. */
+  adminAlertStores: integer("admin_alert_stores").array().notNull().default(sql`'{8}'::integer[]`),
   dropshipZones: jsonb("dropship_zones").$type<Partial<DropshipZones>>().notNull().default({}), // paise per order
   marketing: jsonb("marketing").$type<MarketingSettings>().notNull().default({}),
   specialLogic: jsonb("special_logic").$type<SpecialLogic>().notNull().default({}), // super admin only, never shown to stores
