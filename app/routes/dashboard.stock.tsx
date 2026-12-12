@@ -8,8 +8,8 @@ import { requireViewer } from "~/lib/auth.server";
 import {
   addItem, addModel, addPurchase, checkInReturns, deleteItem, deleteModel, deletePurchase, linkableProducts, recheckReturn, renameItem, setLinks, setRate, setStyle, stockPage,
 } from "~/lib/stock.server";
-import { CONDITION_LABEL, STYLE_LABEL, conditionsFor } from "~/lib/stock";
-import type { PackKey, PackStyle, ReturnCondition } from "~/db/schema";
+import { CONDITION_LABEL, LOT_STATES, STYLE_LABEL, conditionsFor } from "~/lib/stock";
+import type { LotState, PackKey, PackStyle, ReturnCondition } from "~/db/schema";
 
 export const meta: MetaFunction = () => [{ title: "Stock · Growpefy" }];
 
@@ -40,7 +40,7 @@ export async function action({ request }: ActionFunctionArgs) {
   const intent = String(fd.get("intent") ?? "");
   const day = (k: string) => { const d = String(fd.get(k) ?? ""); return DAY.test(d) ? d : new Date(Date.now() + 5.5 * 3600_000).toISOString().slice(0, 10); };
   if (intent === "check-in") {
-    const marks = fd.getAll("mark").map((x) => { const [m, c] = String(x).split(":"); return { moveId: Number(m), condition: c as ReturnCondition }; }).filter((m) => m.moveId > 0);
+    const marks = fd.getAll("mark").map((x) => { const [m, c, st] = String(x).split(":"); return { moveId: Number(m), condition: c as ReturnCondition, style: (st === "panni" ? "panni" : "box") as PackStyle }; }).filter((m) => m.moveId > 0);
     const n = await checkInReturns(o.ownerId, marks, o.by);
     return json({ ok: `${n} piece${n === 1 ? "" : "s"} checked in.` });
   }
@@ -49,7 +49,7 @@ export async function action({ request }: ActionFunctionArgs) {
     return json(ok ? { ok: "Updated." } : { error: "This piece has already gone out again." });
   }
   if (intent === "purchase") {
-    const lines = fd.getAll("line").map((x) => { const [item, model, qty, rate] = String(x).split("|"); return { itemId: Number(item), modelId: Number(model), qty: Math.round(Number(qty)), unitPaise: Math.round(Number(rate) * 100) }; });
+    const lines = fd.getAll("line").map((x) => { const [item, model, qty, rate, state] = String(x).split("|"); return { itemId: Number(item), modelId: Number(model), qty: Math.round(Number(qty)), unitPaise: Math.round(Number(rate) * 100), state: (state || "raw") as LotState }; });
     const r = await addPurchase(o.ownerId, { receivedOn: day("receivedOn"), courierPaise: paise(fd.get("courier")), note: String(fd.get("note") ?? ""), lines }, o.by);
     return json("error" in r ? { error: r.error } : { ok: `Stock added. Courier per piece: ₹${((r.each ?? 0) / 100).toFixed(2)}` });
   }
@@ -166,9 +166,10 @@ function Overview({ d, go }: { d: D; go: (t: string) => void }) {
             <h2 className="text-[17px] font-bold">{it.name}</h2>
             <span className="text-[12.5px] text-ink-soft">{it.shipped} pieces sent out since stock began</span>
           </div>
-          <div className="mt-3 grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
-            <Stat label="New stock in hand" value={String(it.newLeft)} note={`worth ${inr(it.newValue)}`} tone="pine" />
+          <div className="mt-3 grid gap-2 sm:grid-cols-2 lg:grid-cols-5">
+            <Stat label="New stock in hand" value={String(it.newLeft)} note={`${it.newRaw} not packed · ${it.newBox} box · ${it.newPanni} panni${it.startRto ? ` · ${it.startRto} RTO` : ""} · ${inr(it.newValue)}`} tone="pine" />
             <Stat label="RTO ready to send" value={String(it.readyBox + it.readyPanni)} note={`${it.readyBox} box · ${it.readyPanni} panni · worth ${inr(it.readyValue)}`} tone="blue" />
+            <Stat label="With the courier" value={String(it.withCourier)} note="shipped, not delivered or back yet" tone="plain" />
             <Stat label="RTO to check" value={String(it.waiting)} note={it.waiting ? "back at the warehouse, not checked yet" : "nothing waiting"} tone={it.waiting ? "amber" : "plain"} onClick={it.waiting ? () => go("rto") : undefined} />
             <Stat label="Lost" value={String(it.damaged + it.stolen)} note={`${it.damaged} product damaged · ${it.stolen} stolen · ${inr(it.damagedValue + it.stolenValue)}`} tone={it.damaged + it.stolen ? "red" : "plain"} />
           </div>
@@ -241,26 +242,28 @@ function Recent({ d }: { d: D }) {
 function CheckIn({ d }: { d: D }) {
   const busy = useNavigation().state !== "idle";
   const [marks, setMarks] = useState<Record<number, ReturnCondition>>({});
-  useEffect(() => { setMarks({}); }, [d.pending.length]);
+  const [styles, setStyles] = useState<Record<number, PackStyle>>({});
+  const styleOf = (x: { moveId: number; style: PackStyle | null }): PackStyle => x.style ?? styles[x.moveId] ?? "box";
+  useEffect(() => { setMarks({}); setStyles({}); }, [d.pending.length]);
   const item = (id: number) => d.items.find((i) => i.id === id)?.name ?? "?";
   const model = (id: number | null) => (id ? d.models.find((m) => m.id === id)?.name : null) ?? null;
   const all = d.pending.flatMap((p) => p.pieces);
   const cond = (id: number): ReturnCondition => marks[id] ?? "ok";
   // The stock manager's summary: panni / box, how many damaged, and what they become after re-packing
   const sum = useMemo(() => {
-    const panni = all.filter((x) => x.style === "panni"), box = all.filter((x) => x.style !== "panni");
+    const panni = all.filter((x) => styleOf(x) === "panni"), box = all.filter((x) => styleOf(x) !== "panni");
     const inner = panni.filter((x) => cond(x.moveId) === "inner_damaged").length, outer = box.filter((x) => cond(x.moveId) === "outer_damaged").length;
     const lost = all.filter((x) => ["product_damaged", "stolen"].includes(cond(x.moveId)));
     const okPanni = panni.filter((x) => cond(x.moveId) === "ok").length;
     const toBox = box.filter((x) => ["ok", "outer_damaged"].includes(cond(x.moveId))).length + inner;
     return { panni: panni.length, box: box.length, inner, outer, damaged: lost.filter((x) => cond(x.moveId) === "product_damaged").length, stolen: lost.filter((x) => cond(x.moveId) === "stolen").length, okPanni, toBox };
-  }, [all, marks]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [all, marks, styles]); // eslint-disable-line react-hooks/exhaustive-deps
   const r = d.pack.repack;
   if (!all.length) return <div className="panel p-5 text-[13.5px] text-ink-soft">No RTO parcel is waiting to be checked. Parcels show here once the courier marks them returned (RTO in transit is not here yet).</div>;
   return (
     <Form method="post" className="space-y-4">
       <input type="hidden" name="intent" value="check-in" />
-      {all.map((x) => <input key={x.moveId} type="hidden" name="mark" value={`${x.moveId}:${cond(x.moveId)}`} />)}
+      {all.map((x) => <input key={x.moveId} type="hidden" name="mark" value={`${x.moveId}:${cond(x.moveId)}:${styleOf(x)}`} />)}
       <div className="panel p-4">
         <p className="text-[14px] font-bold">{all.length} piece{all.length === 1 ? "" : "s"} back from RTO</p>
         <div className="mt-2 grid gap-2 text-[13px] sm:grid-cols-2">
@@ -283,9 +286,19 @@ function CheckIn({ d }: { d: D }) {
             </div>
             {p.pieces.map((x) => (
               <div key={x.moveId} className="mt-2">
-                <p className="text-[12.5px] text-ink-soft">{item(x.itemId)}{model(x.modelId) ? ` · ${model(x.modelId)}` : ""} · packed in <b>{x.style === "panni" ? "panni" : "box"}</b></p>
+                {x.style ? (
+                  <p className="text-[12.5px] text-ink-soft">{item(x.itemId)}{model(x.modelId) ? ` · ${model(x.modelId)}` : ""} · packed in <b>{x.style === "panni" ? "panni" : "box"}</b></p>
+                ) : (
+                  <div className="flex flex-wrap items-center gap-1.5 text-[12.5px] text-ink-soft">
+                    {item(x.itemId)} · sent before stock began, how was it packed?
+                    {(["box", "panni"] as PackStyle[]).map((st) => (
+                      <button key={st} type="button" onClick={() => { setStyles((m) => ({ ...m, [x.moveId]: st })); setMarks((m) => { const n = { ...m }; delete n[x.moveId]; return n; }); }}
+                        className={`h-7 rounded-full px-3 text-[12px] font-semibold ring-1 ${styleOf(x) === st ? "bg-[#0e1714] text-white ring-[#0e1714]" : "bg-white text-ink ring-rule"}`}>{st === "box" ? "Box" : "Panni"}</button>
+                    ))}
+                  </div>
+                )}
                 <div className="mt-1 flex flex-wrap gap-1.5">
-                  {conditionsFor(x.style as PackStyle).map((c) => (
+                  {conditionsFor(styleOf(x)).map((c) => (
                     <button key={c} type="button" onClick={() => setMarks((m) => ({ ...m, [x.moveId]: c }))}
                       className={`h-8 rounded-full px-3 text-[12px] font-semibold ring-1 ${cond(x.moveId) === c
                         ? c === "ok" ? "bg-[#067647] text-white ring-[#067647]" : c === "stolen" || c === "product_damaged" ? "bg-[#b42318] text-white ring-[#b42318]" : "bg-[#b54708] text-white ring-[#b54708]"
@@ -304,8 +317,8 @@ function CheckIn({ d }: { d: D }) {
 function Purchases({ d }: { d: D }) {
   const busy = useNavigation().state !== "idle";
   const first = d.models[0];
-  type L = { key: number; model: string; qty: string; rate: string };
-  const blank = (k: number): L => ({ key: k, model: first ? `${first.itemId}|${first.id}` : "", qty: "", rate: "" });
+  type L = { key: number; model: string; qty: string; rate: string; state: LotState };
+  const blank = (k: number): L => ({ key: k, model: first ? `${first.itemId}|${first.id}` : "", qty: "", rate: "", state: "raw" });
   const [lines, setLines] = useState<L[]>([blank(1)]);
   const [courier, setCourier] = useState("");
   const [confirmDel, setConfirmDel] = useState<number | null>(null);
@@ -328,16 +341,21 @@ function Purchases({ d }: { d: D }) {
         </div>
         <div className="space-y-2">
           {lines.map((l, i) => (
-            <div key={l.key} className="grid grid-cols-[1fr_80px_100px_32px] items-end gap-2">
+            <div key={l.key} className="grid grid-cols-[1fr_80px_100px_32px] items-end gap-2 sm:grid-cols-[1fr_200px_80px_100px_32px]">
               <label className="text-[12px] font-semibold">Model
                 <select value={l.model} onChange={(e) => setLines((x) => x.map((y, j) => j === i ? { ...y, model: e.target.value } : y))} className="mt-1 h-10 w-full rounded-lg border border-rule px-2 text-[14px]">
                   {d.models.map((m) => <option key={m.id} value={`${m.itemId}|${m.id}`}>{itemName(m.itemId)} · {m.name}</option>)}
                 </select>
               </label>
+              <label className="col-span-4 text-[12px] font-semibold sm:col-span-1">Condition
+                <select value={l.state} onChange={(e) => setLines((x) => x.map((y, j) => j === i ? { ...y, state: e.target.value as LotState } : y))} className="mt-1 h-10 w-full rounded-lg border border-rule px-2 text-[13px]">
+                  {LOT_STATES.map((st) => <option key={st.id} value={st.id}>{st.label}</option>)}
+                </select>
+              </label>
               <label className="text-[12px] font-semibold">Qty<input inputMode="numeric" value={l.qty} onChange={(e) => setLines((x) => x.map((y, j) => j === i ? { ...y, qty: e.target.value.replace(/\D/g, "") } : y))} className="mt-1 h-10 w-full rounded-lg border border-rule px-2 text-[14px]" /></label>
               <label className="text-[12px] font-semibold">Rate (₹/pc)<input inputMode="decimal" value={l.rate} onChange={(e) => setLines((x) => x.map((y, j) => j === i ? { ...y, rate: e.target.value.replace(/[^0-9.]/g, "") } : y))} className="mt-1 h-10 w-full rounded-lg border border-rule px-2 text-[14px]" /></label>
               <button type="button" onClick={() => setLines((x) => x.length > 1 ? x.filter((_, j) => j !== i) : x)} className="h-10 text-[18px] text-ink-faint" title="Remove">×</button>
-              {Number(l.qty) > 0 && l.model && <input type="hidden" name="line" value={`${l.model}|${Number(l.qty)}|${Number(l.rate) || 0}`} />}
+              {Number(l.qty) > 0 && l.model && <input type="hidden" name="line" value={`${l.model}|${Number(l.qty)}|${Number(l.rate) || 0}|${l.state}`} />}
             </div>
           ))}
           <button type="button" onClick={() => setLines((x) => [...x, blank(Date.now())])} className="text-[13px] font-semibold text-pine">+ Another model</button>
@@ -364,7 +382,7 @@ function Purchases({ d }: { d: D }) {
                 </Form>
               </div>
               {p.lines.map((l, i) => (
-                <p key={i} className="text-[12.5px] text-ink-soft">{l.item} · <b className="text-ink">{l.model}</b> · {l.qty} × {inr(l.unitPaise)} + {inr(l.courierEachPaise)} courier · <b className="text-ink">{l.left} left</b></p>
+                <p key={i} className="text-[12.5px] text-ink-soft">{l.item} · <b className="text-ink">{l.model}</b> · {LOT_STATES.find((x) => x.id === l.state)?.label ?? ""} · {l.qty} × {inr(l.unitPaise)} + {inr(l.courierEachPaise)} courier · <b className="text-ink">{l.left} left</b></p>
               ))}
               <p className="text-[11.5px] text-ink-faint">Courier {inr(p.courierPaise)}{p.by ? ` · added by ${p.by}` : ""}</p>
             </li>

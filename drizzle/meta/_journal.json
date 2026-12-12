@@ -953,6 +953,20 @@
       "when": 1799190000000,
       "tag": "0135_admin_alert_stores",
       "breakpoints": true
+    },
+    {
+      "idx": 136,
+      "version": "7",
+      "when": 1799193600000,
+      "tag": "0136_stock_lot_state",
+      "breakpoints": true
+    },
+    {
+      "idx": 137,
+      "version": "7",
+      "when": 1799197200000,
+      "tag": "0137_fusion_opening_stock",
+      "breakpoints": true
     }
   ]
 }

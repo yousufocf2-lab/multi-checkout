@@ -2184,6 +2184,7 @@ export type SiteBotChat = typeof siteBotChats.$inferSelect;
 export type PackStyle = "box" | "panni";
 export type ReturnCondition = "ok" | "outer_damaged" | "inner_damaged" | "product_damaged" | "stolen";
 export type PackKey = "label" | "outer_box" | "inner_box" | "heat_panni" | "meesho_panni";
+export type LotState = "raw" | "box" | "panni" | "rto_box" | "rto_panni" | "rto_label";
 
 export const stockItems = pgTable("stock_items", {
   id: serial("id").primaryKey(),
@@ -2226,6 +2227,9 @@ export const stockLots = pgTable("stock_lots", {
   qty: integer("qty").notNull(),
   unitPaise: integer("unit_paise").notNull(),
   courierEachPaise: integer("courier_each_paise").notNull().default(0),
+  /** raw = not packed yet (packed in the style of the day when it goes out); box / panni = already packed;
+   *  rto_box / rto_panni / rto_label = RTO pieces at the start that go out first (outer box + label / courier panni + label / label only) */
+  state: text("state").$type<LotState>().notNull().default("raw"),
 }, (t) => [index("stock_lots_owner_idx").on(t.ownerId)]);
 
 /** Packing material rates from a date (label ₹0.40, outer box ₹12.5 …). */
@@ -2257,7 +2261,7 @@ export const stockMoves = pgTable("stock_moves", {
   storeId: integer("store_id").notNull(),
   itemId: integer("item_id").notNull(),
   modelId: integer("model_id"),
-  source: text("source").$type<"lot" | "return" | "short" | "skip">().notNull(),
+  source: text("source").$type<"lot" | "return" | "short" | "skip" | "legacy">().notNull(), // legacy: already with the courier when stock began
   lotId: integer("lot_id"),
   returnId: integer("return_id"),
   productPaise: integer("product_paise"),

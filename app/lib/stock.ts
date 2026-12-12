@@ -1,5 +1,5 @@
 // Stock rules shared by the server and the Stock page (no server code here).
-import type { PackKey, PackStyle, ReturnCondition } from "~/db/schema";
+import type { LotState, PackKey, PackStyle, ReturnCondition } from "~/db/schema";
 
 export const PACK_KEYS: { key: PackKey; label: string }[] = [
   { key: "label", label: "Label" },
@@ -26,3 +26,22 @@ export function repackFor(style: PackStyle, c: ReturnCondition): { keys: PackKey
 export const conditionsFor = (style: PackStyle): ReturnCondition[] =>
   style === "box" ? ["ok", "outer_damaged", "product_damaged", "stolen"] : ["ok", "inner_damaged", "product_damaged", "stolen"];
 
+
+/** What a lot's pieces are when they come in, and what they cost to pack when they go out. */
+export const LOT_STATES: { id: LotState; label: string; first?: boolean }[] = [
+  { id: "raw", label: "Not packed yet" },
+  { id: "box", label: "Packed in box" },
+  { id: "panni", label: "Packed in courier panni" },
+  { id: "rto_box", label: "RTO, goes in a box (outer box + label)", first: true },
+  { id: "rto_panni", label: "RTO, new courier panni + label", first: true },
+  { id: "rto_label", label: "RTO, label only", first: true },
+];
+export function lotPack(state: LotState, styleToday: PackStyle): { style: PackStyle; keys: PackKey[] } {
+  if (state === "box" || state === "panni") return { style: state, keys: NEW_PACK[state] };
+  if (state === "rto_box") return { style: "box", keys: ["outer_box", "label"] };
+  if (state === "rto_panni") return { style: "panni", keys: ["meesho_panni", "label"] };
+  if (state === "rto_label") return { style: "box", keys: ["label"] };
+  return { style: styleToday, keys: NEW_PACK[styleToday] };
+}
+/** Order pieces leave the shelf: RTO first, then already packed, then the rest. */
+export const lotRank = (s: LotState) => (s.startsWith("rto") ? 0 : s === "raw" ? 2 : 1);

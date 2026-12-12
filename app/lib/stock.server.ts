@@ -12,10 +12,10 @@
 import { and, asc, desc, eq, gte, inArray, isNotNull, isNull, lt, sql } from "drizzle-orm";
 import {
   catalogItems, db, orders, stockItems, stockLinks, stockLots, stockModels, stockMoves, stockPackRates, stockPackStyles, stockPurchases, stockReturns, stores,
-  type PackKey, type PackStyle, type ReturnCondition,
+  type LotState, type PackKey, type PackStyle, type ReturnCondition,
 } from "~/db.server";
 import { istDay, productCosts } from "./costs.server";
-import { NEW_PACK, PACK_KEYS, conditionsFor, repackFor } from "./stock";
+import { NEW_PACK, PACK_KEYS, conditionsFor, lotPack, lotRank, repackFor } from "./stock";
 export { CONDITION_LABEL, NEW_PACK, PACK_KEYS, STYLE_LABEL, conditionsFor, repackFor } from "./stock";
 
 const RETURNED: ("rto" | "returned")[] = ["rto", "returned"]; // back at the warehouse (RTO in transit is not)
@@ -72,13 +72,45 @@ export async function allocate(ownerId: number, force = false) {
       }).onConflictDoNothing();
     }
 
+    const books = new Map<number, Awaited<ReturnType<typeof productCosts>>>();
+    for (const s of storeIds) books.set(s, await productCosts(s));
+    const piecesOf = (o: { storeId: number; items: (typeof orders.$inferSelect)["items"] }) => {
+      const book = books.get(o.storeId)!;
+      const want: number[] = [];
+      for (const l of o.items) {
+        if (l.free) continue;
+        const v = book.resolve(l);
+        const cat = v != null ? book.itemOf(v) : null;
+        const item = cat != null ? linkOf.get(`${o.storeId}:${cat}`) : undefined;
+        if (item) for (let i = 0; i < Math.max(1, l.quantity); i++) want.push(item);
+      }
+      return want;
+    };
+
+    // Parcels already with the courier when stock began: tracked (cost of the oldest stock of that item) so that if
+    // they come back RTO, the stock manager checks them in like any other. Not counted again in the P&L.
+    const before = await tx.select({ id: orders.id, storeId: orders.storeId, items: orders.items, shippedAt: orders.shippedAt, createdAt: orders.createdAt })
+      .from(orders).where(and(inArray(orders.storeId, storeIds), isNotNull(orders.awb), lt(orders.shippedAt, start), gte(orders.shippedAt, new Date(start.getTime() - 60 * 86400_000)),
+        isNull(orders.deliveredAt), sql`coalesce(${orders.shipStatus}, '') not in ('delivered', 'rto', 'returned', 'cancelled')`,
+        sql`not exists (select 1 from stock_moves m where m.order_id = ${orders.id})`)).limit(2000);
+    if (before.length) {
+      const firstLot = await tx.select({ itemId: stockLots.itemId, modelId: stockLots.modelId, cost: sql<number>`${stockLots.unitPaise} + ${stockLots.courierEachPaise}` })
+        .from(stockLots).innerJoin(stockPurchases, eq(stockPurchases.id, stockLots.purchaseId)).where(eq(stockLots.ownerId, ownerId)).orderBy(asc(stockPurchases.receivedOn), asc(stockLots.id));
+      for (const o of before) {
+        const want = piecesOf(o);
+        if (!want.length) { await tx.insert(stockMoves).values({ ownerId, orderId: o.id, storeId: o.storeId, itemId: 0, source: "skip", at: o.shippedAt ?? o.createdAt }); continue; }
+        for (const item of want) {
+          const f = firstLot.find((x) => x.itemId === item);
+          await tx.insert(stockMoves).values({ ownerId, orderId: o.id, storeId: o.storeId, itemId: item, modelId: f?.modelId ?? null, source: "legacy", productPaise: f?.cost ?? null, packPaise: 0, packStyle: null, at: o.shippedAt ?? o.createdAt });
+        }
+      }
+      console.log(`[stock] owner ${ownerId}: ${before.length} order(s) already with the courier are now tracked`);
+    }
+
     const todo = await tx.select({ id: orders.id, storeId: orders.storeId, items: orders.items, shippedAt: orders.shippedAt, createdAt: orders.createdAt })
       .from(orders).where(and(inArray(orders.storeId, storeIds), isNotNull(orders.awb), gte(orders.shippedAt, start), sql`coalesce(${orders.shipStatus}, '') <> 'cancelled'`,
         sql`not exists (select 1 from stock_moves m where m.order_id = ${orders.id})`)).orderBy(asc(orders.shippedAt)).limit(3000);
-    if (!todo.length) return 0;
-
-    const books = new Map<number, Awaited<ReturnType<typeof productCosts>>>();
-    for (const s of storeIds) books.set(s, await productCosts(s));
+    if (!todo.length) return before.length;
     const pack = await packBook(ownerId);
 
     // Supply: checked RTO pieces first, then lots oldest first
@@ -88,20 +120,13 @@ export async function allocate(ownerId: number, force = false) {
     const lots = await tx.select({ l: stockLots, on: stockPurchases.receivedOn, used: sql<number>`(select count(*) from stock_moves m where m.lot_id = ${stockLots.id})::int` })
       .from(stockLots).innerJoin(stockPurchases, eq(stockPurchases.id, stockLots.purchaseId))
       .where(eq(stockLots.ownerId, ownerId)).orderBy(asc(stockPurchases.receivedOn), asc(stockLots.id));
+    lots.sort((a, b) => lotRank(a.l.state) - lotRank(b.l.state)); // stable: RTO first, then packed, then not packed
     const left = new Map(lots.map((x) => [x.l.id, x.l.qty - x.used]));
 
     let n = 0;
     for (const o of todo) {
-      const book = books.get(o.storeId)!;
       const day = istDay(o.shippedAt ?? o.createdAt);
-      const want: number[] = [];
-      for (const l of o.items) {
-        if (l.free) continue;
-        const v = book.resolve(l);
-        const cat = v != null ? book.itemOf(v) : null;
-        const item = cat != null ? linkOf.get(`${o.storeId}:${cat}`) : undefined;
-        if (item) for (let i = 0; i < Math.max(1, l.quantity); i++) want.push(item);
-      }
+      const want = piecesOf(o);
       if (!want.length) { await tx.insert(stockMoves).values({ ownerId, orderId: o.id, storeId: o.storeId, itemId: 0, source: "skip", at: o.shippedAt ?? o.createdAt }); continue; }
       for (const item of want) {
         const r = shelf.find((x) => x.itemId === item && x.usedMoveId == null);
@@ -118,9 +143,10 @@ export async function allocate(ownerId: number, force = false) {
         const style = pack.styleOn(day);
         if (lot) {
           left.set(lot.l.id, (left.get(lot.l.id) ?? 0) - 1);
+          const lp = lotPack(lot.l.state, style);
           await tx.insert(stockMoves).values({
             ownerId, orderId: o.id, storeId: o.storeId, itemId: item, modelId: lot.l.modelId, source: "lot", lotId: lot.l.id,
-            productPaise: lot.l.unitPaise + lot.l.courierEachPaise, packPaise: pack.sum(NEW_PACK[style], day), packStyle: style, at: o.shippedAt ?? o.createdAt,
+            productPaise: lot.l.unitPaise + lot.l.courierEachPaise, packPaise: pack.sum(lp.keys, day), packStyle: lp.style, at: o.shippedAt ?? o.createdAt,
           });
         } else {
           // No stock entered for it: shipped anyway. Product cost falls back to the store's product cost.
@@ -159,23 +185,23 @@ export async function reallocateFrom(ownerId: number, day: string) {
 export async function pendingReturns(ownerId: number) {
   const rows = await db.select({ m: stockMoves, name: orders.shopifyOrderName, customer: orders.customer, awb: orders.awb, courier: orders.courier, status: orders.shipStatus, at: orders.shipStatusAt, store: stores.name })
     .from(stockMoves).innerJoin(orders, eq(orders.id, stockMoves.orderId)).innerJoin(stores, eq(stores.id, stockMoves.storeId))
-    .where(and(eq(stockMoves.ownerId, ownerId), inArray(stockMoves.source, ["lot", "return", "short"]), inArray(orders.shipStatus, RETURNED),
+    .where(and(eq(stockMoves.ownerId, ownerId), inArray(stockMoves.source, ["lot", "return", "short", "legacy"]), inArray(orders.shipStatus, RETURNED),
       sql`not exists (select 1 from stock_returns r where r.move_id = ${stockMoves.id})`))
     .orderBy(asc(orders.shipStatusAt)).limit(400);
-  const byOrder = new Map<string, { orderId: string; name: string; store: string; customer: string; city: string; awb: string | null; courier: string | null; at: string | null; pieces: { moveId: number; itemId: number; modelId: number | null; style: PackStyle }[] }>();
+  const byOrder = new Map<string, { orderId: string; name: string; store: string; customer: string; city: string; awb: string | null; courier: string | null; at: string | null; pieces: { moveId: number; itemId: number; modelId: number | null; style: PackStyle | null }[] }>();
   for (const r of rows) {
     const o = byOrder.get(r.m.orderId) ?? {
       orderId: r.m.orderId, name: r.name ?? `#${r.m.orderId.slice(-6).toUpperCase()}`, store: r.store, customer: [r.customer.firstName, r.customer.lastName].filter(Boolean).join(" "),
       city: r.customer.city ?? "", awb: r.awb, courier: r.courier, at: r.at?.toISOString() ?? null, pieces: [],
     };
-    o.pieces.push({ moveId: r.m.id, itemId: r.m.itemId, modelId: r.m.modelId, style: r.m.packStyle ?? "box" });
+    o.pieces.push({ moveId: r.m.id, itemId: r.m.itemId, modelId: r.m.modelId, style: r.m.packStyle }); // null: sent before stock began, packing not known
     byOrder.set(r.m.orderId, o);
   }
   return [...byOrder.values()];
 }
 
 /** The stock manager's check of RTO pieces: condition per piece. */
-export async function checkInReturns(ownerId: number, marks: { moveId: number; condition: ReturnCondition }[], by: string) {
+export async function checkInReturns(ownerId: number, marks: { moveId: number; condition: ReturnCondition; style?: PackStyle }[], by: string) {
   if (!marks.length) return 0;
   const moves = await db.select().from(stockMoves).where(and(eq(stockMoves.ownerId, ownerId), inArray(stockMoves.id, marks.map((m) => m.moveId))));
   const pack = await packBook(ownerId);
@@ -184,7 +210,7 @@ export async function checkInReturns(ownerId: number, marks: { moveId: number; c
   for (const mk of marks) {
     const m = moves.find((x) => x.id === mk.moveId);
     if (!m) continue;
-    const style = m.packStyle ?? "box";
+    const style: PackStyle = m.packStyle ?? (mk.style === "panni" ? "panni" : "box"); // sent before stock began: the stock manager says how it was packed
     if (!conditionsFor(style).includes(mk.condition)) continue;
     const re = repackFor(style, mk.condition);
     const res = await db.insert(stockReturns).values({
@@ -257,7 +283,7 @@ export async function setLinks(ownerId: number, itemId: number, picks: { storeId
 }
 
 /** A purchase: lots of models with their rate; the courier charge is shared equally per piece. */
-export async function addPurchase(ownerId: number, p: { receivedOn: string; courierPaise: number; note?: string; lines: { itemId: number; modelId: number; qty: number; unitPaise: number }[] }, by: string) {
+export async function addPurchase(ownerId: number, p: { receivedOn: string; courierPaise: number; note?: string; lines: { itemId: number; modelId: number; qty: number; unitPaise: number; state?: LotState }[] }, by: string) {
   const lines = p.lines.filter((l) => l.qty > 0 && l.unitPaise >= 0);
   if (!lines.length) return { error: "Add at least one model with a quantity." };
   const models = await db.select({ id: stockModels.id, itemId: stockModels.itemId }).from(stockModels).innerJoin(stockItems, eq(stockItems.id, stockModels.itemId)).where(eq(stockItems.ownerId, ownerId));
@@ -265,7 +291,8 @@ export async function addPurchase(ownerId: number, p: { receivedOn: string; cour
   const pieces = lines.reduce((a, l) => a + l.qty, 0);
   const each = pieces ? Math.round(Math.max(0, p.courierPaise) / pieces) : 0;
   const [pu] = await db.insert(stockPurchases).values({ ownerId, receivedOn: p.receivedOn, courierPaise: Math.max(0, p.courierPaise), note: p.note?.trim().slice(0, 200) || null, createdBy: by }).returning();
-  for (const l of lines) await db.insert(stockLots).values({ purchaseId: pu.id, ownerId, itemId: l.itemId, modelId: l.modelId, qty: l.qty, unitPaise: l.unitPaise, courierEachPaise: each });
+  const STATES: LotState[] = ["raw", "box", "panni", "rto_box", "rto_panni", "rto_label"];
+  for (const l of lines) await db.insert(stockLots).values({ purchaseId: pu.id, ownerId, itemId: l.itemId, modelId: l.modelId, qty: l.qty, unitPaise: l.unitPaise, courierEachPaise: each, state: STATES.includes(l.state as LotState) ? l.state : "raw" });
   // Orders shipped since this purchase's date may have gone out with "no stock": work them out again
   await reallocateFrom(ownerId, p.receivedOn);
   return { ok: true, id: pu.id, each };
@@ -293,7 +320,7 @@ export async function setStyle(ownerId: number, style: PackStyle, fromDate: stri
 // ---------- the page ----------
 export async function stockPage(ownerId: number) {
   await allocate(ownerId).catch((e) => console.error("[stock] allocate", e));
-  const [items, models, links, purchases, lots, used, shelf, moves, pending, pack, ownStores] = await Promise.all([
+  const [items, models, links, purchases, lots, used, shelf, moves, pending, pack, courier, ownStores] = await Promise.all([
     db.select().from(stockItems).where(eq(stockItems.ownerId, ownerId)).orderBy(asc(stockItems.id)),
     db.select({ m: stockModels }).from(stockModels).innerJoin(stockItems, eq(stockItems.id, stockModels.itemId)).where(eq(stockItems.ownerId, ownerId)).orderBy(asc(stockModels.id)),
     db.select({ l: stockLinks, title: catalogItems.title, store: stores.name }).from(stockLinks).innerJoin(stockItems, eq(stockItems.id, stockLinks.itemId))
@@ -306,6 +333,10 @@ export async function stockPage(ownerId: number) {
       .from(stockMoves).where(and(eq(stockMoves.ownerId, ownerId), sql`${stockMoves.source} <> 'skip'`)).groupBy(stockMoves.source, stockMoves.itemId),
     pendingReturns(ownerId),
     packBook(ownerId),
+    // Pieces with the courier right now (not delivered, not back, not cancelled)
+    db.select({ itemId: stockMoves.itemId, n: sql<number>`count(*)::int` }).from(stockMoves).innerJoin(orders, eq(orders.id, stockMoves.orderId))
+      .where(and(eq(stockMoves.ownerId, ownerId), inArray(stockMoves.source, ["lot", "return", "short", "legacy"]), isNull(orders.deliveredAt),
+        sql`coalesce(${orders.shipStatus}, '') not in ('delivered', 'rto', 'returned', 'cancelled')`)).groupBy(stockMoves.itemId),
     db.select({ id: stores.id, name: stores.name }).from(stores).where(and(eq(stores.ownerId, ownerId), eq(stores.active, true))).orderBy(asc(stores.id)),
   ]);
   const usedOf = new Map(used.map((u) => [u.lot, u.n]));
@@ -327,11 +358,16 @@ export async function stockPage(ownerId: number) {
     return {
       id: it.id, name: it.name, models: byModel,
       newLeft: byModel.reduce((a, m) => a + m.left, 0), newValue: byModel.reduce((a, m) => a + m.value, 0),
+      newBox: mine.filter((l) => l.state === "box").reduce((a, l) => a + Math.max(0, l.left), 0),
+      newPanni: mine.filter((l) => l.state === "panni").reduce((a, l) => a + Math.max(0, l.left), 0),
+      newRaw: mine.filter((l) => l.state === "raw").reduce((a, l) => a + Math.max(0, l.left), 0),
+      startRto: mine.filter((l) => l.state.startsWith("rto")).reduce((a, l) => a + Math.max(0, l.left), 0),
+      withCourier: courier.find((c) => c.itemId === it.id)?.n ?? 0,
       readyBox: ready.filter((r) => r.repackStyle === "box").length, readyPanni: ready.filter((r) => r.repackStyle === "panni").length,
       readyValue: ready.reduce((a, r) => a + (r.productPaise ?? 0), 0),
       damaged: sh.filter((r) => r.condition === "product_damaged").length, damagedValue: sh.filter((r) => r.condition === "product_damaged").reduce((a, r) => a + (r.productPaise ?? 0), 0),
       stolen: sh.filter((r) => r.condition === "stolen").length, stolenValue: sh.filter((r) => r.condition === "stolen").reduce((a, r) => a + (r.productPaise ?? 0), 0),
-      shipped: mv.filter((x) => x.source !== "short").reduce((a, x) => a + x.n, 0), short: mv.filter((x) => x.source === "short").reduce((a, x) => a + x.n, 0),
+      shipped: mv.filter((x) => x.source !== "short" && x.source !== "legacy").reduce((a, x) => a + x.n, 0), short: mv.filter((x) => x.source === "short").reduce((a, x) => a + x.n, 0),
       waiting: pending.reduce((a, p) => a + p.pieces.filter((x) => x.itemId === it.id).length, 0),
       links: links.filter((l) => l.l.itemId === it.id).map((l) => ({ storeId: l.l.storeId, catalogItemId: l.l.catalogItemId, title: l.title, store: l.store })),
     };
@@ -341,7 +377,7 @@ export async function stockPage(ownerId: number) {
     const ls = lotRows.filter((l) => l.purchaseId === p.id);
     return {
       id: p.id, receivedOn: p.receivedOn, courierPaise: p.courierPaise, note: p.note, by: p.createdBy,
-      lines: ls.map((l) => ({ item: items.find((i) => i.id === l.itemId)?.name ?? "?", model: l.model, qty: l.qty, unitPaise: l.unitPaise, courierEachPaise: l.courierEachPaise, left: l.left })),
+      lines: ls.map((l) => ({ item: items.find((i) => i.id === l.itemId)?.name ?? "?", model: l.model, state: l.state, qty: l.qty, unitPaise: l.unitPaise, courierEachPaise: l.courierEachPaise, left: l.left })),
       pieces: ls.reduce((a, l) => a + l.qty, 0), value: ls.reduce((a, l) => a + l.qty * l.unitPaise, 0) + p.courierPaise,
     };
   });
@@ -386,7 +422,7 @@ export async function stockCostsFor(storeId: number, ownerId: number | null, ord
   await allocate(ownerId).catch(() => 0);
   for (let i = 0; i < orderIds.length; i += 1000) {
     const rows = await db.select({ o: stockMoves.orderId, p: stockMoves.productPaise, k: stockMoves.packPaise, s: stockMoves.source })
-      .from(stockMoves).where(and(inArray(stockMoves.orderId, orderIds.slice(i, i + 1000)), sql`${stockMoves.source} <> 'skip'`));
+      .from(stockMoves).where(and(inArray(stockMoves.orderId, orderIds.slice(i, i + 1000)), sql`${stockMoves.source} not in ('skip', 'legacy')`));
     for (const r of rows) {
       const x = per.get(r.o) ?? { product: 0, pack: 0 };
       x.product = x.product == null || r.p == null ? null : x.product + r.p;
