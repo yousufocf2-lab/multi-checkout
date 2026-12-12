@@ -925,6 +925,13 @@
       "when": 1799010000000,
       "tag": "0131_vyros_frost_fix",
       "breakpoints": true
+    },
+    {
+      "idx": 132,
+      "version": "7",
+      "when": 1799096400000,
+      "tag": "0132_open_calls_to_ziya",
+      "breakpoints": true
     }
   ]
 }
