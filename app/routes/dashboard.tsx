@@ -6,7 +6,7 @@ import { AutoRefresh } from "~/components/AutoRefresh";
 import { BrandIcon, BrandLockup, BusyOverlay } from "~/components/Brand";
 import { Icon, type IconName } from "~/components/Icons";
 import { useBodyScrollLock } from "~/components/useBodyScrollLock";
-import { IDLE_MS, can, loginStamp, needsKyc, requireViewer, touchSession, viewerStores } from "~/lib/auth.server";
+import { IDLE_MS, can, loginStamp, needsKyc, rememberToken, requireViewer, touchSession, viewerStores } from "~/lib/auth.server";
 import { requireAppHost } from "~/lib/host.server";
 import { startRechargeWatcher } from "~/lib/recharges.server";
 import { startShipmentWatcher } from "~/lib/logistics.server";
@@ -133,6 +133,7 @@ export async function loader({ request }: LoaderFunctionArgs) {
       pay: myPay,
     },
     idleMs: IDLE_MS,
+    remember: await rememberToken(request).catch(() => null),
     stores: list.map((s) => ({ id: s.id, name: s.name, active: s.active, logoUrl: s.logoUrl, domain: s.shopDomain, profitEnabled: s.profitEnabled, storefront: s.storefrontEnabled, platform: s.platform, businessType: s.businessType, usageBilling: s.usageBilling, ownerId: s.ownerId, live: isLive(s), waOwn: ownConnected(s.waOwn), ai: aiEnabledFor(s),
       avatar })),
     selected,
@@ -154,8 +155,10 @@ type StoreItem = ReturnType<typeof useLoaderData<typeof loader>>["stores"][numbe
 const STORE_TOOL = /^\/dashboard(\/?$|\/orders|\/ads$|\/compare$)|^\/store\//;
 
 export default function DashboardLayout() {
-  const { kycPending, viewer, stores, selected, idleMs, dropshipAlerts, waPending, connectPending, support, nextDemo, login, adminWa, hasPasskey, inboxUnread, waiAsks, waHandoffs, leavesPending } = useLoaderData<typeof loader>();
+  const { kycPending, viewer, stores, selected, idleMs, dropshipAlerts, waPending, connectPending, support, nextDemo, login, adminWa, hasPasskey, inboxUnread, waiAsks, waHandoffs, leavesPending, remember } = useLoaderData<typeof loader>();
   const [open, setOpen] = useState(false);
+  // Phones: keep the login's remember token so a reload that loses the cookie logs straight back in (see login.tsx)
+  useEffect(() => { try { if (remember) localStorage.setItem("gp:remember", remember); } catch { /* storage off */ } }, [remember]);
   const [palette, setPalette] = useState(false);
   const [themeMode, setThemeMode] = useState<"light" | "dark">("light");
   const location = useLocation();

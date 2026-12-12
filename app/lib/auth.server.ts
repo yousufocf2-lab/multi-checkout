@@ -52,6 +52,57 @@ function getStorage() {
   return storage;
 }
 
+// ---------- staying logged in on phones ----------
+// iPhone Safari was seen sending the login cookie with the dashboard's own data requests but not with a page reload,
+// which looked like a logout on every refresh. Phones (and Safari) also keep a signed "remember" token in the page's
+// storage; the login page uses it to put the login back without asking. Desktop browsers never get one (there the
+// login still ends when the browser closes). Changing the password makes old tokens stop working.
+const REMEMBER_MS = 30 * 86400_000;
+const pwTag = (secret: string) => crypto.createHash("sha256").update(`${env.sessionSecret}:${secret}`).digest("base64url").slice(0, 12);
+const remSig = (payload: string) => crypto.createHmac("sha256", env.sessionSecret).update(`remember:${payload}`).digest("base64url");
+
+/** A token for this login, or null on desktop browsers. */
+export async function rememberToken(request: Request): Promise<string | null> {
+  if (!keepFor(request)) return null;
+  const s = await getStorage().getSession(request.headers.get("Cookie"));
+  let who = "", tag = "";
+  if (s.get("admin")) { who = "a"; tag = pwTag(env.adminPassword); }
+  else if (s.get("tid")) {
+    const [m] = await db.select({ id: teamMembers.id, h: teamMembers.passwordHash }).from(teamMembers).where(eq(teamMembers.id, s.get("tid")!)).limit(1);
+    if (!m) return null;
+    who = `t${m.id}`; tag = pwTag(m.h ?? "");
+  } else if (s.get("uid")) {
+    const [u] = await db.select({ id: users.id, h: users.passwordHash }).from(users).where(eq(users.id, s.get("uid")!)).limit(1);
+    if (!u) return null;
+    who = `u${u.id}`; tag = pwTag(u.h ?? `google:${u.id}`);
+  } else return null;
+  const payload = `${who}.${Date.now() + REMEMBER_MS}.${tag}`;
+  return `${payload}.${remSig(payload)}`;
+}
+
+/** The login a remember token stands for, if it is genuine, not expired and its password hasn't changed. */
+export async function loginFromToken(token: string): Promise<LoginResult | null> {
+  const parts = token.split(".");
+  if (parts.length !== 4) return null;
+  const [who, exp, tag, sig] = parts;
+  const payload = `${who}.${exp}.${tag}`;
+  if (!safeEqual(sig, remSig(payload)) || !(Number(exp) > Date.now())) return null;
+  if (who === "a") return tag === pwTag(env.adminPassword) ? { admin: true } : null;
+  const id = Number(who.slice(1));
+  if (!Number.isInteger(id) || id <= 0) return null;
+  if (who[0] === "t") {
+    const [m] = await db.select().from(teamMembers).where(eq(teamMembers.id, id)).limit(1);
+    if (!m || !m.active || (m.expiresAt && m.expiresAt.getTime() < Date.now()) || tag !== pwTag(m.passwordHash ?? "")) return null;
+    return { member: m };
+  }
+  if (who[0] === "u") {
+    const [u] = await db.select().from(users).where(eq(users.id, id)).limit(1);
+    if (!u || !u.active || tag !== pwTag(u.passwordHash ?? `google:${u.id}`)) return null;
+    return { user: u };
+  }
+  return null;
+}
+
 // ---------- passwords ----------
 
 export async function hashPassword(pw: string) {
@@ -344,7 +395,7 @@ export async function endSession(request: Request, reason?: string) {
   console.log(`[auth] logout reason=${reason || "button"} · ua=${(request.headers.get("user-agent") ?? "").slice(0, 140)}`);
   const st = getStorage();
   const s = await st.getSession(request.headers.get("Cookie"));
-  return redirect(reason === "idle" ? "/login?expired=1" : reason === "closed" ? "/login?closed=1" : "/login", { headers: [["Set-Cookie", await st.destroySession(s)], ["Set-Cookie", await clearUnlocksHeader()]] });
+  return redirect(reason === "idle" ? "/login?expired=1&out=1" : reason === "closed" ? "/login?closed=1&out=1" : "/login?out=1", { headers: [["Set-Cookie", await st.destroySession(s)], ["Set-Cookie", await clearUnlocksHeader()]] });
 }
 
 /** Marks the session as active now. Returns a Set-Cookie value, or null if the session is gone or idle. */

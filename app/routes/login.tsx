@@ -1,6 +1,7 @@
 import type { ActionFunctionArgs, LoaderFunctionArgs, MetaFunction } from "@remix-run/node";
 import { json, redirect } from "@remix-run/node";
-import { Form, Link, useActionData, useLoaderData, useNavigation, useSearchParams } from "@remix-run/react";
+import { Form, Link, useActionData, useLoaderData, useNavigate, useNavigation, useSearchParams } from "@remix-run/react";
+import { useEffect, useState } from "react";
 import { BusyOverlay } from "~/components/Brand";
 import { AuthShell } from "~/components/AuthShell";
 import { Notice, PasswordInput, SubmitButton, TextField } from "~/components/ui";
@@ -44,10 +45,38 @@ export default function Login() {
     : params.get("expired") === "1" ? "Your login has ended. Please log in again."
     : null;
   const loggingIn = nav.state !== "idle" && (nav.formData?.get("password") != null || nav.location?.pathname.startsWith("/dashboard"));
+  const navigate = useNavigate();
+  const [restoring, setRestoring] = useState(false);
+  // After a reload on a phone (iPhone Safari) the page itself can arrive without the login cookie while the app's own
+  // requests still have it, or the cookie is gone but the phone kept its remember token. Either way: straight back in,
+  // without a full page load. A real logout (?out=1) forgets the token.
+  useEffect(() => {
+    const KEY = "gp:remember";
+    if (params.get("out") === "1") { try { localStorage.removeItem(KEY); } catch { /* ignore */ } return; }
+    const to = next.startsWith("/") && !next.startsWith("//") ? next : "/dashboard";
+    let token: string | null = null;
+    try { token = localStorage.getItem(KEY); } catch { /* storage off */ }
+    let gone = false;
+    (async () => {
+      try {
+        const c = await fetch("/session/check", { credentials: "same-origin", cache: "no-store" });
+        if (gone) return;
+        if (c.ok) { setRestoring(true); navigate(to, { replace: true }); return; }
+        if (!token) return;
+        setRestoring(true);
+        const r = await fetch("/session/restore", { method: "POST", body: new URLSearchParams({ token }), credentials: "same-origin" });
+        if (gone) return;
+        if (r.ok) { navigate(to, { replace: true }); return; }
+        try { localStorage.removeItem(KEY); } catch { /* ignore */ }
+        setRestoring(false);
+      } catch { setRestoring(false); }
+    })();
+    return () => { gone = true; };
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   return (
     <>
-      {loggingIn && !data?.error && <BusyOverlay title="Logging you in" note="Getting your dashboard ready." />}
+      {((loggingIn && !data?.error) || restoring) && <BusyOverlay title="Logging you in" note="Getting your dashboard ready." />}
       <AuthShell
         title="Welcome back"
         subtitle="Log in to manage your stores, checkout and orders."
