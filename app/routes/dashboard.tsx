@@ -130,6 +130,8 @@ export async function loader({ request }: LoaderFunctionArgs) {
       perms: team ? team.perms : null, // null = everything (super admin / store owner)
       isTeam: Boolean(team),
       isMember: viewer.role === "owner" && Boolean(viewer.member),
+      // A CA / accountant login (Accounts view only) isn't on the payroll: no My pay, salary bar, breaks or leave
+      paid: viewer.role === "owner" && Boolean(viewer.member) && viewer.member!.perms.some((p) => p !== "finance"),
       pay: myPay,
     },
     idleMs: IDLE_MS,
@@ -242,7 +244,7 @@ export default function DashboardLayout() {
     { label: "Messages & OTP", to: storeHref("message-usage"), icon: "chat", match: /\/message-usage$|next=message-usage\b/, show: may("billing") || may("finance") },
     { label: "Railway Usage", to: storeHref("railway-usage"), icon: "layers", match: /\/railway-usage$|next=railway-usage\b/, show: Boolean(focus?.usageBilling) && (may("billing") || may("finance")) },
     { label: "Team & access", to: "/dashboard/team", icon: "users", show: !isAdmin && may("team") },
-    { label: viewer.isMember ? "My pay" : "Team pay", to: "/dashboard/my-pay", icon: "wallet", show: !isAdmin && (viewer.isMember || may("team")) },
+    { label: viewer.isMember ? "My pay" : "Team pay", to: "/dashboard/my-pay", icon: "wallet", show: !isAdmin && (viewer.isMember ? viewer.paid : may("team")) },
     { label: "App settings", to: "/dashboard/app-settings", icon: "bell", show: !isAdmin },
     { label: "Notifications", to: "/dashboard/notify-stores", icon: "bell", show: isAdmin && !viewer.isTeam },
     { label: "Team & access", to: `/dashboard/team?owner=${focus?.ownerId ?? ""}`, icon: "users", match: (p, q) => p === "/dashboard/team" && q.includes(`owner=${focus?.ownerId}`), show: isAdmin && Boolean(focus?.ownerId) && may("stores") },
@@ -422,7 +424,7 @@ export default function DashboardLayout() {
           {!location.pathname.startsWith("/dashboard/security") && <PasskeyPrompt has={hasPasskey} />}
           {viewer.role === "owner" && <InstallAppBanner />}
           <AppUpdateBar />
-          {viewer.role === "owner" && viewer.isMember && <TeamBar />}
+          {viewer.role === "owner" && viewer.isMember && viewer.paid && <TeamBar />}
           {(viewer.role === "owner" || (viewer.role === "admin" && !viewer.isTeam)) && <LiveAlerts />}
           {viewer.role === "owner" && <AppPush />}
           <PullToRefresh />

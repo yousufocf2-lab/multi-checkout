@@ -1,6 +1,6 @@
 import type { ActionFunctionArgs, LoaderFunctionArgs } from "@remix-run/node";
 import { orderValueSql } from "~/lib/order-value.server";
-import { json } from "@remix-run/node";
+import { json, redirect } from "@remix-run/node";
 import { Form, Link, useActionData, useLoaderData, useNavigation, useSearchParams } from "@remix-run/react";
 import { useMemo, useState } from "react";
 import { Icon } from "~/components/Icons";
@@ -16,6 +16,9 @@ export async function loader({ request }: LoaderFunctionArgs) {
   const list = await viewerStores(viewer);
   const ids = list.map((s) => s.id);
   const isAdmin = viewer.role === "admin";
+  // One store and a page asked for: no point picking, open it straight away
+  const next = new URL(request.url).searchParams.get("next") ?? "";
+  if (!isAdmin && list.length === 1 && SECTIONS[next]) throw redirect(`${storePath(list[0].id)}/${next}`);
   const [stats, owners, couriers] = await Promise.all([
     ids.length
       ? db.select({
@@ -80,6 +83,7 @@ const SECTIONS: Record<string, string> = {
   settings: "store profile", locations: "locations", checkout: "checkout settings", "payment-rules": "payment offers", payments: "payments", design: "checkout design", install: "setup", wallet: "wallet", rto: "RTO Suite",
   logistics: "logistics", "rto-shield": "RTO Shield", funnel: "checkout funnel", profit: "sales and profit", drafts: "draft orders",
   catalog: "products", collections: "collections", inventory: "inventory", themes: "themes", pages: "pages", website: "domains", integrations: "integrations", "to-ship": "orders to ship",
+  remittance: "P&L Analytics", inbox: "WhatsApp inbox", "message-usage": "message usage",
 };
 
 export default function StoresList() {

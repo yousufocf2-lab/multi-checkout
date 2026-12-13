@@ -95,7 +95,10 @@ export async function loader({ request }: LoaderFunctionArgs) {
   if (viewer.role === "owner" && viewer.member && !can(viewer, "orders")) {
     const first = ([["inbox", "/dashboard/stores?next=inbox"], ["ads", "/dashboard/ads"], ["offers", "/dashboard/stores?next=promotions"], ["rto", "/dashboard/stores?next=shipping"], ["finance", "/dashboard/stores?next=remittance"],
       ["billing", "/dashboard/stores?next=wallet"], ["settings", "/dashboard/stores?next=settings"], ["team", "/dashboard/team"]] as const).find(([p]) => can(viewer, p));
-    throw redirect(first?.[1] ?? "/dashboard/support");
+    const to = first?.[1] ?? "/dashboard/support";
+    const sec = to.match(/^\/dashboard\/stores\?next=(.+)$/)?.[1];
+    // Only one store: straight into it, no store list in between
+    throw redirect(sec && all.length === 1 ? `${storePath(all[0].id)}/${sec}` : to);
   }
   const { scope, picked, locked } = await dashboardScope(request, all);
   const range = resolveRange(new URL(request.url).searchParams, await earliestDate(scope));
