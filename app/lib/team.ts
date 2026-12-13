@@ -35,7 +35,11 @@ export const OWNER_PERMS: (Perm & { group: "Sell" | "Grow" | "Manage" })[] = [
   { id: "settings", label: "Store settings", description: "Store profile, payments, checkout, locations, domains and WhatsApp settings.", group: "Manage" },
   { id: "developer", label: "Developer tools", description: "Store connection, integrations and order webhooks.", group: "Manage" },
   { id: "team", label: "Manage team", description: "Add members, approve collaborators and change access.", group: "Manage" },
+  { id: "finance", label: "Accounts view (read only)", description: "For a CA or accountant: sales, delivered, RTO and every cost on P&L Analytics, shipments, Growpefy bills and invoices, wallet and message usage. Can see and download, but can't change anything.", group: "Manage" },
 ];
+
+/** Permissions that only let a member look: with these alone, every save, payment or change is refused. */
+const VIEW_ONLY = ["finance"];
 
 /** Older logins were given broader permissions; these keep them working after the split. */
 const IMPLIES: Record<string, string[]> = { settings: ["products", "online_store", "developer"], orders: ["analytics", "confirm"] };
@@ -67,6 +71,7 @@ export const OWNER_ROLES: OwnerRole[] = [
   { id: "marketing", label: "Marketer", group: "Store", description: "Ads, discounts and the numbers behind them.", perms: ["ads", "offers", "analytics", "orders"] },
   { id: "merchandiser", label: "Merchandiser", group: "Store", description: "Adds products, prices and stock, runs product offers.", perms: ["products", "offers"] },
   { id: "editor", label: "Online store editor", group: "Store", description: "Designs the website: themes, pages and banners.", perms: ["online_store", "products"] },
+  { id: "ca", label: "CA (accounts, read only)", group: "Organization", description: "For your CA: sales, delivered, RTO, bills and every cost. Sees and downloads everything, changes nothing.", perms: ["finance"] },
   { id: "accounts", label: "Accounts", group: "Organization", description: "Bills, receipts and order value for bookkeeping.", perms: ["billing", "orders", "analytics"] },
   { id: "developer", label: "Developer", group: "Organization", description: "Connects the store, apps and webhooks. Good for agencies.", perms: ["developer", "settings"] },
 ];
@@ -82,8 +87,8 @@ type Need = "open" | string | null;
 const STORE_SECTION: Record<string, string> = {
   orders: "orders", funnel: "analytics", diagnostics: "analytics", ads: "ads", google: "ads", inbox: "inbox", whatsapp: "settings",
   discounts: "offers", coupons: "offers", offers: "offers", gifts: "offers",
-  logistics: "rto", shipping: "rto", rto: "rto", "rto-shield": "rto", "ship-failed": "rto", remittance: "rto", kitchen: "orders", restaurant: "settings",
-  wallet: "billing", settings: "settings", design: "settings", install: "developer", payments: "settings", locations: "settings", checkout: "settings", "payment-rules": "settings",
+  logistics: "rto|finance", shipping: "rto", rto: "rto", "rto-shield": "rto", "ship-failed": "rto", remittance: "rto|finance", kitchen: "orders", restaurant: "settings",
+  wallet: "billing|finance", billing: "billing|finance", "message-usage": "billing|finance", "railway-usage": "billing|finance", settings: "settings", design: "settings", install: "developer", payments: "settings", locations: "settings", checkout: "settings", "payment-rules": "settings",
   products: "open",
   promotions: "offers", "to-ship": "orders", profit: "ads",
   catalog: "products", collections: "products", inventory: "products", media: "products", themes: "online_store", editor: "online_store",
@@ -122,12 +127,13 @@ function needFor(scope: Scope, path: string): Need {
   return null;
 }
 
-/** Whether a team member with these permissions may open this dashboard path. */
-export function memberMayOpen(scope: Scope, perms: string[], path: string) {
+/** Whether a team member with these permissions may open this dashboard path. `write` = a save or change (not a page view):
+ *  view-only permissions (Accounts view) never count for those. */
+export function memberMayOpen(scope: Scope, perms: string[], path: string, write = false) {
   const need = needFor(scope, path);
   if (need === "open") return true;
   if (need == null) return false;
-  const have = effectivePerms(scope, perms);
+  const have = effectivePerms(scope, perms).filter((p) => !write || !VIEW_ONLY.includes(p));
   return need.split("|").some((p) => have.includes(p)); // "a|b" = either permission
 }
 

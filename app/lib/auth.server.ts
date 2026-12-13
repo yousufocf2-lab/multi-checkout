@@ -186,7 +186,7 @@ function memberBlocked(v: Viewer, request: Request) {
   const path = new URL(request.url).pathname;
   if (!path.startsWith("/dashboard") && !path.startsWith("/store/")) return false;
   if (v.role === "admin" && v.staff) return !memberMayOpen("platform", v.staff.perms, path);
-  if (v.role === "owner" && v.member) return !memberMayOpen("owner", v.member.perms, path);
+  if (v.role === "owner" && v.member) return !memberMayOpen("owner", v.member.perms, path, request.method !== "GET" && request.method !== "HEAD");
   return false;
 }
 
