@@ -329,6 +329,6 @@ export async function parcelReceived(store: Store, conv: { id: number; phone: st
   }
   console.log(`[delivery-note] store ${store.id} ${name}: customer has the parcel, courier shows ${status} (${allShots} photo(s))`);
   return allShots
-    ? { ok: true, tell: "Thank them warmly in one short line, e.g. 'Shukriya sir! Photos mil gayi hain. Hamari team courier se turant baat karke aapka order theek karwa degi aur aapki baat par bhi kaam karegi.' Then help with their complaint as your other instructions say." }
-    : { ok: true, tell: "Ask them politely, right now, for 3 photos for their satisfaction (tasalli ke liye), in Hinglish: '1. Parcel ke upar wala label slip, jisme aapka naam aur AWB number dikhe. 2. Andar ka product. 3. Label ki ek close-up photo, jise aasani se padha ja sake.' When the photos come (you see 📷 messages), call parcel_received again with photos true. Don't hand off before that. Never say a team member's name: say 'hamare delivery manager' or 'hamari team'." };
+    ? { ok: true, tell: "Thank them for the photos in one short line, e.g. 'Shukriya! Photos mil gayi hain.' Don't promise any date: the 3 working days message goes out by itself. Never say a team member's name." }
+    : { ok: true, tell: "Also call product_issue now if you haven't, and ask for the 3 photos in the words PRODUCT COMPLAINT gives ('Aap chinta na karein…'). Never say a team member's name." };
 }

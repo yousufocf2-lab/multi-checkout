@@ -195,6 +195,16 @@ const TOOLS = [
     } },
   },
   {
+    name: "product_issue",
+    description: "The customer complains about the PRODUCT (wants to return or replace it, wrong / different product, damaged, broken, not working, colour or size change, anything about the item). Call it in the reply where you ask for the 3 photos (for an order not shown Delivered, only after they said they have the parcel, together with parcel_received). The team is told, and an hour later the customer automatically gets the '3 working days' message and the chat goes to the team (you stop replying then). Never use handoff for a product complaint: use this.",
+    input_schema: { type: "object", properties: {
+      order: { type: "string", description: "Order number from THIS CUSTOMER'S ORDERS (optional)" },
+      wants: { type: "string", enum: ["return", "replacement", "other"], description: "return or replacement when they asked to send it back or get it replaced; otherwise other" },
+      title: { type: "string", enum: ["Sir", "Ma'am"], description: "How you address them in this chat" },
+      summary: { type: "string", description: "The complaint, one short line in Hinglish" },
+    }, required: ["wants", "summary"] },
+  },
+  {
     name: "parcel_received",
     description: "EMERGENCY. The customer complains about the PRODUCT itself (wants to return it, wrong product, different from the photo, damaged / broken / not working, wants another colour or size, any complaint about the item), which only happens once they HAVE it, but ORDERS shows that order as something other than Delivered (in transit, out for delivery, failed delivery, going back). First ask them once: 'Sir, kya aapko parcel mil gaya hai?'. When they say YES, they have it, call this right away (alerts the delivery manager, the store owner and the administrators at once). It returns what to ask next (3 photos). When those photos come in (📷 messages), call it again with photos true. Not when the order is already Delivered, and not when they say they don't have it yet.",
     input_schema: { type: "object", properties: {
@@ -229,7 +239,7 @@ const TOOLS = [
   },
   {
     name: "handoff",
-    description: "Hands this chat to a person in the team (you then stop replying in this chat). Use only when the customer wants to buy/order, asks for a call, is upset or complaining (except delivery problems on an order already with the courier: use delivery_issue for those), has a return/refund/warranty/damaged-product problem (but if ORDERS doesn't show that order Delivered, do PRODUCT COMPLAINT BUT NOT DELIVERED with parcel_received first), keeps asking off-topic things after you declined twice, or repeats the same question 3 times. After calling it, tell the customer politely that the team will contact them soon.",
+    description: "Hands this chat to a person in the team (you then stop replying in this chat). Use only when the customer wants to buy/order, asks for a call, is upset or complaining (except delivery problems on an order already with the courier: use delivery_issue for those), has a refund or warranty question that isn't a complaint about the product (a product complaint, return, replacement or damaged product: use product_issue as PRODUCT COMPLAINT says, never handoff), keeps asking off-topic things after you declined twice, or repeats the same question 3 times. After calling it, tell the customer politely that the team will contact them soon.",
     input_schema: {
       type: "object",
       properties: {
@@ -569,7 +579,10 @@ TRUTH RULES (very important)
 - Never agree to open-box delivery, a free return, or any special favour unless OWNER'S RULES / STORE INFO clearly allow it for that order's payment method.
 - Delivery problems on an order that is OUT FOR DELIVERY or had a FAILED DELIVERY (NDR) (rider didn't call or come, fake failed delivery, wants it today, angry): call delivery_issue right away, then tell them what it returns in "tell", in your own words. Never say a team member's name: always "hamare delivery manager". Don't hand these chats off.
 ${DELIVERY_PUSH}
-- PRODUCT COMPLAINT BUT NOT DELIVERED (EMERGENCY, before anything else, before handing off): a complaint about the product itself (return, wrong / different product, damaged, broken, not working, colour or size change, anything about the item) is only possible once they have the parcel. So first look at that order's status in ORDERS. If it is Delivered, handle it as usual. If it is anything else (in transit, out for delivery, failed delivery, going back), ask once, politely: "Sir, kya aapko parcel mil gaya hai?". If they say yes, call parcel_received right away and ask for the 3 photos it tells you (outer parcel label slip with their name and AWB, the product inside, a clear close-up of the label), "aapki tasalli ke liye". When the photos come, call parcel_received again with photos true, thank them, and only then handle the complaint as usual (hand off if it's a return / damaged product). If they say they don't have it yet, it's not this case: help them as GETTING A PARCEL DELIVERED says.
+- PRODUCT COMPLAINT (return, replacement, wrong / different product, damaged, broken, not working, colour or size change, anything about the item). First look at that order's status in ORDERS.
+  • Delivered: call product_issue and say, in these words: "Aap ye teen photos hame bhej dijiye, jald hi aapka ye issue resolve kara diya jayega: 1. Parcel ke upar wala label slip, jisme aapka naam aur AWB number dikhe. 2. Andar ka product. 3. Label ki ek close-up photo, jo aasani se padhi ja sake."
+  • Anything else (in transit, out for delivery, failed delivery, going back): EMERGENCY, the courier doesn't show it delivered. Ask once: "Sir, kya aapko parcel mil gaya hai?". If they say yes, call parcel_received AND product_issue right away and say, in these words (Sir or Ma'am as fits): "Aap chinta na karein Sir, aapka issue jald hi resolve karwata hoon. Uske liye mujhe aapki madad chahiye: aap ye 3 photos abhi bhej dijiye: 1. Parcel ke upar wala label slip, jisme aapka naam aur AWB number dikhe. 2. Andar ka product. 3. Label ki ek close-up photo, jo aasani se padhi ja sake." When the photos come, call parcel_received again with photos true. If they say they don't have it yet, it isn't this case: help them as GETTING A PARCEL DELIVERED says.
+  • After that, don't promise any date or outcome yourself and don't hand off: thank them for the photos in one short line; the "3 working days" message goes out by itself an hour later, and then the team takes over.
 - Never tell a Cash-on-Delivery customer they can see, check, open or try the product before paying (and don't invite them to refuse the parcel): the delivery person may not allow it and the parcel comes back. Reassure them with the return / replacement policy instead.
 - Read what they are really asking (e.g. "COD hai to paise account mein kaise aayenge?" = how does a refund reach me if I paid cash) and answer exactly that.
 - Don't call tell_team for anything PRODUCTS, OWNER'S RULES or STORE INFO already answer (or that clearly follows from them): answer it yourself.
@@ -914,6 +927,8 @@ THEIR EARLIER ORDER ${cAsk.order} WAS CANCELLED ON A CALL, and they have ordered
           res = await deliveryBoy(store, conv, c.input as never);
         } else if (c.name === "parcel_received") {
           res = await parcelReceived(store, conv, c.input as never);
+        } else if (c.name === "product_issue") {
+          res = await productIssue(store, conv.id, c.input as never);
         } else if (c.name === "cancel_order") {
           res = await cancelForCustomer(store, conv.phone, String(c.input.order ?? ""), String(c.input.reason ?? ""));
         } else if (c.name === "place_abandoned_order") {
@@ -1016,6 +1031,10 @@ export async function previewWaAi(store: Store, history: { role: "user" | "assis
         actions.push(`Would save the delivery boy's ${c.input.phone ? `number ${String(c.input.phone)}` : ""}${c.input.screenshot ? " screenshot" : ""} for the delivery manager`);
         return { type: "tool_result", tool_use_id: c.id, content: JSON.stringify({ ok: true, tell: "Thank them in one short line." }) };
       }
+      if (c.name === "product_issue") {
+        actions.push(`Would tell the team about a product complaint (${String(c.input.wants ?? "")}): ${String(c.input.summary ?? "")}. In 1 hour: "${c.input.wants === "other" ? "issue 3 working days mein solve" : "pickup 3 working days mein"}", then the chat goes to the team`);
+        return { type: "tool_result", tool_use_id: c.id, content: JSON.stringify({ ok: true }) };
+      }
       if (c.name === "parcel_received") {
         actions.push(`Would send an EMERGENCY alert (customer has the parcel but the courier doesn't show Delivered) to the delivery manager, store owner and administrators${c.input.photos ? " with the photos" : ""}: ${String(c.input.said ?? "")}`);
         return { type: "tool_result", tool_use_id: c.id, content: JSON.stringify(c.input.photos ? { ok: true, tell: "Thank them warmly in one short line." } : { ok: true, tell: "Ask for 3 photos: 1. outer parcel label slip with their name and AWB, 2. the product inside, 3. a close-up of the label that can be read easily." }) };
@@ -1058,4 +1077,50 @@ export async function previewWaAi(store: Store, history: { role: "user" | "assis
     messages.push({ role: "user", content: results });
   }
   return { text: "", actions };
+}
+
+/**
+ * Product complaint: Wai asked for the 3 photos. The team gets a note in the inbox now; an hour later the customer gets
+ * "3 working days" (pickup for a return / replacement) and the chat goes to the team for good (Wai stops replying).
+ */
+async function productIssue(store: Store, convId: number, input: { order?: string; wants?: string; title?: string; summary?: string }) {
+  const [cur] = await db.select({ ai: waConversations.ai }).from(waConversations).where(eq(waConversations.id, convId)).limit(1);
+  const was = cur?.ai?.issue && !cur.ai.issue.sent ? cur.ai.issue : null;
+  const kind = input.wants === "return" || input.wants === "replacement" ? "pickup" : (was?.kind ?? "resolve");
+  const summary = String(input.summary ?? "").trim().slice(0, 200) || was?.summary;
+  const issue: NonNullable<ConvAi["issue"]> = {
+    kind, dueAt: was?.dueAt ?? new Date(Date.now() + 3600_000).toISOString(), order: String(input.order ?? "").slice(0, 30) || was?.order,
+    title: input.title === "Ma'am" ? "Ma'am" : was?.title ?? "Sir", ...(summary ? { summary } : {}),
+  };
+  await db.update(waConversations).set({ ai: sql`coalesce(${waConversations.ai}, '{}'::jsonb) || ${JSON.stringify({ issue })}::jsonb` }).where(eq(waConversations.id, convId));
+  if (!cur?.ai?.handoff) await setHandoff(store.id, convId, "return", `Product complaint${issue.order ? ` ${issue.order}` : ""}: ${summary ?? ""} (Wai asked for 3 photos)`, store.waAi ? handoffFor(store.waAi, convId) : null, true);
+  return { ok: true, note: "Noted. Say the photo message as PRODUCT COMPLAINT says. Don't promise a date: the 3 working days message goes out by itself in an hour." };
+}
+
+/** Every minute: product complaints whose hour is up get the "3 working days" message, then the chat goes to the team. */
+async function issueFollowups() {
+  const due = await db.select().from(waConversations)
+    .where(sql`${waConversations.ai}->'issue' is not null and jsonb_typeof(${waConversations.ai}->'issue') = 'object' and (${waConversations.ai}->'issue'->>'sent') is null and (${waConversations.ai}->'issue'->>'dueAt')::timestamptz <= now()`).limit(20);
+  for (const conv of due) {
+    const issue = conv.ai!.issue!;
+    // Marked first, so a failed send is never repeated every minute
+    await db.update(waConversations).set({ ai: sql`${waConversations.ai} || ${JSON.stringify({ issue: { ...issue, sent: new Date().toISOString() } })}::jsonb` }).where(eq(waConversations.id, conv.id));
+    const [store] = await db.select().from(stores).where(eq(stores.id, conv.storeId)).limit(1);
+    if (!store) continue;
+    const t = issue.title ?? "Sir";
+    const text = issue.kind === "pickup"
+      ? `${t}, aapke product ka pickup 3 working days mein ho jayega. 🙏`
+      : `${t}, aapka ye issue 3 working days mein solve ho jayega. 🙏`;
+    const { sendReply } = await import("./inbox.server");
+    const r = await sendReply(store, conv.id, text, WAI_SENDER).catch((e: unknown) => ({ ok: false as const, error: e instanceof Error ? e.message : "failed" }));
+    // From here the team handles it: Wai stops replying in this chat
+    await setHandoff(store.id, conv.id, "return", `Product complaint${issue.order ? ` ${issue.order}` : ""}: ${issue.summary ?? ""} · Wai told the customer "${issue.kind === "pickup" ? "pickup" : "solved"} in 3 working days"${r.ok ? "" : ` (couldn't send: ${r.error})`}`, store.waAi ? handoffFor(store.waAi, conv.id) : null);
+    console.log(`[wa-ai] store ${store.id} conv ${conv.id}: product complaint, 3 working days message ${r.ok ? "sent" : `not sent (${r.error})`}, handed to the team`);
+  }
+}
+let issueTimer = false;
+export function startIssueFollowups() {
+  if (issueTimer) return;
+  issueTimer = true;
+  setInterval(() => void issueFollowups().catch((e) => console.error("[wa-ai] issue follow-ups:", e instanceof Error ? e.message : e)), 60_000).unref?.();
 }
