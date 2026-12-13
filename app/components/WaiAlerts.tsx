@@ -14,6 +14,7 @@ type A = {
   storeId: number; store: string; orderId: string; orderLink: string; name: string; customer: string; phone: string; city: string;
   said: string; text: string; summary?: string; at: string; chat: string | null; link: string; issueId?: number; ticket?: string[]; late?: boolean;
   boy?: { phone?: string; shots: string[]; said?: string };
+  mail?: { level1?: { at: string; ticket: string | null }; level2?: { at: string }; ready: boolean };
 };
 type Due = { id: string; kind?: "confirm" | "ofd"; name: string; customer: string; city: string; total: number; cod: boolean; followUpAt: string; note: string; items: string; link: string };
 type Tab = "follow" | "delivery";
@@ -58,6 +59,8 @@ export function WaiAlerts({ followUps = true }: { followUps?: boolean }) {
   const [shown, setShown] = useState<Record<string, { phone: string; copied: boolean }>>({});
   const [done, setDone] = useState<Set<string>>(new Set());
   const [busy, setBusy] = useState<string | null>(null);
+  const [mailOpen, setMailOpen] = useState<Record<string, { ticket: string; note: string }>>({});
+  const [mailBusy, setMailBusy] = useState<string | null>(null);
   const known = useRef<Set<string> | null>(null);
   const knownDue = useRef<Set<string> | null>(null);
 
@@ -102,6 +105,23 @@ export function WaiAlerts({ followUps = true }: { followUps?: boolean }) {
     const r = await fetch("/api/wai-alerts", { method: "POST", body: fd, credentials: "same-origin" }).then((x) => x.json()).catch(() => null) as { ok?: string; error?: string } | null;
     if (r?.ok || r?.error) { setMsg(r.ok ?? r.error ?? null); setTimeout(() => setMsg(null), 3500); }
   };
+  // NDR escalation by mail: level 1 needs the courier's ticket number; level 2 goes in the same thread
+  const sendMail = async (a: A, level: 1 | 2) => {
+    const box = mailOpen[a.key] ?? { ticket: "", note: "" };
+    if (level === 1 && !box.ticket.trim()) { setMsg("Type the courier's ticket number"); setTimeout(() => setMsg(null), 3500); return; }
+    const fd = new FormData();
+    fd.set("intent", `ndr${level}`); fd.set("storeId", String(a.storeId)); fd.set("id", a.orderId); fd.set("ticket", box.ticket.trim()); fd.set("note", box.note);
+    setMailBusy(a.key);
+    const r = await fetch("/api/wai-alerts", { method: "POST", body: fd, credentials: "same-origin" }).then((x) => x.json()).catch(() => null) as { ok?: string; error?: string } | null;
+    setMailBusy(null);
+    if (r?.ok) {
+      const now = new Date().toISOString();
+      setItems((l) => l.map((x) => x.key === a.key ? { ...x, mail: { ...(x.mail ?? { ready: true }), ...(level === 1 ? { level1: { at: now, ticket: box.ticket.trim() } } : { level2: { at: now } }) } } : x));
+      setMailOpen((m) => { const n = { ...m }; delete n[a.key]; return n; });
+    }
+    setMsg(r?.ok ?? r?.error ?? "Couldn't send"); setTimeout(() => setMsg(null), 4000);
+  };
+  const when = (iso: string) => new Date(iso).toLocaleString("en-IN", { day: "numeric", month: "short", hour: "numeric", minute: "2-digit" });
   const copyPart = (a: A, part: string, i: number) => {
     void navigator.clipboard?.writeText(part).then(() => {
       setCopied(`${a.key}-${i}`);
@@ -267,6 +287,31 @@ export function WaiAlerts({ followUps = true }: { followUps?: boolean }) {
                             </div>
                           );
                         })}
+                      </div>
+                    )}
+                    {a.mail && (
+                      <div className="mt-2 rounded-lg border border-rule bg-white px-2.5 py-2 text-[12.5px]">
+                        {a.mail.level1 && (
+                          <p className="text-ink-soft">✉️ Mailed the courier {when(a.mail.level1.at)}{a.mail.level1.ticket ? <> · Ticket <b className="text-ink">{a.mail.level1.ticket}</b></> : null}
+                            {a.mail.level2 ? <> · Escalated {when(a.mail.level2.at)}</> : null}</p>
+                        )}
+                        {!a.mail.ready ? <p className="text-ink-faint">Add the courier's NDR email in Mail → Settings to mail them from here.</p>
+                          : !a.mail.level1 ? (mailOpen[a.key] ? (
+                            <div className="space-y-1.5">
+                              <input value={mailOpen[a.key].ticket} onChange={(e) => setMailOpen((m) => ({ ...m, [a.key]: { ...m[a.key], ticket: e.target.value } }))}
+                                placeholder="Courier ticket number" className="input h-8 w-full text-[12.5px]" autoFocus />
+                              <textarea value={mailOpen[a.key].note} onChange={(e) => setMailOpen((m) => ({ ...m, [a.key]: { ...m[a.key], note: e.target.value } }))}
+                                placeholder="Anything to add (optional)" rows={2} className="input w-full py-1.5 text-[12.5px]" />
+                              <div className="flex gap-1.5">
+                                <button type="button" disabled={mailBusy === a.key} onClick={() => void sendMail(a, 1)} className="inline-flex h-8 items-center rounded-lg bg-[#0e1714] px-3 text-[12px] font-semibold text-white disabled:opacity-60">{mailBusy === a.key ? "Sending…" : "Send mail"}</button>
+                                <button type="button" onClick={() => setMailOpen((m) => { const n = { ...m }; delete n[a.key]; return n; })} className="btn-secondary h-8 px-3 text-[12px]">Cancel</button>
+                              </div>
+                            </div>
+                          ) : (
+                            <button type="button" onClick={() => setMailOpen((m) => ({ ...m, [a.key]: { ticket: "", note: "" } }))} className="inline-flex h-8 items-center gap-1 rounded-lg bg-[#0e1714] px-3 text-[12px] font-semibold text-white">✉️ Mail courier (NDR)</button>
+                          )) : !a.mail.level2 ? (
+                            <button type="button" disabled={mailBusy === a.key} onClick={() => void sendMail(a, 2)} className="mt-1.5 inline-flex h-8 items-center rounded-lg border border-[#b42318] px-3 text-[12px] font-semibold text-[#b42318] disabled:opacity-60">{mailBusy === a.key ? "Sending…" : "Escalate (level 2)"}</button>
+                          ) : null}
                       </div>
                     )}
                     <div className="mt-2 flex flex-wrap gap-1.5">

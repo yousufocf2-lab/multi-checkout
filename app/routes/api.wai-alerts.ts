@@ -12,5 +12,6 @@ export async function action({ request }: ActionFunctionArgs) {
   const viewer = await requireViewer(request);
   const fd = await request.formData();
   const by = (viewer.role === "owner" ? viewer.member?.name : viewer.staff?.name) ?? viewer.name;
-  return json(await waiAlertAction(viewer, String(fd.get("intent") ?? ""), Number(fd.get("storeId")), String(fd.get("id") ?? ""), by));
+  return json(await waiAlertAction(viewer, String(fd.get("intent") ?? ""), Number(fd.get("storeId")), String(fd.get("id") ?? ""), by,
+    { ticket: String(fd.get("ticket") ?? ""), note: String(fd.get("note") ?? "") }));
 }

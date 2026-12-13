@@ -22,7 +22,7 @@ const TABS = [{ id: "store-connect", label: "Store data connect" }] as const;
 export async function loader({ request }: LoaderFunctionArgs) {
   await requireSuperAdmin(request);
   const [all, groups, route] = await Promise.all([
-    db.select({ id: stores.id, name: stores.name, logoUrl: stores.logoUrl, siteBot: stores.siteBot, ordersTo: stores.ordersTo, ordersToTag: stores.ordersToTag, ordersToProducts: stores.ordersToProducts }).from(stores).orderBy(asc(stores.name)),
+    db.select({ id: stores.id, name: stores.name, logoUrl: stores.logoUrl, siteBot: stores.siteBot, mailEnabled: stores.mailEnabled, ordersTo: stores.ordersTo, ordersToTag: stores.ordersToTag, ordersToProducts: stores.ordersToProducts }).from(stores).orderBy(asc(stores.name)),
     connectGroups(true),
     getRoutes(),
   ]);
@@ -80,6 +80,11 @@ export async function action({ request }: ActionFunctionArgs) {
   if (intent === "site-bot") {
     const on = new Set(fd.getAll("storeIds").map(Number).filter((n) => names.has(n)));
     for (const id of names.keys()) await db.update(stores).set({ siteBot: on.has(id) }).where(eq(stores.id, id));
+    return json({ error: null, saved: true, test: null });
+  }
+  if (intent === "mail-on") {
+    const on = new Set(fd.getAll("storeIds").map(Number).filter((n) => names.has(n)));
+    for (const id of names.keys()) await db.update(stores).set({ mailEnabled: on.has(id) }).where(eq(stores.id, id));
     return json({ error: null, saved: true, test: null });
   }
   if (intent === "wai-rules") {
@@ -258,6 +263,7 @@ export default function SpecialLogic() {
 
       <InboxRulesForm stores={d.stores} rules={d.inbox} />
       <SiteBotForm stores={d.stores} />
+      <MailForm stores={d.stores} />
       <WaiRulesForm stores={d.stores} rules={d.inbox.waiRules} />
 
       <section className="panel space-y-4 p-5">
@@ -391,6 +397,29 @@ function SiteBotForm({ stores: all }: { stores: { id: number; name: string; site
           {all.map((s) => (
             <label key={s.id} className="flex cursor-pointer items-center gap-1.5 rounded-lg border border-rule px-2.5 py-1 text-[12.5px] has-[:checked]:border-[rgb(var(--brand))] has-[:checked]:bg-[rgb(var(--brand)/0.08)]">
               <input type="checkbox" name="storeIds" value={s.id} defaultChecked={s.siteBot} className="h-3.5 w-3.5" />#{s.id} {s.name}
+            </label>
+          ))}
+        </div>
+        <SubmitButton className="btn-primary h-9" busyText="Saving">Save</SubmitButton>
+      </Form>
+    </section>
+  );
+}
+
+/** Mail inbox: which stores get Mail (they then connect their own mailbox). */
+function MailForm({ stores: all }: { stores: { id: number; name: string; mailEnabled: boolean }[] }) {
+  return (
+    <section className="panel space-y-4 p-5">
+      <div>
+        <h2 className="text-[15px] font-semibold">Mail inbox</h2>
+        <p className="mt-1 text-[13px] text-ink-soft">The store connects its own mailbox (Zoho, Gmail, Outlook…) and reads, replies and writes mail in Growpefy. The delivery manager can also mail the courier's NDR team from a delivery alert. Only for the stores ticked here.</p>
+      </div>
+      <Form method="post" className="space-y-3" key={all.map((s) => `${s.id}${s.mailEnabled}`).join()}>
+        <input type="hidden" name="intent" value="mail-on" />
+        <div className="flex flex-wrap gap-1.5">
+          {all.map((s) => (
+            <label key={s.id} className="flex cursor-pointer items-center gap-1.5 rounded-lg border border-rule px-2.5 py-1 text-[12.5px] has-[:checked]:border-[rgb(var(--brand))] has-[:checked]:bg-[rgb(var(--brand)/0.08)]">
+              <input type="checkbox" name="storeIds" value={s.id} defaultChecked={s.mailEnabled} className="h-3.5 w-3.5" />#{s.id} {s.name}
             </label>
           ))}
         </div>

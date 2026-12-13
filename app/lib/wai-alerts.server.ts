@@ -4,6 +4,7 @@
 //  • asked      – Wai asked, waiting for the customer
 //  • replied    – the customer answered (Wai is handling it), open the chat to read
 //  • not_sent   – Wai couldn't message (WhatsApp chat closed, template not approved): call them
+import { mailConnected, ndrMailsFor, sendNdrMail } from "./mail.server";
 import { and, desc, eq, gte, inArray, or, sql } from "drizzle-orm";
 import { db, orders, stores, waConversations, type Store } from "~/db.server";
 import type { Viewer } from "./auth.server";
@@ -93,6 +94,8 @@ export type WaiAlert = {
   said: string; text: string; summary?: string; at: string; chat: string | null; link: string; issueId?: number; ticket?: string[]; late?: boolean;
   /** Delivery boy's number / screenshots the customer gave Wai (out for delivery) */
   boy?: { phone?: string; shots: string[]; said?: string };
+  /** The store's mailbox is connected: the delivery manager can mail the courier's NDR team (level 1, then 2) */
+  mail?: { level1?: { at: string; ticket: string | null }; level2?: { at: string }; ready: boolean };
 };
 
 const nameOf = (o: { name: string | null; id: string }) => o.name ?? `#${o.id.slice(-6).toUpperCase()}`;
@@ -198,12 +201,18 @@ export async function waiAlerts(viewer: Viewer): Promise<WaiAlert[]> {
       }
     }
   }
+  // NDR escalation by mail, where the store connected its mailbox
+  for (const store of list.filter((s) => mailConnected(s))) {
+    const mine = out.filter((a) => a.storeId === store.id && a.orderId);
+    const sent = await ndrMailsFor(store.id, [...new Set(mine.map((a) => a.orderId))]).catch(() => new Map());
+    for (const a of mine) a.mail = { ...(sent.get(a.orderId) ?? {}), ready: Boolean(store.mailbox?.ndrTo) };
+  }
   const rank: Record<WaiAlert["kind"], number> = { received: 0, complaint: 0, boy: 1, no_reply: 1, not_sent: 2, no_money: 3, later_date: 3, refused: 3, replied: 4, asked: 5 };
   return out.sort((a, b) => rank[a.kind] - rank[b.kind] || Date.parse(b.at) - Date.parse(a.at)).slice(0, 60);
 }
 
 /** Popup actions: ticket copied (Wai tells the customer), complaint solved, or "Got it" on an order alert. */
-export async function waiAlertAction(viewer: Viewer, intent: string, storeId: number, id: string, by: string) {
+export async function waiAlertAction(viewer: Viewer, intent: string, storeId: number, id: string, by: string, extra: { ticket?: string; note?: string } = {}) {
   const ids = await flipStores(viewer).catch(() => [] as number[]);
   if (!ids.includes(storeId)) return { error: "Not allowed" };
   const [store] = await db.select().from(stores).where(eq(stores.id, storeId)).limit(1);
@@ -218,6 +227,8 @@ export async function waiAlertAction(viewer: Viewer, intent: string, storeId: nu
     await db.update(orders).set({ waiFlag: sql`${orders.waiFlag} || '{"seen": true}'::jsonb` }).where(and(eq(orders.id, id), eq(orders.storeId, storeId)));
     return { ok: "OK" };
   }
+  if (intent === "ndr1" || intent === "ndr2") return sendNdrMail(store, id, intent === "ndr1" ? 1 : 2, extra.ticket ?? "", by, extra.note ?? "")
+    .then((r) => ("ok" in r ? { ok: intent === "ndr1" ? "Mail sent to the courier" : "Escalation sent" } : r));
   if (intent === "seen") {
     await db.update(orders).set({ waiCall: sql`${orders.waiCall} || '{"seen": true}'::jsonb` }).where(and(eq(orders.id, id), eq(orders.storeId, storeId)));
     return { ok: "OK" };

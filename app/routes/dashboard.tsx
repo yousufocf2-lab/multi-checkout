@@ -14,7 +14,7 @@ import { dropshipAlertCount, startDropshipWatcher } from "~/lib/dropship.server"
 import { startRecoveryWatcher } from "~/lib/recovery.server";
 import { startWelcomeWatcher } from "~/lib/welcome.server";
 import { startNativeOrdersWatcher } from "~/lib/native-orders.server";
-import { db, stores as storesTable, storeThemes, teamLeaves } from "~/db.server";
+import { db, mailMessages, stores as storesTable, storeThemes, teamLeaves } from "~/db.server";
 import { myPayThisMonth } from "~/lib/costs.server";
 import { and, eq, inArray, isNotNull, sql } from "drizzle-orm";
 import { selectCookie, selectedStore } from "~/lib/selection.server";
@@ -101,6 +101,8 @@ export async function loader({ request }: LoaderFunctionArgs) {
   // Store's own WhatsApp connected: its inbox moves to the main menu with an unread count
   const sel = list.find((s) => s.id === selected) ?? (list.length === 1 ? list[0] : null);
   const inboxUnread = sel && ownConnected(sel.waOwn) && can(viewer, "inbox") ? await unreadCount(sel.id).catch(() => 0) : 0;
+  const mailUnread = sel?.mailEnabled && sel.mailbox?.pass && (can(viewer, "inbox") || can(viewer, "ofd_calls") || can(viewer, "settings"))
+    ? await db.select({ n: sql<number>`count(*)::int` }).from(mailMessages).where(and(eq(mailMessages.storeId, sel.id), eq(mailMessages.seen, false))).then((r) => r[0]?.n ?? 0).catch(() => 0) : 0;
   // Leave requests waiting for the owner (or a manager with team access): a badge on Team attendance
   const leaveOwner = viewer.role === "owner" && can(viewer, "team") ? viewer.userId : viewer.role === "admin" ? sel?.ownerId ?? null : null;
   const leavesPending = leaveOwner
@@ -120,7 +122,7 @@ export async function loader({ request }: LoaderFunctionArgs) {
   return json({
     waHandoffs,
     waiAsks,
-    inboxUnread,
+    inboxUnread, mailUnread,
     leavesPending,
     kycPending: needsKyc(viewer),
     dropshipAlerts, waPending, connectPending, support, nextDemo, adminWa, hasPasskey, login: nextDemo ? await loginStamp(request) : "",
@@ -136,7 +138,7 @@ export async function loader({ request }: LoaderFunctionArgs) {
     },
     idleMs: IDLE_MS,
     remember: await rememberToken(request).catch(() => null),
-    stores: list.map((s) => ({ id: s.id, name: s.name, active: s.active, logoUrl: s.logoUrl, domain: s.shopDomain, profitEnabled: s.profitEnabled, storefront: s.storefrontEnabled, platform: s.platform, businessType: s.businessType, usageBilling: s.usageBilling, ownerId: s.ownerId, live: isLive(s), waOwn: ownConnected(s.waOwn), ai: aiEnabledFor(s),
+    stores: list.map((s) => ({ id: s.id, name: s.name, active: s.active, logoUrl: s.logoUrl, domain: s.shopDomain, profitEnabled: s.profitEnabled, storefront: s.storefrontEnabled, platform: s.platform, businessType: s.businessType, usageBilling: s.usageBilling, ownerId: s.ownerId, live: isLive(s), waOwn: ownConnected(s.waOwn), mailOn: s.mailEnabled, ai: aiEnabledFor(s),
       avatar })),
     selected,
   }, { headers });
@@ -157,7 +159,7 @@ type StoreItem = ReturnType<typeof useLoaderData<typeof loader>>["stores"][numbe
 const STORE_TOOL = /^\/dashboard(\/?$|\/orders|\/ads$|\/compare$)|^\/store\//;
 
 export default function DashboardLayout() {
-  const { kycPending, viewer, stores, selected, idleMs, dropshipAlerts, waPending, connectPending, support, nextDemo, login, adminWa, hasPasskey, inboxUnread, waiAsks, waHandoffs, leavesPending, remember } = useLoaderData<typeof loader>();
+  const { kycPending, viewer, stores, selected, idleMs, dropshipAlerts, waPending, connectPending, support, nextDemo, login, adminWa, hasPasskey, inboxUnread, mailUnread, waiAsks, waHandoffs, leavesPending, remember } = useLoaderData<typeof loader>();
   const [open, setOpen] = useState(false);
   // Phones: keep the login's remember token so a reload that loses the cookie logs straight back in (see login.tsx)
   useEffect(() => { try { if (remember) localStorage.setItem("gp:remember", remember); } catch { /* storage off */ } }, [remember]);
@@ -214,6 +216,7 @@ export default function DashboardLayout() {
       { label: "RTO Suite", to: storeHref("rto"), match: /\/rto$|next=rto\b/, show: may("rto") },
     ] },
     { label: "Inbox", to: storeHref("inbox"), icon: "inbox", match: /\/inbox$|next=inbox/, show: ownWa && may("inbox"), badge: inboxUnread || undefined },
+    { label: "Mail", to: storeHref("mail"), icon: "mail", match: /\/mail$|next=mail\b/, show: Boolean(focus?.mailOn) && (may("inbox") || may("ofd_calls") || may("settings")), badge: mailUnread || undefined },
     { label: "Team performance", to: storeHref("team-report"), icon: "users", match: /\/team-report$|next=team-report\b/, show: may("team") || may("analytics") },
     { label: "Team attendance", to: isAdmin ? `/dashboard/attendance?owner=${focus?.ownerId ?? ""}` : "/dashboard/attendance", icon: "clock", show: isAdmin ? Boolean(focus?.ownerId) : may("team"), badge: leavesPending || undefined },
     { label: "Stock", to: isAdmin ? `/dashboard/stock?owner=${focus?.ownerId ?? ""}` : "/dashboard/stock", icon: "box", match: /\/dashboard\/stock/, show: isAdmin ? Boolean(focus?.ownerId) : may("stock") },

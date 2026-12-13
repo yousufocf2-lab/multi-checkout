@@ -442,6 +442,10 @@ export const stores = pgTable("stores", {
   pnl: jsonb("pnl").$type<PnlSettings>(),
   /** Website assistant: a chat on the store's website that answers and can place COD orders (super admin turns it on). */
   siteBot: boolean("site_bot").notNull().default(false),
+  /** Super admin turned the Mail inbox on for this store (it then connects its own mailbox). */
+  mailEnabled: boolean("mail_enabled").notNull().default(false),
+  /** The store's own mailbox (IMAP + SMTP), its password sealed; and where NDR escalations go. */
+  mailbox: jsonb("mailbox").$type<Mailbox>(),
   waAi: jsonb("wa_ai").$type<WaAi>(), // Wai replies to customers on the store's own WhatsApp number
   callHook: jsonb("call_hook").$type<CallHook>(), // Superfone pushes call logs to /webhooks/call-logs/<token>
   // Order IDs on Growpefy Store orders: prefix + number + suffix. Numbers start at orderStart (1001); orderSeq is the last one used.
@@ -2292,3 +2296,54 @@ export const stockReturns = pgTable("stock_returns", {
   receivedBy: text("received_by"),
   usedMoveId: integer("used_move_id"),
 }, (t) => [uniqueIndex("stock_returns_move_uq").on(t.moveId), index("stock_returns_owner_idx").on(t.ownerId, t.receivedAt)]);
+
+// ---------- Mail inbox (the store's own mailbox, e.g. ndr@growpefy.com) ----------
+export type Mailbox = {
+  address: string; name?: string; user: string; pass: string; // pass is sealed
+  imapHost: string; imapPort: number; smtpHost: string; smtpPort: number;
+  /** NDR escalations: level 1 (after the courier ticket) and level 2, plus anyone always copied */
+  ndrTo?: string; ndrEscalate?: string; ndrCc?: string;
+  /** Per folder: UIDVALIDITY and the last UID already copied */
+  sync?: Record<string, { validity: string; last: number }>;
+  lastSyncAt?: string; error?: string | null;
+};
+export type MailAttachment = { name: string; type: string; size: number; index: number };
+export const mailMessages = pgTable(
+  "mail_messages",
+  {
+    id: serial("id").primaryKey(),
+    storeId: integer("store_id").notNull().references(() => stores.id, { onDelete: "cascade" }),
+    /** in = received, out = sent */
+    direction: text("direction").notNull(),
+    folder: text("folder"),
+    uid: integer("uid"),
+    messageId: text("message_id"),
+    threadKey: text("thread_key").notNull(),
+    inReplyTo: text("in_reply_to"),
+    refs: text("refs"),
+    fromAddr: text("from_addr").notNull().default(""),
+    fromName: text("from_name"),
+    toAddr: text("to_addr").notNull().default(""),
+    cc: text("cc"),
+    subject: text("subject").notNull().default(""),
+    text: text("text").notNull().default(""),
+    html: text("html"),
+    attachments: jsonb("attachments").$type<MailAttachment[]>().notNull().default([]),
+    orderId: text("order_id"),
+    awb: text("awb"),
+    /** ndr1 / ndr2: escalation mail sent from a Wai alert */
+    kind: text("kind"),
+    ticket: text("ticket"),
+    sentBy: text("sent_by"),
+    seen: boolean("seen").notNull().default(false),
+    at: timestamp("at", { withTimezone: true }).notNull().defaultNow(),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    index("mail_messages_store_idx").on(t.storeId, t.at),
+    index("mail_messages_thread_idx").on(t.storeId, t.threadKey),
+    index("mail_messages_order_idx").on(t.orderId),
+    uniqueIndex("mail_messages_msgid_uq").on(t.storeId, t.messageId),
+  ],
+);
+export type MailMessage = typeof mailMessages.$inferSelect;

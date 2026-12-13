@@ -25,6 +25,7 @@ export const loader = () => {
   startPushWatcher(); // phone app: push for new orders and deliveries
   void import("~/lib/old-store-move.server").then((m) => m.startOldStoreMove());
   void import("~/lib/delivery-issues.server").then((m) => m.startIssueWatcher());
+  void import("~/lib/mail.server").then((m) => m.startMailWatcher()); // mail inbox: new mail every minute
   void import("~/lib/wa-ai.server").then((m) => m.startIssueFollowups()); // product complaints: "3 working days" an hour after the photos were asked // delivery complaints: escalate after 30 working minutes // old website's orders → the store that handles them
   void import("~/lib/wai-calls.server").then((m) => m.startWaiCalls()); // Wai: follow-up reminders, no-reply returns, NDR / RTO messages, 4 pm check
   void import("~/lib/wa-gp-templates.server").then((m) => m.ensureGpTemplates()); // new WhatsApp templates go to Meta
