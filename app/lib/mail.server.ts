@@ -14,8 +14,10 @@ import { pushToPeople } from "./push.server";
 import { SHIP_STATUS_LABELS, type ShipStatus } from "./rto-shield";
 
 export const MAIL_PRESETS = {
-  zoho_in: { label: "Zoho Mail (India)", imapHost: "imap.zoho.in", imapPort: 993, smtpHost: "smtp.zoho.in", smtpPort: 465 },
-  zoho: { label: "Zoho Mail", imapHost: "imap.zoho.com", imapPort: 993, smtpHost: "smtp.zoho.com", smtpPort: 465 },
+  // Mailboxes on your own domain use Zoho's "pro" servers; free @zoho.in addresses use the plain ones
+  zoho_in: { label: "Zoho Mail (India, own domain)", imapHost: "imappro.zoho.in", imapPort: 993, smtpHost: "smtppro.zoho.in", smtpPort: 465 },
+  zoho: { label: "Zoho Mail (own domain)", imapHost: "imappro.zoho.com", imapPort: 993, smtpHost: "smtppro.zoho.com", smtpPort: 465 },
+  zoho_free: { label: "Zoho Mail (@zoho.in address)", imapHost: "imap.zoho.in", imapPort: 993, smtpHost: "smtp.zoho.in", smtpPort: 465 },
   gmail: { label: "Gmail / Google Workspace", imapHost: "imap.gmail.com", imapPort: 993, smtpHost: "smtp.gmail.com", smtpPort: 465 },
   outlook: { label: "Outlook / Microsoft 365", imapHost: "outlook.office365.com", imapPort: 993, smtpHost: "smtp.office365.com", smtpPort: 587 },
 } as const;
