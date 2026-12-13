@@ -6,7 +6,7 @@ import { ImapFlow } from "imapflow";
 import { simpleParser, type ParsedMail, type AddressObject } from "mailparser";
 import nodemailer from "nodemailer";
 import { randomBytes } from "node:crypto";
-import { and, desc, eq, inArray, isNotNull, sql } from "drizzle-orm";
+import { and, desc, eq, ilike, inArray, isNotNull, sql } from "drizzle-orm";
 import { db, deliveryIssues, mailMessages, orders, stores, type MailAttachment, type Mailbox, type Store } from "~/db.server";
 import { seal, unseal } from "./couriers/common.server";
 import { ofdCallersFor } from "./ofd-calls.server";
@@ -41,6 +41,11 @@ const smtp = (m: Mailbox) => nodemailer.createTransport({
   connectionTimeout: 20_000, greetingTimeout: 15_000, socketTimeout: 60_000,
 });
 
+/** Railway allows no SMTP out on our plan: mailboxes on a domain verified with our mail API (Resend) send over HTTPS
+ *  instead, and a copy goes into the mailbox's Sent folder. Replies still come to the mailbox itself. */
+const API_DOMAINS = () => (process.env.MAIL_API_DOMAINS || "growpefy.com").split(",").map((d) => d.trim().toLowerCase()).filter(Boolean);
+export const sendsViaApi = (m: Pick<Mailbox, "address">) => Boolean(process.env.RESEND_API_KEY) && API_DOMAINS().includes(m.address.split("@")[1]?.toLowerCase() ?? "");
+
 const emailOk = (s: string) => /^[^\s@<>,;]+@[^\s@<>,;]+\.[a-z]{2,}$/i.test(s.trim());
 /** "a@x.com, b@y.com" → valid addresses only (at most 10) */
 export const addrList = (s: string) => [...new Set(String(s ?? "").split(/[,;\s]+/).map((x) => x.trim().toLowerCase()).filter(emailOk))].slice(0, 10);
@@ -72,10 +77,12 @@ export async function saveMailbox(store: Store, input: Record<string, string>) {
   } catch (e) {
     return { error: `Couldn't log in to read mail (IMAP): ${e instanceof Error ? e.message : "failed"}. Check the app password and that IMAP is turned on in the mailbox's settings.` };
   }
-  try {
-    await smtp(next).verify();
-  } catch (e) {
-    return { error: `Couldn't log in to send mail (SMTP): ${e instanceof Error ? e.message : "failed"}.` };
+  if (!sendsViaApi(next)) {
+    try {
+      await smtp(next).verify();
+    } catch (e) {
+      return { error: `Couldn't log in to send mail (SMTP): ${e instanceof Error ? e.message : "failed"}.` };
+    }
   }
   await db.update(stores).set({ mailbox: next }).where(eq(stores.id, store.id));
   void syncStore({ ...store, mailbox: next }).catch(() => 0);
@@ -95,11 +102,20 @@ const stripHtml = (h: string) => h.replace(/<(style|script)[\s\S]*?<\/\1>/gi, ""
   .replace(/&nbsp;/g, " ").replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&#39;/g, "'").replace(/&quot;/g, '"').replace(/[ \t]+/g, " ").replace(/\n\s*\n+/g, "\n\n").trim();
 
 /** The thread a message belongs to: the thread of a message it answers, else its first reference, else itself. */
-async function threadOf(storeId: number, messageId: string, refs: string[]) {
+const baseSubject = (s: string) => s.replace(/^\s*((re|fw|fwd|aw)\s*(\[\d+\])?\s*:\s*)+/i, "").trim().toLowerCase();
+async function threadOf(storeId: number, messageId: string, refs: string[], subject: string) {
   if (refs.length) {
     const [hit] = await db.select({ t: mailMessages.threadKey }).from(mailMessages)
       .where(and(eq(mailMessages.storeId, storeId), inArray(mailMessages.messageId, refs.slice(-20)))).orderBy(desc(mailMessages.at)).limit(1);
     if (hit) return hit.t;
+    // A reply to a mail that went out through the mail API (its id was given by the API): match the subject
+    const base = baseSubject(subject);
+    if (base.length >= 6) {
+      const [same] = await db.select({ t: mailMessages.threadKey }).from(mailMessages)
+        .where(and(eq(mailMessages.storeId, storeId), ilike(mailMessages.subject, `%${base.replace(/[%_\\]/g, "")}`), sql`${mailMessages.at} > now() - interval '60 days'`))
+        .orderBy(desc(mailMessages.at)).limit(1);
+      if (same) return same.t;
+    }
     return refs[0];
   }
   return messageId;
@@ -131,7 +147,7 @@ async function saveParsed(store: Store, folder: string, uid: number, p: ParsedMa
     .filter((_, i) => i < 20);
   const order = await orderFor(store.id, `${p.subject ?? ""}\n${text.slice(0, 20_000)}`);
   const [row] = await db.insert(mailMessages).values({
-    storeId: store.id, direction, folder, uid, messageId, threadKey: await threadOf(store.id, messageId, refs),
+    storeId: store.id, direction, folder, uid, messageId, threadKey: await threadOf(store.id, messageId, refs, p.subject ?? ""),
     inReplyTo: ids(p.inReplyTo)[0] ?? null, refs: refs.join(" ").slice(0, 4000) || null,
     fromAddr, fromName: first(p.from)[0]?.name?.slice(0, 120) || null, toAddr: addrs(p.to).slice(0, 1000), cc: addrs(p.cc).slice(0, 1000) || null,
     subject: (p.subject ?? "").slice(0, 500), text, html, attachments, orderId: order?.id ?? null, awb: order?.awb ?? null,
@@ -246,12 +262,28 @@ export async function sendMail(store: Store, input: SendInput) {
   const messageId = `<${Date.now().toString(36)}.${randomBytes(6).toString("hex")}@${m.address.split("@")[1]}>`;
   const refs = parent ? [...(parent.refs ? parent.refs.split(" ") : []), ...(parent.messageId ? [parent.messageId] : [])].slice(-20) : [];
   const files = (input.files ?? []).slice(0, 10);
+  const mail = {
+    from: m.name ? { name: m.name, address: m.address } : m.address, to, cc: cc.length ? cc : undefined, subject, text, messageId,
+    ...(parent?.messageId ? { inReplyTo: parent.messageId, references: refs } : {}),
+    attachments: files.map((f) => ({ filename: f.name, content: f.content, contentType: f.type })),
+  };
   try {
-    await smtp(m).sendMail({
-      from: m.name ? { name: m.name, address: m.address } : m.address, to, cc: cc.length ? cc : undefined, subject, text, messageId,
-      ...(parent?.messageId ? { inReplyTo: parent.messageId, references: refs } : {}),
-      attachments: files.map((f) => ({ filename: f.name, content: f.content, contentType: f.type })),
-    });
+    if (sendsViaApi(m)) {
+      const r = await fetch("https://api.resend.com/emails", {
+        method: "POST", signal: AbortSignal.timeout(30_000),
+        headers: { Authorization: `Bearer ${process.env.RESEND_API_KEY}`, "Content-Type": "application/json" },
+        body: JSON.stringify({
+          from: m.name ? `${m.name.replace(/[<>"]/g, "")} <${m.address}>` : m.address, to, ...(cc.length ? { cc } : {}), reply_to: m.address, subject, text,
+          ...(parent?.messageId ? { headers: { "In-Reply-To": parent.messageId, References: refs.join(" ") } } : {}),
+          ...(files.length ? { attachments: files.map((f) => ({ filename: f.name, content: f.content.toString("base64") })) } : {}),
+        }),
+      });
+      if (!r.ok) throw new Error(`${r.status} ${(await r.text().catch(() => "")).slice(0, 200)}`);
+      // A copy in the mailbox's Sent folder, so it shows there too
+      void copyToSent(m, mail).catch((e) => console.error("[mail] copy to Sent:", e instanceof Error ? e.message : e));
+    } else {
+      await smtp(m).sendMail(mail);
+    }
   } catch (e) {
     return { error: `Couldn't send: ${e instanceof Error ? e.message : "failed"}` };
   }
@@ -264,6 +296,22 @@ export async function sendMail(store: Store, input: SendInput) {
   }).returning();
   console.log(`[mail] store ${store.id}: sent "${subject}" to ${to.join(", ")}${input.kind ? ` (${input.kind})` : ""}`);
   return { ok: true, id: row.id, threadKey: row.threadKey };
+}
+
+async function copyToSent(m: Mailbox, mail: Parameters<ReturnType<typeof nodemailer.createTransport>["sendMail"]>[0]) {
+  const built = await nodemailer.createTransport({ streamTransport: true, buffer: true }).sendMail(mail);
+  const raw = built.message as unknown as Buffer;
+  const c = imap(m);
+  try {
+    await c.connect();
+    const boxes = await c.list();
+    const sent = boxes.find((b) => b.specialUse === "\\Sent")?.path ?? boxes.find((b) => /^sent/i.test(b.name))?.path ?? "Sent";
+    await c.append(sent, raw, ["\\Seen"]);
+    await c.logout();
+  } catch (e) {
+    try { c.close(); } catch { /* closed */ }
+    throw e;
+  }
 }
 
 // ---------- NDR escalation from a Wai alert ----------
