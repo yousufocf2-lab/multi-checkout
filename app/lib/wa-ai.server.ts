@@ -20,7 +20,7 @@ import { requestAddressChange } from "./address-request.server";
 import { abandonedFor, missingFields, placeAbandonedForWai, saveCheckoutDetails } from "./cart-whatsapp.server";
 import { waiOwnerRules } from "./inbox-rules.server";
 import { lessonsPrompt } from "./wai-lessons.server";
-import { reportDeliveryIssue, deliveryBoy, deliveryNote, refuseParcel } from "./delivery-issues.server";
+import { reportDeliveryIssue, deliveryBoy, deliveryNote, parcelReceived, refuseParcel } from "./delivery-issues.server";
 import { waImageUrl } from "./wa-img";
 import { WA_SLOTS, type WaMediaItem } from "./wa-media";
 import { chargeUsage } from "./wallet.server";
@@ -195,6 +195,15 @@ const TOOLS = [
     } },
   },
   {
+    name: "parcel_received",
+    description: "EMERGENCY. The customer complains about the PRODUCT itself (wants to return it, wrong product, different from the photo, damaged / broken / not working, wants another colour or size, any complaint about the item), which only happens once they HAVE it, but ORDERS shows that order as something other than Delivered (in transit, out for delivery, failed delivery, going back). First ask them once: 'Sir, kya aapko parcel mil gaya hai?'. When they say YES, they have it, call this right away (alerts the delivery manager, the store owner and the administrators at once). It returns what to ask next (3 photos). When those photos come in (📷 messages), call it again with photos true. Not when the order is already Delivered, and not when they say they don't have it yet.",
+    input_schema: { type: "object", properties: {
+      order: { type: "string", description: "Order number from THIS CUSTOMER'S ORDERS (optional if only one is with the courier)" },
+      said: { type: "string", description: "Their complaint and that they got it, one short line in Hinglish, e.g. 'Parcel subah mil gaya, galat colour aaya, return karna hai'" },
+      photos: { type: "boolean", description: "true when they sent the photos just now" },
+    } },
+  },
+  {
     name: "delivery_note",
     description: "On a parcel already with the courier (out for delivery, failed delivery or going back): the customer says they have NO MONEY right now / can't take it now (kind no_money), or wants it delivered MORE THAN 3 DAYS from today (kind later_date). Only alerts the delivery manager (no courier ticket); you keep chatting and convincing them. Not for a complaint about the courier: use delivery_issue for that.",
     input_schema: {
@@ -220,7 +229,7 @@ const TOOLS = [
   },
   {
     name: "handoff",
-    description: "Hands this chat to a person in the team (you then stop replying in this chat). Use only when the customer wants to buy/order, asks for a call, is upset or complaining (except delivery problems on an order already with the courier: use delivery_issue for those), has a return/refund/warranty/damaged-product problem, keeps asking off-topic things after you declined twice, or repeats the same question 3 times. After calling it, tell the customer politely that the team will contact them soon.",
+    description: "Hands this chat to a person in the team (you then stop replying in this chat). Use only when the customer wants to buy/order, asks for a call, is upset or complaining (except delivery problems on an order already with the courier: use delivery_issue for those), has a return/refund/warranty/damaged-product problem (but if ORDERS doesn't show that order Delivered, do PRODUCT COMPLAINT BUT NOT DELIVERED with parcel_received first), keeps asking off-topic things after you declined twice, or repeats the same question 3 times. After calling it, tell the customer politely that the team will contact them soon.",
     input_schema: {
       type: "object",
       properties: {
@@ -560,6 +569,7 @@ TRUTH RULES (very important)
 - Never agree to open-box delivery, a free return, or any special favour unless OWNER'S RULES / STORE INFO clearly allow it for that order's payment method.
 - Delivery problems on an order that is OUT FOR DELIVERY or had a FAILED DELIVERY (NDR) (rider didn't call or come, fake failed delivery, wants it today, angry): call delivery_issue right away, then tell them what it returns in "tell", in your own words. Never say a team member's name: always "hamare delivery manager". Don't hand these chats off.
 ${DELIVERY_PUSH}
+- PRODUCT COMPLAINT BUT NOT DELIVERED (EMERGENCY, before anything else, before handing off): a complaint about the product itself (return, wrong / different product, damaged, broken, not working, colour or size change, anything about the item) is only possible once they have the parcel. So first look at that order's status in ORDERS. If it is Delivered, handle it as usual. If it is anything else (in transit, out for delivery, failed delivery, going back), ask once, politely: "Sir, kya aapko parcel mil gaya hai?". If they say yes, call parcel_received right away and ask for the 3 photos it tells you (outer parcel label slip with their name and AWB, the product inside, a clear close-up of the label), "aapki tasalli ke liye". When the photos come, call parcel_received again with photos true, thank them, and only then handle the complaint as usual (hand off if it's a return / damaged product). If they say they don't have it yet, it's not this case: help them as GETTING A PARCEL DELIVERED says.
 - Never tell a Cash-on-Delivery customer they can see, check, open or try the product before paying (and don't invite them to refuse the parcel): the delivery person may not allow it and the parcel comes back. Reassure them with the return / replacement policy instead.
 - Read what they are really asking (e.g. "COD hai to paise account mein kaise aayenge?" = how does a refund reach me if I paid cash) and answer exactly that.
 - Don't call tell_team for anything PRODUCTS, OWNER'S RULES or STORE INFO already answer (or that clearly follows from them): answer it yourself.
@@ -902,6 +912,8 @@ THEIR EARLIER ORDER ${cAsk.order} WAS CANCELLED ON A CALL, and they have ordered
           res = await deliveryNote(store, conv, c.input as never);
         } else if (c.name === "delivery_boy") {
           res = await deliveryBoy(store, conv, c.input as never);
+        } else if (c.name === "parcel_received") {
+          res = await parcelReceived(store, conv, c.input as never);
         } else if (c.name === "cancel_order") {
           res = await cancelForCustomer(store, conv.phone, String(c.input.order ?? ""), String(c.input.reason ?? ""));
         } else if (c.name === "place_abandoned_order") {
@@ -1003,6 +1015,10 @@ export async function previewWaAi(store: Store, history: { role: "user" | "assis
       if (c.name === "delivery_boy") {
         actions.push(`Would save the delivery boy's ${c.input.phone ? `number ${String(c.input.phone)}` : ""}${c.input.screenshot ? " screenshot" : ""} for the delivery manager`);
         return { type: "tool_result", tool_use_id: c.id, content: JSON.stringify({ ok: true, tell: "Thank them in one short line." }) };
+      }
+      if (c.name === "parcel_received") {
+        actions.push(`Would send an EMERGENCY alert (customer has the parcel but the courier doesn't show Delivered) to the delivery manager, store owner and administrators${c.input.photos ? " with the photos" : ""}: ${String(c.input.said ?? "")}`);
+        return { type: "tool_result", tool_use_id: c.id, content: JSON.stringify(c.input.photos ? { ok: true, tell: "Thank them warmly in one short line." } : { ok: true, tell: "Ask for 3 photos: 1. outer parcel label slip with their name and AWB, 2. the product inside, 3. a close-up of the label that can be read easily." }) };
       }
       if (c.name === "delivery_note") {
         actions.push(`Would alert the delivery manager (no ticket): ${String(c.input.kind ?? "")} · ${String(c.input.said ?? "")}`);

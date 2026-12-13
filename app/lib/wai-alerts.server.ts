@@ -4,7 +4,7 @@
 //  • asked      – Wai asked, waiting for the customer
 //  • replied    – the customer answered (Wai is handling it), open the chat to read
 //  • not_sent   – Wai couldn't message (WhatsApp chat closed, template not approved): call them
-import { and, desc, eq, gte, inArray, sql } from "drizzle-orm";
+import { and, desc, eq, gte, inArray, or, sql } from "drizzle-orm";
 import { db, orders, stores, waConversations, type Store } from "~/db.server";
 import type { Viewer } from "./auth.server";
 import { atDoorSql, closeIssue, issueBoard, ticketCopied } from "./delivery-issues.server";
@@ -88,7 +88,7 @@ async function summarise(store: Store, o: { id: string; name: string | null; wc:
 }
 
 export type WaiAlert = {
-  key: string; kind: "complaint" | "no_reply" | "asked" | "replied" | "not_sent" | "no_money" | "later_date" | "refused" | "boy"; about: "ndr" | "rto" | "other";
+  key: string; kind: "complaint" | "no_reply" | "asked" | "replied" | "not_sent" | "no_money" | "later_date" | "refused" | "boy" | "received"; about: "ndr" | "rto" | "other";
   storeId: number; store: string; orderId: string; orderLink: string; name: string; customer: string; phone: string; city: string;
   said: string; text: string; summary?: string; at: string; chat: string | null; link: string; issueId?: number; ticket?: string[]; late?: boolean;
   /** Delivery boy's number / screenshots the customer gave Wai (out for delivery) */
@@ -128,7 +128,8 @@ export async function waiAlerts(viewer: Viewer): Promise<WaiAlert[]> {
     const flags = await db.select({ id: orders.id, name: orders.shopifyOrderName, customer: orders.customer, f: orders.waiFlag, ndrReason: orders.ndrReason })
       .from(orders).where(and(eq(orders.storeId, store.id), gte(orders.createdAt, new Date(Date.now() - 40 * 86400_000)),
         sql`${orders.waiFlag} is not null and coalesce(${orders.waiFlag}->>'seen', '') <> 'true' and (${orders.waiFlag}->>'at')::timestamptz >= ${new Date(Date.now() - 72 * 3600_000).toISOString()}::timestamptz`,
-        atDoorSql(), me != null ? sql`(${orders.ofdAssignedTo} is null or ${orders.ofdAssignedTo} = ${me})` : undefined))
+        // "Customer already has it" stays up whatever the courier's status (it may still show in transit)
+        or(atDoorSql(), sql`${orders.waiFlag}->>'kind' = 'received'`), me != null ? sql`(${orders.waiFlag}->>'kind' = 'received' or ${orders.ofdAssignedTo} is null or ${orders.ofdAssignedTo} = ${me})` : undefined))
       .limit(40);
     for (const o of flags) {
       if (!o.f) continue;
@@ -137,7 +138,8 @@ export async function waiAlerts(viewer: Viewer): Promise<WaiAlert[]> {
       out.push({
         key: `f${o.id}`, kind: o.f.kind, about: "ndr", storeId: store.id, store: store.name, orderId: o.id, orderLink: `/dashboard/orders/${encodeURIComponent(o.id)}`, name: nameOf(o),
         customer: [o.customer.firstName, o.customer.lastName].filter(Boolean).join(" "), phone, city: o.customer.city ?? "", said: courierSaid(o.ndrReason),
-        text: o.f.kind === "refused" ? "Customer ne khud parcel cancel karne ko kaha. Wai ne do baar samjhaya, phir bhi nahi maane. Ticket nahi bana."
+        text: o.f.kind === "received" ? `EMERGENCY: customer kehta hai parcel mil gaya, lekin courier par abhi "${o.f.status ?? "not delivered"}" hai. Turant courier ko mail karke Delivered mark karwao, warna RTO ho jayega.${o.f.shots ? ` Customer ne ${o.f.shots} photo bheji (chat mein).` : " Wai photos maang raha hai."}`
+          : o.f.kind === "refused" ? "Customer ne khud parcel cancel karne ko kaha. Wai ne do baar samjhaya, phir bhi nahi maane. Ticket nahi bana."
           : o.f.kind === "no_money" ? "Customer ne kaha abhi paise nahi hain. Wai samjha raha hai. Ticket nahi bana." : `Customer ${o.f.date ? `${o.f.date} ko` : "3 din ke baad"} delivery maang raha hai. Wai 3 din ke andar lene ke liye samjha raha hai. Ticket nahi bana.`,
         summary: o.f.said || undefined, at: o.f.at, chat: conv ? `${base}/inbox?c=${conv.id}` : null, link: `${base}/calls?mode=alerts`,
       });
@@ -196,7 +198,7 @@ export async function waiAlerts(viewer: Viewer): Promise<WaiAlert[]> {
       }
     }
   }
-  const rank: Record<WaiAlert["kind"], number> = { complaint: 0, boy: 1, no_reply: 1, not_sent: 2, no_money: 3, later_date: 3, refused: 3, replied: 4, asked: 5 };
+  const rank: Record<WaiAlert["kind"], number> = { received: 0, complaint: 0, boy: 1, no_reply: 1, not_sent: 2, no_money: 3, later_date: 3, refused: 3, replied: 4, asked: 5 };
   return out.sort((a, b) => rank[a.kind] - rank[b.kind] || Date.parse(b.at) - Date.parse(a.at)).slice(0, 60);
 }
 

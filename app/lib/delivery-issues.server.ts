@@ -12,6 +12,7 @@ import { ofdCallersFor } from "./ofd-calls.server";
 import { sendReply } from "./inbox.server";
 import { pushToPeople } from "./push.server";
 import { formatINR } from "./pricing";
+import { SHIP_STATUS_LABELS, type ShipStatus } from "./rto-shield";
 
 export const ISSUE_KINDS: Record<string, string> = {
   no_call: "Rider didn't call",
@@ -285,4 +286,49 @@ export async function deliveryBoy(store: Store, conv: { id: number; phone: strin
   }
   console.log(`[delivery-boy] store ${store.id} ${name}: ${merged.phone ?? "-"} · ${shots.length} shot(s)`);
   return { ok: true, tell: "Thank them in one short line, e.g. 'Shukriya! Hamare delivery manager delivery boy se baat karke aapka parcel jaldi pahunchwa denge.' Never share any team member's name." };
+}
+
+/**
+ * Wai: a customer complains about the PRODUCT (return, wrong item, damaged, colour / size change, not working…), which
+ * only happens once they have it, but the courier doesn't show it Delivered (in transit, out for delivery, NDR, going back).
+ * The customer said yes, they got it: an emergency. Noted on the order, and the delivery manager, the store owner and the
+ * store's administrators get an alert right away, so the team gets the courier to mark it Delivered (it mustn't go RTO).
+ * Called again when the customer sends the photos (outer parcel with label, the product, label close-up).
+ */
+export async function parcelReceived(store: Store, conv: { id: number; phone: string }, input: { order?: string; said?: string; photos?: boolean }) {
+  const rows = (await db.select().from(orders).where(and(eq(orders.storeId, store.id), sql`right(regexp_replace(${orders.customer}->>'phone', '\\D', '', 'g'), 10) = ${digits(conv.phone)}`))
+    .orderBy(desc(orders.createdAt)).limit(6)).filter((o) => (o.awb || o.courierRef) && !o.cancelledAt);
+  const n = String(input.order ?? "").replace(/[^0-9A-Za-z]/g, "");
+  const o = (n && rows.find((x) => (x.shopifyOrderName ?? "").replace(/[^0-9A-Za-z]/g, "") === n))
+    || rows.find((x) => !x.deliveredAt && x.shipStatus !== "delivered") || rows[0];
+  if (!o) return { error: "This customer has no order that was shipped. Handle the complaint as your other instructions say." };
+  if (o.deliveredAt || o.shipStatus === "delivered") return { delivered: true, note: "This order IS marked Delivered, so nothing is wrong with the courier status. Handle the complaint as your other instructions say (return / replacement / damaged product)." };
+  const status = (o.shipStatus ? SHIP_STATUS_LABELS[o.shipStatus as ShipStatus] ?? o.shipStatus : "With the courier");
+  const shots = input.photos
+    ? (await db.select({ id: waMessages.id }).from(waMessages).where(and(eq(waMessages.conversationId, conv.id), eq(waMessages.direction, "in"),
+        sql`${waMessages.media}->>'type' = 'image'`, sql`${waMessages.createdAt} > now() - interval '6 hours'`)).limit(10)).length
+    : 0;
+  const prev = o.waiFlag?.kind === "received" && !o.waiFlag.seen ? o.waiFlag : null;
+  const said = String(input.said ?? "").trim().slice(0, 300) || prev?.said || "";
+  const allShots = Math.max(shots, prev?.shots ?? 0);
+  await db.update(orders).set({ waiFlag: { kind: "received", said, status, at: prev?.at ?? new Date().toISOString(), shots: allShots } }).where(eq(orders.id, o.id));
+  const name = o.shopifyOrderName ?? `#${o.id.slice(-6).toUpperCase()}`;
+  // Alert on the first report, and again when the photos come in
+  if ((!prev || (shots > 0 && shots > (prev.shots ?? 0))) && store.ownerId) {
+    const people = new Set<number | null>([null]); // the store owner
+    const ofd = await ofdCallersFor(store);
+    const mgr = o.ofdAssignedTo && ofd.some((m) => m.id === o.ofdAssignedTo) ? o.ofdAssignedTo : ofd[0]?.id;
+    if (mgr) people.add(mgr); // the delivery (OFD) manager
+    const admins = await db.select({ id: teamMembers.id, storeIds: teamMembers.storeIds, expiresAt: teamMembers.expiresAt }).from(teamMembers)
+      .where(and(eq(teamMembers.scope, "owner"), eq(teamMembers.ownerId, store.ownerId), eq(teamMembers.active, true), eq(teamMembers.role, "admin")));
+    for (const a of admins) if ((!a.storeIds || a.storeIds.includes(store.id)) && (!a.expiresAt || a.expiresAt > new Date())) people.add(a.id);
+    const push = prev
+      ? { title: `🚨 ${num(name)} · ${allShots} photo${allShots === 1 ? "" : "s"} aayi · courier par abhi ${status}`, body: `Customer ne parcel ki photos bhej di hain (chat mein dekho). Courier se turant Delivered mark karwao.` }
+      : { title: `🚨 ${num(name)} · ${o.customer.city ?? ""} · Parcel mil gaya, courier par abhi ${status}`, body: `${said ? `${said} · ` : ""}Customer kehta hai parcel mil gaya. Turant courier ko mail karke Delivered mark karwao, warna RTO ho jayega.`.slice(0, 240) };
+    for (const m of people) await pushToPeople(store.ownerId, m, { ...push, link: "/dashboard/calls?mode=alerts", tag: `rcv${o.id}` }).catch(() => 0);
+  }
+  console.log(`[delivery-note] store ${store.id} ${name}: customer has the parcel, courier shows ${status} (${allShots} photo(s))`);
+  return allShots
+    ? { ok: true, tell: "Thank them warmly in one short line, e.g. 'Shukriya sir! Photos mil gayi hain. Hamari team courier se turant baat karke aapka order theek karwa degi aur aapki baat par bhi kaam karegi.' Then help with their complaint as your other instructions say." }
+    : { ok: true, tell: "Ask them politely, right now, for 3 photos for their satisfaction (tasalli ke liye), in Hinglish: '1. Parcel ke upar wala label slip, jisme aapka naam aur AWB number dikhe. 2. Andar ka product. 3. Label ki ek close-up photo, jise aasani se padha ja sake.' When the photos come (you see 📷 messages), call parcel_received again with photos true. Don't hand off before that. Never say a team member's name: say 'hamare delivery manager' or 'hamari team'." };
 }

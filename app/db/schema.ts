@@ -1297,7 +1297,9 @@ export type OrderAddrRequest = { at: string; status: "open" | "done" | "closed";
 /** Wai heard something on a parcel with the courier that the delivery manager should know (an alert, no courier ticket). */
 /** shots: ids of the customer's WhatsApp photo messages (opened through the inbox media link) */
 export type DeliveryBoy = { phone?: string; shots?: number[]; said?: string; at: string; seen?: boolean };
-export type WaiFlag = { kind: "no_money" | "later_date" | "refused"; said: string; date?: string; at: string; seen?: boolean };
+export type WaiFlag = { kind: "no_money" | "later_date" | "refused" | "received"; said: string; date?: string; at: string; seen?: boolean;
+  /** received: the courier's status when the customer said they already have it, and how many photos they sent */
+  status?: string; shots?: number };
 
 export type WaiCall = {
   kind: "nudge" | "wrong" | "followup" | "ndr" | "rto"; reason?: string; at: string; memberId?: number | null; by?: string;
