@@ -207,6 +207,7 @@ function Pills({ o }: { o: OfdItem }) {
   const call = CALL_PILL[o.call ?? ""];
   return <span className="flex flex-wrap items-center gap-1.5">
     {ship && <span className={`rounded-full px-2 py-0.5 text-[11px] font-semibold ${ship[1]}`}>{ship[0]}</span>}
+    {o.attempts <= 1 && <span className="rounded-md border border-black bg-white px-1.5 py-px text-[10.5px] font-bold tracking-wide text-[#15803d]">FRESH</span>}
     {o.attempts >= 2 && <span className="rounded-full bg-[#101828] px-2 py-0.5 text-[11px] font-semibold text-white">{ordinal(o.attempts)} attempt</span>}
     {call && <span className={`rounded-full px-2 py-0.5 text-[11px] font-semibold ${call[1]}`}>{call[0]}</span>}
   </span>;

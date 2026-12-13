@@ -981,7 +981,9 @@ function Shipments({ d, onPackage }: { d: D; onPackage: () => void }) {
 }
 
 function AttemptBadge({ n, status }: { n: number; status: string }) {
-  if (n < 2 || !["out_for_delivery", "ndr", "delivered", "in_transit"].includes(status)) return null;
+  // 1st attempt: FRESH (only while it's out for delivery or failed); 2nd, 3rd… as before
+  if (n <= 1) return ["out_for_delivery", "ndr"].includes(status) ? <span className="rounded-md border border-black bg-white px-1.5 py-px text-[10.5px] font-bold tracking-wide text-[#15803d]">FRESH</span> : null;
+  if (!["out_for_delivery", "ndr", "delivered", "in_transit"].includes(status)) return null;
   return <span className="rounded-full bg-[#eef0ff] px-1.5 py-px text-[10.5px] font-semibold text-[#3538cd]">{ordinal(n)} attempt</span>;
 }
 

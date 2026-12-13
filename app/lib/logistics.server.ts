@@ -204,11 +204,14 @@ async function deliveryFields(o: Watch, r: TrackResult, now: Date): Promise<Part
   if (!cur) return {};
   const out: Partial<typeof orders.$inferInsert> = {};
   let attempts = r.attempts ?? cur.attempts;
-  // No scan history: a fresh "out for delivery" is the next attempt
-  if (r.attempts == null && r.status === "out_for_delivery" && o.shipStatus !== "out_for_delivery") attempts = cur.attempts + 1;
+  // No scan history: a fresh "out for delivery" on a new day is the next attempt (one day = one attempt)
+  const ist = (d: Date) => new Date(d.getTime() + 5.5 * 3600_000).toISOString().slice(0, 10);
+  if (r.attempts == null && r.status === "out_for_delivery" && o.shipStatus !== "out_for_delivery" && (!cur.ofdAt || ist(cur.ofdAt) !== ist(r.at ?? now))) attempts = cur.attempts + 1;
   if (r.status === "out_for_delivery" && attempts < 1) attempts = 1;
   if (attempts > cur.attempts) {
     Object.assign(out, { ofdAttempts: attempts, ofdAt: r.status === "out_for_delivery" ? r.at ?? now : cur.ofdAt ?? r.at ?? now, ofdCallStatus: null, ofdFollowUpAt: null });
+  } else if (r.attempts != null && attempts < cur.attempts) {
+    out.ofdAttempts = attempts; // counted too many before (several dispatches in one day): correct it, the call stays as it is
   } else if (r.status === "out_for_delivery" && !cur.ofdAt) out.ofdAt = r.at ?? now;
   if (r.status === "ndr" && (o.shipStatus !== "ndr" || !cur.ndrAt)) Object.assign(out, { ndrAt: r.at ?? now, ndrReason: r.ndrReason ?? null });
   else if (r.status === "ndr" && r.ndrReason) out.ndrReason = r.ndrReason;

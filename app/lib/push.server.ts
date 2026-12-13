@@ -31,6 +31,7 @@ async function accessToken() {
   const body = `${b64({ alg: "RS256", typ: "JWT" })}.${b64({ iss: a.client_email, scope: "https://www.googleapis.com/auth/firebase.messaging", aud: "https://oauth2.googleapis.com/token", iat: now, exp: now + 3600 })}`;
   const sig = createSign("RSA-SHA256").update(body).sign(a.private_key, "base64url");
   const r = await fetch("https://oauth2.googleapis.com/token", {
+    signal: AbortSignal.timeout(15_000),
     method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" },
     body: new URLSearchParams({ grant_type: "urn:ietf:params:oauth:grant-type:jwt-bearer", assertion: `${body}.${sig}` }),
   });
@@ -48,6 +49,7 @@ const banner = (look: PushLook) => `${(process.env.APP_URL || "https://growpefy.
 
 async function sendOne(token: string, p: Push, bearer: string, project: string) {
   const r = await fetch(`https://fcm.googleapis.com/v1/projects/${project}/messages:send`, {
+    signal: AbortSignal.timeout(15_000),
     method: "POST", headers: { Authorization: `Bearer ${bearer}`, "Content-Type": "application/json" },
     body: JSON.stringify({ message: {
       token, notification: { title: p.title, body: p.body, ...(p.look ? { image: banner(p.look) } : {}) },
@@ -163,6 +165,7 @@ async function tick(since: Date, until: Date) {
     db.update(orders).set({ deliveredNoticedAt: new Date() }).where(and(isNotNull(orders.deliveredAt), isNull(orders.deliveredNoticedAt)))
       .returning(cols),
   ]);
+  if (delivered.length) console.log(`[push] ${delivered.length} deliver${delivered.length === 1 ? "y" : "ies"} noticed (store ${[...new Set(delivered.map((o) => o.storeId))].join(", ")})`);
   if (!pushReady()) return;
   if (!placed.length && !delivered.length) return;
   if (delivered.length > 50) { console.log(`[push] ${delivered.length} deliveries noticed at once: not announced`); return; }
@@ -210,11 +213,13 @@ declare global {
 export function startPushWatcher() {
   if (globalThis.__pushWatcher || !process.env.DATABASE_URL) return;
   let since = new Date(Date.now() - 30_000);
-  let busy = false;
+  let busy = 0; // when the running round started (0 = none)
   globalThis.__pushWatcher = setInterval(() => {
-    if (busy) return;
-    busy = true;
+    // A round stuck for 3 minutes (a send that never answered) must not stop deliveries being noticed for good
+    if (busy && Date.now() - busy < 180_000) return;
+    if (busy) console.error("[push] watcher: last round stuck, starting a new one");
+    busy = Date.now();
     const until = new Date(Date.now() - 5_000); // a few seconds back so rows still being written aren't missed
-    tick(since, until).then(() => { since = until; }).catch((e) => console.error("[push] watcher:", e instanceof Error ? e.message : e)).finally(() => { busy = false; });
+    tick(since, until).then(() => { since = until; }).catch((e) => console.error("[push] watcher:", e instanceof Error ? e.message : e)).finally(() => { busy = 0; });
   }, 20_000);
 }

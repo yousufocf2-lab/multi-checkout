@@ -81,10 +81,14 @@ export async function trackDelhivery(token: string, awbs: string[]): Promise<Tra
     const allScans = (sh.Scans ?? []).map((x) => x.ScanDetail ?? {});
     const note = st.Instructions || allScans.at(-1)?.Instructions || "";
     let status = mapDelhivery(st.Status ?? "", st.StatusType ?? "", note);
-    // Scan history: each "Dispatched" (UD) scan is one trip out for delivery; a "Pending" scan after it is a failed attempt (NDR)
+    // Scan history: "Dispatched" (UD) scans are trips out for delivery; a "Pending" scan after one is a failed attempt (NDR).
+    // One day = one attempt: however many times it's dispatched in a day (handed to another boy, run sheet made again),
+    // it counts once; dispatched again on a later day = the next attempt. Delhivery's scan times are Indian time.
     const scans = (sh.Scans ?? []).map((x) => x.ScanDetail ?? {}).filter((x) => x.Scan);
-    let attempts = 0, lastOfd = -1;
-    scans.forEach((x, i) => { if ((x.ScanType ?? "").toUpperCase() === "UD" && /^dispatched$/i.test(x.Scan ?? "")) { attempts++; lastOfd = i; } });
+    let lastOfd = -1;
+    const ofdDays = new Set<string>();
+    scans.forEach((x, i) => { if ((x.ScanType ?? "").toUpperCase() === "UD" && /^dispatched$/i.test(x.Scan ?? "")) { ofdDays.add((x.ScanDateTime ?? "").slice(0, 10) || `scan${i}`); lastOfd = i; } });
+    let attempts = ofdDays.size;
     let ndrReason: string | null = null;
     if (status === "in_transit" && attempts > 0 && lastOfd >= 0) {
       const after = scans.slice(lastOfd + 1).find((x) => (x.ScanType ?? "").toUpperCase() === "UD" && x.Instructions && !/dispatched|out for delivery/i.test(x.Instructions));
