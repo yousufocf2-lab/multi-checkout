@@ -22,6 +22,9 @@ const RTO = new Set(["rto", "rto_transit", "returned"]);
 const SALARY_DAY = 10, INCENTIVE_DAY = 25;
 
 /** "2026-11" → its first and last day, and the payout days. */
+/** The month's last day, or today while the month is still running (salary costs so far, not the whole month). */
+const soFar = (until: string) => { const t = istDay(new Date()); return t < until ? t : until; };
+
 export function monthInfo(month: string) {
   const [y, m] = month.split("-").map(Number);
   const last = new Date(Date.UTC(y, m, 0)).getUTCDate();
@@ -99,7 +102,7 @@ async function storeBatch(store: Store, member: { id: number; name: string }, mo
   return {
     store: { id: store.id, name: store.name }, orders: list, rules,
     // unpaid leave never changes the incentive
-    salary: Math.round(salaryFor(book, member.id, mi.since, mi.until, { withUnpaid: true }) * share),
+    salary: Math.round(salaryFor(book, member.id, mi.since, soFar(mi.until), { withUnpaid: true }) * share),
     totals: { revenue: sum("revenue"), product: sum("product"), ads: sum("ads"), shipping: sum("shipping"), packing: sum("packing"), growpefy: sum("growpefy") },
   };
 }
@@ -110,7 +113,8 @@ async function storeBatch(store: Store, member: { id: number; name: string }, mo
  * numbers. Only this member's own incentive is left out of the costs (it is worked out from this profit).
  */
 async function storeBatchFromPnl(store: Store, member: { id: number; name: string }, mi: ReturnType<typeof monthInfo>, rules: Rule[], inner: boolean): Promise<StoreBatch> {
-  const p = await pnl(store, { preset: "custom" as never, since: mi.since, until: mi.until }, { all: true, except: member.id, inner });
+  // A month still running: costs (team salaries) only up to today, like the money that has come in so far
+  const p = await pnl(store, { preset: "custom" as never, since: mi.since, until: soFar(mi.until) }, { all: true, except: member.id, inner });
   const gpEach = p.shipped ? p.growpefy.total / p.shipped : 0;
   const list: BatchOrder[] = p.list.map((o) => {
     const delivered = o.status === "delivered", rto = RTO.has(o.status ?? "");
@@ -206,11 +210,11 @@ export async function memberBatch(memberId: number, month: string, asOf = new Da
     packing: a.packing + b.totals.packing, growpefy: a.growpefy + b.totals.growpefy,
   }), { revenue: 0, product: 0, ads: 0, shipping: 0, packing: 0, growpefy: 0 });
   const salary = salaryFor(book, m.id, mi.since, mi.until); // what is paid (unpaid leave days left out)
-  const ownCost = salaryFor(book, m.id, mi.since, mi.until, { withUnpaid: true }); // in the profit: leave never changes the incentive
+  const ownCost = salaryFor(book, m.id, mi.since, soFar(mi.until), { withUnpaid: true }); // in the profit: leave never changes the incentive
   // On all store orders the store's team pay (P&L) is the cost; it already holds their own salary
   const allOrders = used.some((b) => b.all);
   const salaryCost = allOrders ? used.reduce((a, b) => a + (b.all ? b.salary : 0), 0) : ownCost;
-  const unpaidLeave = ownCost - salary;
+  const unpaidLeave = salaryFor(book, m.id, mi.since, mi.until, { withUnpaid: true }) - salary;
   const costs = t.product + t.ads + t.shipping + t.packing + t.growpefy + salaryCost;
   const all = used.flatMap((b) => b.orders);
   return {

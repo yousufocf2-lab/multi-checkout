@@ -52,7 +52,7 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
   }));
   let thread = null as null | {
     key: string; subject: string; order: { id: string; name: string; status: string } | null;
-    messages: { id: number; direction: string; fromAddr: string; fromName: string | null; toAddr: string; cc: string | null; subject: string; text: string; html: string | null; at: string; sentBy: string | null; files: { name: string; size: number; index: number }[]; ticket: string | null; kind: string | null }[];
+    messages: { id: number; direction: string; fromAddr: string; fromName: string | null; toAddr: string; cc: string | null; subject: string; text: string; html: string | null; at: string; sentBy: string | null; files: { name: string; size: number; index: number }[]; ticket: string | null; kind: string | null; delivery: string | null }[];
   };
   if (t) {
     const msgs = await db.select().from(mailMessages).where(and(eq(mailMessages.storeId, store.id), eq(mailMessages.threadKey, t))).orderBy(asc(mailMessages.at)).limit(200);
@@ -66,7 +66,7 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
         messages: msgs.map((m) => ({
           id: m.id, direction: m.direction, fromAddr: m.fromAddr, fromName: m.fromName, toAddr: m.toAddr, cc: m.cc, subject: m.subject, text: m.text,
           html: m.html ? sanitizeHtml(m.html, { allowedTags: sanitizeHtml.defaults.allowedTags.concat(["img", "span", "font", "center"]), allowedAttributes: { "*": ["style", "align", "width", "height", "color"], a: ["href"], img: ["src", "alt", "width", "height"] }, allowedSchemes: ["http", "https", "mailto", "data"] }).slice(0, 300_000) : null,
-          at: m.at.toISOString(), sentBy: m.sentBy, files: m.attachments.map((a) => ({ name: a.name, size: a.size, index: a.index })), ticket: m.ticket, kind: m.kind,
+          at: m.at.toISOString(), sentBy: m.sentBy, files: m.attachments.map((a) => ({ name: a.name, size: a.size, index: a.index })), ticket: m.ticket, kind: m.kind, delivery: m.delivery,
         })),
       };
     }
@@ -268,7 +268,8 @@ function Thread({ d, onBack }: { d: Data; onBack: () => void }) {
               {m.direction === "in" && m.fromName && <span className="text-ink-faint">{m.fromAddr}</span>}
               <span className="ml-auto text-ink-faint">{new Date(m.at).toLocaleString("en-IN", { day: "numeric", month: "short", hour: "numeric", minute: "2-digit" })}</span>
             </div>
-            <p className="text-[12px] text-ink-faint">To: {m.toAddr}{m.cc ? ` · Cc: ${m.cc}` : ""}{m.kind ? ` · NDR escalation ${m.kind === "ndr2" ? "2" : "1"}` : ""}{m.ticket ? ` · Ticket ${m.ticket}` : ""}</p>
+            <p className="text-[12px] text-ink-faint">To: {m.toAddr}{m.cc ? ` · Cc: ${m.cc}` : ""}{m.kind ? ` · NDR escalation ${m.kind === "ndr2" ? "2" : "1"}` : ""}{m.ticket ? ` · Ticket ${m.ticket}` : ""}
+              {m.direction === "out" && m.delivery && <span className={`ml-1.5 rounded px-1.5 py-px text-[11px] font-semibold ${/deliver|open|click/.test(m.delivery) ? "bg-[#dcfce7] text-[#15803d]" : /bounce|fail|complain|suppress/.test(m.delivery) ? "bg-[#fee2e2] text-[#b91c1c]" : "bg-[#f1f5f9] text-ink-soft"}`}>{m.delivery === "sent" ? "Sending…" : m.delivery.replace(/_/g, " ")}</span>}</p>
             {m.html && html[m.id]
               ? <iframe title="Mail" sandbox="" srcDoc={`<base target="_blank"><style>body{font:14px/1.5 system-ui,sans-serif;margin:0;word-wrap:break-word}img{max-width:100%;height:auto}</style>${m.html}`} className="mt-2 h-[420px] w-full rounded-lg border border-rule bg-white" />
               : <pre className="mt-2 whitespace-pre-wrap break-words font-sans text-[13.5px] leading-relaxed">{m.text.replace(/\n{3,}/g, "\n\n").trim() || "(empty)"}</pre>}

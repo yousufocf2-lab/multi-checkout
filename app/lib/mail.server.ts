@@ -267,6 +267,7 @@ export async function sendMail(store: Store, input: SendInput) {
     ...(parent?.messageId ? { inReplyTo: parent.messageId, references: refs } : {}),
     attachments: files.map((f) => ({ filename: f.name, content: f.content, contentType: f.type })),
   };
+  let providerId: string | null = null;
   try {
     if (sendsViaApi(m)) {
       const r = await fetch("https://api.resend.com/emails", {
@@ -279,6 +280,7 @@ export async function sendMail(store: Store, input: SendInput) {
         }),
       });
       if (!r.ok) throw new Error(`${r.status} ${(await r.text().catch(() => "")).slice(0, 200)}`);
+      providerId = ((await r.json().catch(() => ({}))) as { id?: string }).id ?? null;
       // A copy in the mailbox's Sent folder, so it shows there too
       void copyToSent(m, mail).catch((e) => console.error("[mail] copy to Sent:", e instanceof Error ? e.message : e));
     } else {
@@ -292,10 +294,31 @@ export async function sendMail(store: Store, input: SendInput) {
     fromAddr: m.address, fromName: m.name ?? null, toAddr: to.join(", "), cc: cc.join(", ") || null, subject, text,
     attachments: files.map((f, i) => ({ name: f.name, type: f.type, size: f.content.length, index: i })),
     orderId: input.orderId ?? parent?.orderId ?? null, awb: input.awb ?? parent?.awb ?? null, kind: input.kind ?? null, ticket: input.ticket ?? null,
-    sentBy: input.sentBy.slice(0, 80), seen: true,
+    sentBy: input.sentBy.slice(0, 80), seen: true, providerId, delivery: providerId ? "sent" : null,
   }).returning();
+  if (providerId) for (const wait of [20_000, 120_000, 600_000]) setTimeout(() => void checkDelivery(row.id, providerId!).catch(() => {}), wait);
   console.log(`[mail] store ${store.id}: sent "${subject}" to ${to.join(", ")}${input.kind ? ` (${input.kind})` : ""}`);
   return { ok: true, id: row.id, threadKey: row.threadKey };
+}
+
+/** Asks the mail API what happened to a sent mail (delivered, bounced, complained, delayed ...) and keeps it. */
+async function checkDelivery(rowId: number, providerId: string) {
+  const r = await fetch(`https://api.resend.com/emails/${providerId}`, { headers: { Authorization: `Bearer ${process.env.RESEND_API_KEY}` }, signal: AbortSignal.timeout(15_000) });
+  const j = (await r.json().catch(() => ({}))) as { last_event?: string; to?: string[]; subject?: string; message?: string };
+  if (!r.ok) { console.error(`[mail] delivery check ${providerId}: ${r.status} ${j.message ?? ""}`); return; }
+  console.log(`[mail] delivery ${providerId} "${j.subject ?? ""}" → ${(j.to ?? []).join(", ")}: ${j.last_event ?? "?"}`);
+  if (j.last_event) await db.update(mailMessages).set({ delivery: j.last_event }).where(eq(mailMessages.id, rowId));
+}
+
+/** Once at start: what happened to the latest mails sent through the API (in the logs). */
+export async function logRecentDeliveries() {
+  if (!process.env.RESEND_API_KEY) { console.log("[mail] no RESEND_API_KEY"); return; }
+  const r = await fetch("https://api.resend.com/emails?limit=15", { headers: { Authorization: `Bearer ${process.env.RESEND_API_KEY}` }, signal: AbortSignal.timeout(15_000) });
+  const j = (await r.json().catch(() => ({}))) as { data?: { id: string; to?: string[]; from?: string; subject?: string; last_event?: string; created_at?: string }[]; message?: string };
+  if (!r.ok) { console.error(`[mail] recent deliveries: ${r.status} ${j.message ?? JSON.stringify(j).slice(0, 200)}`); return; }
+  for (const e of j.data ?? []) console.log(`[mail] recent ${e.created_at ?? ""} ${e.from ?? ""} → ${(e.to ?? []).join(", ")} "${(e.subject ?? "").slice(0, 60)}": ${e.last_event ?? "?"}`);
+  const rows = await db.select({ id: mailMessages.id, pid: mailMessages.providerId }).from(mailMessages).where(and(eq(mailMessages.direction, "out"), isNotNull(mailMessages.providerId), sql`${mailMessages.at} > now() - interval '3 days'`));
+  for (const row of rows) await checkDelivery(row.id, row.pid!).catch(() => {});
 }
 
 async function copyToSent(m: Mailbox, mail: Parameters<ReturnType<typeof nodemailer.createTransport>["sendMail"]>[0]) {
@@ -448,6 +471,7 @@ let busy = 0;
 export function startMailWatcher() {
   if (started) return;
   started = true;
+  setTimeout(() => void logRecentDeliveries().catch((e) => console.error("[mail] recent deliveries:", e instanceof Error ? e.message : e)), 30_000);
   setInterval(() => {
     if (busy && Date.now() - busy < 5 * 60_000) return;
     busy = Date.now();

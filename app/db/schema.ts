@@ -2335,6 +2335,9 @@ export const mailMessages = pgTable(
     kind: text("kind"),
     ticket: text("ticket"),
     sentBy: text("sent_by"),
+    /** Sent through the mail API: its id there, and the latest delivery event (delivered, bounced, ...) */
+    providerId: text("provider_id"),
+    delivery: text("delivery"),
     seen: boolean("seen").notNull().default(false),
     at: timestamp("at", { withTimezone: true }).notNull().defaultNow(),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),

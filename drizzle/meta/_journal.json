@@ -988,6 +988,13 @@
       "when": 1799204401000,
       "tag": "0140_delhivery_ist_times",
       "breakpoints": true
+    },
+    {
+      "idx": 141,
+      "version": "7",
+      "when": 1799204402000,
+      "tag": "0141_mail_delivery",
+      "breakpoints": true
     }
   ]
 }
