@@ -131,6 +131,8 @@ export async function ofdBoard(store: Store, me: number | null, tab: OfdTab, fro
       waReply: r.wa?.reply && r.ofdAt && r.wa.reply.at >= r.ofdAt.toISOString() ? { text: r.wa.reply.text, at: r.wa.reply.at, flag: r.wa.reply.flag } : null,
       tickets: tickets.get(r.id) ?? 0,
     })),
+    // Mail courier (NDR) button: the store has Mail on
+    mailStoreId: store.mailEnabled ? store.id : null,
   };
 }
 

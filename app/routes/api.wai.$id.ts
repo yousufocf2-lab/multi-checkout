@@ -7,13 +7,18 @@ import { aiLimitReached, recordAiUsage } from "~/lib/ai-usage.server";
 import { describePage } from "~/lib/ai-nav.server";
 import { can, requireStore, requireViewer } from "~/lib/auth.server";
 import { activeAvatar } from "~/lib/wai-avatar.server";
+import { mailConnected } from "~/lib/mail.server";
+
+const TEAM_PERMS = ["orders", "confirm", "ofd_calls", "rto", "inbox"];
 
 export const loader = () => new Response("Not found", { status: 404 });
 
 export async function action({ request, params }: ActionFunctionArgs) {
   const viewer = await requireViewer(request);
   const store = await requireStore(viewer, params.id);
-  if (!can(viewer, "analytics")) return json({ ok: false as const, error: "You don't have access to store reports." }, { status: 403 });
+  const reports = can(viewer, "analytics");
+  const team = TEAM_PERMS.some((p) => can(viewer, p));
+  if (!reports && !team) return json({ ok: false as const, error: "You don't have access to store reports." }, { status: 403 });
   if (!aiEnabledFor(store)) return json({ ok: false as const, error: "Wai isn't turned on for this store yet." }, { status: 400 });
   const limit = await aiLimitReached(store);
   if (limit) return json({ ok: false as const, error: limit }, { status: 429 });
@@ -45,6 +50,9 @@ export async function action({ request, params }: ActionFunctionArgs) {
     const r = await askStoreAI(store, history, question, {
       avatar,
       here: await describePage(store.id, body.page), files: read.parts, design, nav, by, products: own && can(viewer, "products"), offers: can(viewer, "offers"),
+      // Order details, chat summaries: anyone who works on orders (not the read-only CA). Courier mail: the delivery side.
+      team, reports,
+      mail: mailConnected(store) && ["ofd_calls", "orders", "rto"].some((p) => can(viewer, p as Parameters<typeof can>[1])),
       orders: can(viewer, "orders"), ndr: can(viewer, "rto") || can(viewer, "orders"), settings: can(viewer, "settings"),
       // Profit and cost price: only the store's owner himself (or the super admin), never team members or staff
       owner: (viewer.role === "owner" && !viewer.member && viewer.userId === store.ownerId) || (viewer.role === "admin" && !viewer.staff),

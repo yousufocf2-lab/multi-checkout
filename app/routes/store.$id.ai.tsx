@@ -14,7 +14,7 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
   // Everyone but the super admin himself chats with the founder's digital avatar
   const av = viewer.role === "admin" && !viewer.staff ? null : await activeAvatar();
   return json({
-    storeId: store.id, storeName: store.name, on: aiEnabledFor(store), allowed: can(viewer, "analytics"), firstName,
+    storeId: store.id, storeName: store.name, on: aiEnabledFor(store), allowed: ["analytics", "orders", "confirm", "ofd_calls", "rto", "inbox"].some((x) => can(viewer, x)), firstName,
     design: can(viewer, "online_store") && store.platform === "growpefy",
     avatar: av ? av.name || "Yusuf Ameen" : null,
   });

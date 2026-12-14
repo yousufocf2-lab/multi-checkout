@@ -333,51 +333,89 @@ export async function ndrMailsFor(storeId: number, orderIds: string[]) {
 }
 
 /** The mail for the courier's NDR team, written from the order and what the customer told Wai. */
-export async function ndrDraft(store: Store, orderId: string, ticket: string, level: 1 | 2, note = "") {
+/** What we know about the order for the courier: the facts block, and the problem as Wai noted it (if any). */
+async function ndrFacts(store: Store, orderId: string) {
   const [o] = await db.select().from(orders).where(and(eq(orders.id, orderId), eq(orders.storeId, store.id))).limit(1);
-  if (!o?.awb) return null;
-  const [issue] = await db.select({ summary: deliveryIssues.summary, wants: deliveryIssues.wants }).from(deliveryIssues)
+  if (!o) return null;
+  const [issue] = await db.select({ summary: deliveryIssues.summary, wants: deliveryIssues.wants, ticket: deliveryIssues.ticket }).from(deliveryIssues)
     .where(eq(deliveryIssues.orderId, o.id)).orderBy(desc(deliveryIssues.createdAt)).limit(1);
   const c = o.customer;
   const name = [c.firstName, c.lastName].filter(Boolean).join(" ");
   const place = [c.city, c.state, c.pincode].filter(Boolean).join(", ");
   const status = o.shipStatus ? SHIP_STATUS_LABELS[o.shipStatus as ShipStatus] ?? o.shipStatus : "With the courier";
-  const received = o.waiFlag?.kind === "received";
-  const said = [issue?.summary, issue?.wants ? `Wants: ${issue.wants}` : "", o.waiFlag?.said].filter(Boolean).join(" · ");
-  const ask = received
-    ? "The customer confirms they have already received this parcel. Please mark it Delivered and make sure it is not returned (RTO)."
-    : "The customer is available and wants this parcel. Please re-attempt the delivery, and ask the delivery boy to call the customer before reaching.";
-  const lines = [
-    level === 2 ? "Hello," : "Hello Team,",
-    "",
-    level === 2
-      ? `We are escalating this shipment. Ticket ${ticket} was raised on the Delhivery panel and escalated to the first level, but it is not solved yet. Please help.`
-      : `Ticket ${ticket} is raised on the Delhivery panel for this shipment. Please help us get it delivered.`,
-    "",
-    `AWB: ${o.awb}`,
-    `Ticket: ${ticket}`,
-    `Order: ${o.shopifyOrderName ?? o.id}`,
-    `Consignee: ${name || "-"}${place ? `, ${place}` : ""}`,
-    ...(c.phone ? [`Consignee mobile: ${c.phone}`] : []),
-    `Status now: ${status}${o.ofdAttempts ? ` (delivery attempts: ${o.ofdAttempts})` : ""}`,
-    ...(o.ndrReason ? [`NDR remark: ${o.ndrReason}`] : []),
-    ...(said ? [`What the customer told us: ${said}`] : []),
-    ...(o.deliveryBoy?.phone ? [`Delivery boy's number (from the customer): ${o.deliveryBoy.phone}`] : []),
-    "",
-    `Request: ${ask}`,
-    ...(note.trim() ? ["", note.trim().slice(0, 1000)] : []),
-    "",
-    "Thank you,",
-    `${store.name} team`,
-  ];
+  const waiIssue = [issue?.summary, issue?.wants ? `Wants: ${issue.wants}` : "", o.waiFlag?.said, o.ndrCheck ? JSON.stringify(o.ndrCheck).slice(0, 300) : ""].filter(Boolean).join(" · ");
   return {
-    subject: `${level === 2 ? "Escalation 2: " : ""}NDR - AWB ${o.awb} - Ticket ${ticket}`,
-    text: lines.join("\n"), awb: o.awb, orderId: o.id,
+    order: o, awb: o.awb, status, received: o.waiFlag?.kind === "received", waiIssue: waiIssue || null,
+    lines: [
+      `AWB: ${o.awb ?? "-"}`,
+      `Order: ${o.shopifyOrderName ?? o.id}`,
+      `Consignee: ${name || "-"}${place ? `, ${place}` : ""}`,
+      ...(c.phone ? [`Consignee mobile: ${c.phone}`] : []),
+      `Status now: ${status}${o.ofdAttempts ? ` (delivery attempts: ${o.ofdAttempts})` : ""}`,
+      ...(o.ndrReason ? [`NDR remark: ${o.ndrReason}`] : []),
+      ...(o.deliveryBoy?.phone ? [`Delivery boy's number (from the customer): ${o.deliveryBoy.phone}`] : []),
+    ],
   };
 }
 
-/** Send the NDR escalation: level 1 to the first contact, level 2 (in the same thread) to the second. */
-export async function sendNdrMail(store: Store, orderId: string, level: 1 | 2, ticketIn: string, sentBy: string, note = "") {
+/** Is there something Wai already knows (a complaint / note) for this order? For the "previous issue" button. */
+export async function ndrMailInfo(store: Store, orderId: string) {
+  const f = await ndrFacts(store, orderId);
+  const sent = (await ndrMailsFor(store.id, [orderId])).get(orderId) ?? {};
+  return { ready: mailConnected(store) && Boolean(store.mailbox?.ndrTo), escalateReady: Boolean(store.mailbox?.ndrEscalate), awb: f?.awb ?? null, issue: f?.waiIssue ?? null, ...sent };
+}
+
+/** The mail, written by AI in clear professional English from the facts and the problem (any language). Falls back to a plain template. */
+async function writeNdrMail(store: Store, facts: NonNullable<Awaited<ReturnType<typeof ndrFacts>>>, ticket: string, level: 1 | 2, problem: string) {
+  const fallbackAsk = facts.received
+    ? "The customer confirms they have already received this parcel. Please mark it Delivered and make sure it is not returned (RTO)."
+    : "The customer is available and wants this parcel. Please re-attempt the delivery, and ask the delivery boy to call the customer before reaching.";
+  const template = [
+    level === 2 ? "Hello," : "Hello Team,", "",
+    level === 2
+      ? `We are escalating this shipment. Ticket ${ticket} was raised on the Delhivery panel and escalated to the first level, but it is not solved yet. Please help.`
+      : `Ticket ${ticket} is raised on the Delhivery panel for this shipment. Please help us get it delivered.`,
+    "", `Ticket: ${ticket}`, ...facts.lines, ...(problem ? [`Issue: ${problem}`] : []), "", `Request: ${fallbackAsk}`, "", "Thank you,", `${store.name} team`,
+  ].join("\n");
+  if (!process.env.ANTHROPIC_API_KEY) return template;
+  try {
+    const { aiModel } = await import("./ai.server");
+    const res = await fetch("https://api.anthropic.com/v1/messages", {
+      method: "POST", signal: AbortSignal.timeout(30_000),
+      headers: { "x-api-key": process.env.ANTHROPIC_API_KEY, "anthropic-version": "2023-06-01", "content-type": "application/json" },
+      body: JSON.stringify({
+        model: aiModel(), max_tokens: 900,
+        system: `You write emails from an Indian online store's delivery manager to the courier company's (Delhivery) NDR / escalation team.
+Write ONLY the email body (no subject), in clear, polite, professional English. Plain text, no markdown, no asterisks.
+Use only the facts and the problem given; never invent anything. The problem may be written in Hindi or Hinglish: translate it into English.
+Layout: "${level === 2 ? "Hello," : "Hello Team,"}", a blank line, one or two sentences that ${level === 2 ? `escalate ticket ${ticket} (raised on the Delhivery panel and already escalated once, still not solved)` : `say ticket ${ticket} is raised on the Delhivery panel for this shipment`}, a blank line, the facts as "Label: value" lines (keep every fact line given, plus "Ticket: ${ticket}"), a blank line, "Issue:" with the problem in 1–3 sentences, a blank line, "Request:" with one clear ask that fits the problem (e.g. re-attempt delivery and call the customer first; mark it Delivered and stop RTO; take action on the delivery boy), a blank line, then "Thank you," and "${store.name} team" on the next line.
+Never mention Shopify, Railway, Growpefy or any staff member's name.`,
+        messages: [{ role: "user", content: `Facts:\n${facts.lines.join("\n")}\n\nProblem:\n${problem || (facts.received ? "Customer says they already received the parcel but the courier does not show it delivered." : "Customer wants the parcel; the delivery was not completed.")}` }],
+      }),
+    });
+    const j = (await res.json().catch(() => ({}))) as { content?: { type: string; text?: string }[] };
+    const text = (j.content?.find((x) => x.type === "text")?.text ?? "").replace(/\*\*/g, "").trim();
+    return text.length > 80 && text.includes(ticket) ? text : template;
+  } catch (e) {
+    console.error("[mail] writing NDR mail:", e instanceof Error ? e.message : e);
+    return template;
+  }
+}
+
+/** The mail for a review before sending, or for the dashboard Wai. */
+export async function ndrDraft(store: Store, orderId: string, ticket: string, level: 1 | 2, problem = "") {
+  const f = await ndrFacts(store, orderId);
+  if (!f?.awb) return null;
+  return {
+    subject: `${level === 2 ? "Escalation 2: " : ""}NDR - AWB ${f.awb} - Ticket ${ticket}`,
+    text: await writeNdrMail(store, f, ticket, level, problem.trim().slice(0, 1500)),
+    awb: f.awb, orderId: f.order.id,
+  };
+}
+
+/** Send the NDR escalation: level 1 to the first contact, level 2 (in the same thread) to the second.
+ *  The problem is what the delivery manager wrote (any language), or Wai's noted issue when useIssue is set. */
+export async function sendNdrMail(store: Store, orderId: string, level: 1 | 2, ticketIn: string, sentBy: string, note = "", useIssue = false) {
   const m = store.mailbox;
   if (!mailConnected(store) || !m) return { error: "The mailbox isn't connected (Mail → Settings)." };
   const prior = (await ndrMailsFor(store.id, [orderId])).get(orderId);
@@ -386,7 +424,11 @@ export async function sendNdrMail(store: Store, orderId: string, level: 1 | 2, t
   if (level === 2 && !prior?.level1) return { error: "Send the first mail before escalating." };
   const to = level === 1 ? m.ndrTo : m.ndrEscalate;
   if (!to) return { error: `Add the ${level === 1 ? "escalation 1" : "escalation 2"} email in Mail → Settings.` };
-  const d = await ndrDraft(store, orderId, ticket, level, note);
+  const f = await ndrFacts(store, orderId);
+  if (!f?.awb) return { error: "This order has no AWB yet." };
+  if (f.order.shipStatus === "delivered") return { error: "This order is already delivered." };
+  const problem = [useIssue ? f.waiIssue ?? "" : "", note].filter((x) => x.trim()).join(" · ");
+  const d = await ndrDraft(store, orderId, ticket, level, problem);
   if (!d) return { error: "This order has no AWB yet." };
   let replyTo: number | undefined;
   if (level === 2) {
@@ -394,7 +436,9 @@ export async function sendNdrMail(store: Store, orderId: string, level: 1 | 2, t
     replyTo = p?.id;
   }
   const cc = [...addrList(m.ndrCc ?? ""), ...(level === 2 ? addrList(m.ndrTo ?? "") : [])].join(", ");
-  return sendMail(store, { to, cc, subject: d.subject, text: d.text, replyTo, orderId, awb: d.awb, kind: `ndr${level}`, ticket, sentBy });
+  const r = await sendMail(store, { to, cc, subject: d.subject, text: d.text, replyTo, orderId, awb: d.awb, kind: `ndr${level}`, ticket, sentBy });
+  if ("error" in r && r.error) return { error: r.error };
+  return { ok: true as const, to, subject: d.subject, text: d.text };
 }
 
 // ---------- every minute ----------

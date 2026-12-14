@@ -99,6 +99,8 @@ export async function loadOrderPage(viewer: Viewer, orderId: string, scope: Stor
     trackUrl: trackingUrl(o.courier, o.awb),
     customerLink: `${checkoutBaseUrl(store)}/order/${o.id}`,
     chatLink: chat ? `${storePath(o.storeId, "inbox")}?c=${chat.id}` : null,
+    // "Mail courier (NDR)": shipped, not delivered, and the store has Mail on
+    mailCourier: store.mailEnabled && o.awb && !["delivered", "cancelled"].includes(o.shipStatus ?? "") && !o.cancelledAt ? o.storeId : null,
     nav: { newer: newer[0]?.id ?? null, older: older[0]?.id ?? null },
     couriers,
     cancelReasons: [...CANCEL_REASONS],

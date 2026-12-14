@@ -1,4 +1,5 @@
 // The order page: Shopify-style two columns (order on the left, customer and details on the right), one column on phones.
+import { NdrMail } from "~/components/NdrMail";
 import { shipDayFor } from "~/lib/delivery-window";
 import type { SerializeFrom } from "@remix-run/node";
 import { Form, Link, useFetcher, useNavigate, useNavigation } from "@remix-run/react";
@@ -79,6 +80,7 @@ export function OrderPage({ data: d, result, search }: { data: Data; result: Res
             </p>
           </div>
           <div className="ml-auto flex items-center gap-1.5">
+            {d.mailCourier && <NdrMailPop storeId={d.mailCourier} orderId={o.id} />}
             {d.chatLink && <Link to={d.chatLink} className="btn-secondary btn h-8 gap-1.5 px-2.5 text-[12.5px]" title="Open this customer's WhatsApp chat (Wai and the team's messages)"><Icon name="chat" className="h-3.5 w-3.5" />Go to chat</Link>}
             <CopyButton text={d.customerLink} label="Copy order link" />
             <MoreActions o={o} />
@@ -624,5 +626,19 @@ function TeamCard({ d, o }: { d: Data; o: OrderRow & Data["order"] }) {
         </div>}
       </div>
     </Card>
+  );
+}
+
+/** "Mail courier" on the order page: a small panel under the header buttons. */
+function NdrMailPop({ storeId, orderId }: { storeId: number; orderId: string }) {
+  return (
+    <div className="relative">
+      <details className="group">
+        <summary className="btn-secondary btn h-8 cursor-pointer list-none gap-1.5 px-2.5 text-[12.5px]">✉️ Mail courier</summary>
+        <div className="absolute right-0 z-30 mt-1.5 w-[min(92vw,380px)] rounded-xl bg-white p-1 shadow-xl">
+          <NdrMail storeId={storeId} orderId={orderId} startOpen />
+        </div>
+      </details>
+    </div>
   );
 }

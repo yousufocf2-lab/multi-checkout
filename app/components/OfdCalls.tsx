@@ -9,6 +9,7 @@ import { RangePicker } from "~/components/Overview";
 import { formatINR as inr } from "~/lib/pricing";
 import { ordinal } from "~/lib/ofd";
 import { TicketBox } from "~/components/OfdTickets";
+import { NdrMail } from "~/components/NdrMail";
 
 type Bucket = { total: number; delivered: number; rto: number; open: number; deliveredValue: number };
 export type OfdItem = {
@@ -21,6 +22,7 @@ export type OfdItem = {
   tickets?: number;
 };
 export type OfdData = {
+  mailStoreId?: number | null;
   me: number | null; counts: Record<string, number>; team: { id: number; name: string; you: boolean }[]; items: OfdItem[];
   stats: { ofd: number; ndr: number; delivered: number; deliveredValue: number; multi: number; called: number; beforeCall: number; ready: Bucket; denied: Bucket; follow_up: Bucket; none: Bucket };
 };
@@ -95,7 +97,7 @@ export function OfdCalls({ data, tab, manager, query, range, onToast }: { data: 
           <ul className="divide-y divide-rule">{data.items.map((o) => <li key={o.id}><OfdRow o={o} manager={manager} onOpen={() => setOpenId(o.id)} /></li>)}</ul>
         </div>
       )}
-      {openId && <OfdSheet key={openId} items={data.items} startId={openId} team={data.team} manager={manager} onClose={() => setOpenId(null)} onToast={onToast} />}
+      {openId && <OfdSheet key={openId} items={data.items} startId={openId} team={data.team} manager={manager} onClose={() => setOpenId(null)} onToast={onToast} mailStoreId={data.mailStoreId} />}
     </div>
   );
 }
@@ -253,7 +255,7 @@ function OfdRow({ o, manager, onOpen }: { o: OfdItem; manager: boolean; onOpen: 
 }
 
 /** Side panel (full screen on a phone) with the call card. After Ready / Follow-up / Denied the next parcel opens. */
-function OfdSheet({ items, startId, team, manager, onClose, onToast }: { items: OfdItem[]; startId: string; team: OfdData["team"]; manager: boolean; onClose: () => void; onToast: (r: Res) => void }) {
+function OfdSheet({ items, startId, team, manager, onClose, onToast, mailStoreId }: { items: OfdItem[]; startId: string; team: OfdData["team"]; manager: boolean; onClose: () => void; onToast: (r: Res) => void; mailStoreId?: number | null }) {
   const [cur, setCur] = useState(startId);
   const lastIdx = useRef(Math.max(0, items.findIndex((a) => a.id === startId)));
   let i = items.findIndex((a) => a.id === cur);
@@ -283,7 +285,7 @@ function OfdSheet({ items, startId, team, manager, onClose, onToast }: { items: 
           <button type="button" onClick={() => go(1)} disabled={i >= items.length - 1} aria-label="Next" className="flex h-8 w-8 items-center justify-center rounded-lg text-ink-soft shadow-[inset_0_0_0_1px_#e3e3e3] disabled:opacity-30"><Icon name="chevron" className="h-4 w-4 -rotate-90" /></button>
         </div>
         <div className="flex-1 overflow-y-auto p-4 sm:p-5">
-          <OfdCard key={o.id} o={o} manager={manager} team={team} onToast={(r) => {
+          <OfdCard key={o.id} o={o} manager={manager} team={team} mailStoreId={mailStoreId} onToast={(r) => {
             onToast(r);
             if (r.ok && i < items.length - 1) setCur(items[i + 1].id);
           }} />
@@ -293,7 +295,7 @@ function OfdSheet({ items, startId, team, manager, onClose, onToast }: { items: 
   );
 }
 
-function OfdCard({ o, manager, team, onToast }: { o: OfdItem; manager: boolean; team: OfdData["team"]; onToast: (r: Res) => void }) {
+function OfdCard({ o, manager, team, onToast, mailStoreId }: { o: OfdItem; manager: boolean; team: OfdData["team"]; onToast: (r: Res) => void; mailStoreId?: number | null }) {
   const f = useFetcher<Res>();
   const [panel, setPanel] = useState<null | "follow" | "deny" | "ticket">(null);
   const [note, setNote] = useState("");
@@ -340,6 +342,7 @@ function OfdCard({ o, manager, team, onToast }: { o: OfdItem; manager: boolean; 
         </div>
       )}
       {panel === "ticket" && <TicketBox orderId={o.id} onToast={onToast} onClose={() => setPanel(null)} />}
+      {mailStoreId && o.awb && o.ship !== "delivered" && o.ship !== "cancelled" && <div><NdrMail storeId={mailStoreId} orderId={o.id} compact /></div>}
       {panel && panel !== "ticket" && (
         <div className="cl-in min-w-0 space-y-2 rounded-lg bg-[#f9fafb] p-3">
           <input value={note} onChange={(e) => setNote(e.target.value)} maxLength={200} placeholder={panel === "follow" ? "Note: what did the customer say? (optional)" : "Note (optional)"} className="input h-9 w-full text-[13px] max-sm:text-[16px]" />
