@@ -138,3 +138,8 @@ export function memberMayOpen(scope: Scope, perms: string[], path: string, write
   return need.split("|").some((p) => have.includes(p)); // "a|b" = either permission
 }
 
+
+/** Team logins that celebrate every delivery of their stores, not only the orders they confirmed:
+ *  store managers / administrators, and the out-for-delivery person (every delivery is their work). */
+export const ALL_DELIVERIES_PERMS = ["settings", "team", "ofd_calls"];
+export const seesAllDeliveries = (perms: string[]) => ALL_DELIVERIES_PERMS.some((p) => perms.includes(p));

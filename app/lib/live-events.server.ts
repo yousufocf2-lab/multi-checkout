@@ -6,6 +6,7 @@ import { adminAlertStores } from "./admin-alerts.server";
 import { db, orders, stores } from "~/db.server";
 import type { Viewer } from "./auth.server";
 import { stateName } from "./states";
+import { seesAllDeliveries } from "./team";
 
 export type LiveEvent = { key: string; kind: "order" | "delivered"; at: string; store: string; name: string; customer: string; amount: number; items: string; mine: boolean; place: string; pay: string };
 
@@ -29,7 +30,7 @@ export async function liveEvents(viewer: Viewer, since: Date, delSince?: Date): 
   return eventsFor({ key: `${viewer.userId}:${viewer.member?.id ?? 0}`, ownerIds: [viewer.userId], mem: viewer.member }, since, delSince);
 }
 
-async function eventsFor(who: { key: string; ownerIds: number[]; storeIds?: number[]; mem?: { id: number; name: string; storeIds?: number[] | null } }, since: Date, delSince?: Date): Promise<LiveEvent[]> {
+async function eventsFor(who: { key: string; ownerIds: number[]; storeIds?: number[]; mem?: { id: number; name: string; perms?: string[]; storeIds?: number[] | null } }, since: Date, delSince?: Date): Promise<LiveEvent[]> {
   const floor = new Date(Math.max(since.getTime(), Date.now() - 30 * 60_000)); // never more than 30 min back
   const delFloor = delSince ? new Date(Math.min(floor.getTime(), Math.max(delSince.getTime(), Date.now() - HELD_DELIVERIES_MS))) : floor;
   const ck = `${who.key}:${Math.floor(floor.getTime() / 15_000)}:${Math.floor(delFloor.getTime() / 15_000)}`;
@@ -44,7 +45,8 @@ async function eventsFor(who: { key: string; ownerIds: number[]; storeIds?: numb
   const nameOf = new Map(own.map((s) => [s.id, s.name]));
   const cols = { id: orders.id, storeId: orders.storeId, name: orders.shopifyOrderName, customer: orders.customer, total: orders.total, items: orders.items,
     paymentMethod: orders.paymentMethod, createdAt: orders.createdAt, deliveredAt: orders.deliveredNoticedAt, assignedTo: orders.assignedTo, callBy: orders.callBy };
-  const mineSql = mem ? or(eq(orders.assignedTo, mem.id), sql`lower(${orders.callBy}) = ${mem.name.toLowerCase()}`) : undefined;
+  const allDel = !!mem && seesAllDeliveries(mem.perms ?? []);
+  const mineSql = mem && !allDel ? or(eq(orders.assignedTo, mem.id), sql`lower(${orders.callBy}) = ${mem.name.toLowerCase()}`) : undefined;
   const [placed, delivered] = await Promise.all([
     db.select(cols).from(orders).where(and(inArray(orders.storeId, ids), gt(orders.createdAt, floor), inArray(orders.status, ["paid", "cod_placed"])))
       .orderBy(desc(orders.createdAt)).limit(20),
@@ -56,7 +58,7 @@ async function eventsFor(who: { key: string; ownerIds: number[]; storeIds?: numb
     name: o.name ?? `#${o.id.slice(-6).toUpperCase()}`, customer: [o.customer?.firstName, o.customer?.lastName].filter(Boolean).join(" ") || "Customer",
     amount: o.total, items: o.items.map((l) => l.title.split("|")[0].trim()).join(", ").slice(0, 120),
     place: [o.customer?.city, o.customer?.state ? stateName(o.customer.state) : ""].filter(Boolean).join(", "), pay: o.paymentMethod === "cod" ? "COD" : "Prepaid",
-    mine: !!mem && (o.assignedTo === mem.id || (o.callBy ?? "").toLowerCase() === mem.name.toLowerCase()),
+    mine: !!mem && (allDel || o.assignedTo === mem.id || (o.callBy ?? "").toLowerCase() === mem.name.toLowerCase()),
   });
   const v = [...placed.map((o) => ev(o, "order")), ...delivered.map((o) => ev(o, "delivered"))].sort((a, b) => a.at.localeCompare(b.at));
   cache.set(ck, { at: Date.now(), v });

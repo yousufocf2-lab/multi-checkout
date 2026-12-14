@@ -6,6 +6,7 @@ import { createSign } from "node:crypto";
 import { and, eq, gt, inArray, isNotNull, isNull, lte } from "drizzle-orm";
 import { db, orders, pushTokens, stores, teamMembers, type OrderCustomer } from "~/db.server";
 import { stateName } from "./states";
+import { effectivePerms, seesAllDeliveries } from "./team";
 import { channelFor, prefsWithDefaults, type SoundKind } from "./notify-prefs";
 
 type Account = { project_id: string; client_email: string; private_key: string };
@@ -176,7 +177,7 @@ async function tick(since: Date, until: Date) {
   const tokens = await db.select().from(pushTokens).where(inArray(pushTokens.userId, owners));
   if (!tokens.length) return;
   const memberIds = [...new Set(tokens.map((t) => t.memberId).filter((x): x is number => x != null))];
-  const members = memberIds.length ? await db.select({ id: teamMembers.id, name: teamMembers.name, storeIds: teamMembers.storeIds, active: teamMembers.active }).from(teamMembers).where(inArray(teamMembers.id, memberIds)) : [];
+  const members = memberIds.length ? await db.select({ id: teamMembers.id, name: teamMembers.name, storeIds: teamMembers.storeIds, active: teamMembers.active, perms: teamMembers.perms }).from(teamMembers).where(inArray(teamMembers.id, memberIds)) : [];
   const memberOf = new Map(members.map((m) => [m.id, m]));
   const storeOf = new Map(st.map((s) => [s.id, s]));
 
@@ -195,7 +196,8 @@ async function tick(since: Date, until: Date) {
     const s = storeOf.get(o.storeId);
     if (!s?.ownerId) continue;
     const name = o.name ?? `#${o.id.slice(-6).toUpperCase()}`;
-    const mineOf = (t: (typeof tokens)[number]) => t.memberId != null && (t.memberId === o.assignedTo || (!!o.callBy && memberOf.get(t.memberId)?.name.toLowerCase() === o.callBy.toLowerCase()));
+    // Managers and the out-for-delivery person: every delivery of the store is theirs
+    const mineOf = (t: (typeof tokens)[number]) => t.memberId != null && ((seesAllDeliveries(effectivePerms("owner", memberOf.get(t.memberId)?.perms ?? [])) && !!memberOf.get(t.memberId)?.active && (!memberOf.get(t.memberId)!.storeIds || memberOf.get(t.memberId)!.storeIds!.includes(s.id))) || t.memberId === o.assignedTo || (!!o.callBy && memberOf.get(t.memberId)?.name.toLowerCase() === o.callBy.toLowerCase()));
     const inStore = (t: (typeof tokens)[number]) => t.memberId == null || (!!memberOf.get(t.memberId)?.active && (!memberOf.get(t.memberId)!.storeIds || memberOf.get(t.memberId)!.storeIds!.includes(s.id)));
     const wants = (t: (typeof tokens)[number]) => { const d = prefsWithDefaults(t.prefs, t.memberId != null).deliveries; return d === "all" ? inStore(t) : d === "mine" ? mineOf(t) : false; };
     const rows = tokens.filter((t) => t.userId === s.ownerId && wants(t));
