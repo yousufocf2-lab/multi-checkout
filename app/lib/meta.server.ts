@@ -13,7 +13,7 @@ export const scrubToken = (msg: string) => msg.replace(/access_token=[^&\s"']+/g
 
 async function safeFetch(url: string, init?: RequestInit) {
   try {
-    return await fetch(url, init);
+    return await fetch(url, { ...init, signal: init?.signal ?? AbortSignal.timeout(12_000) });
   } catch (e) {
     const cause = (e as { cause?: { code?: string } })?.cause?.code;
     throw new MetaError(`Couldn't reach Meta${cause ? ` (${cause})` : ""}. Check your internet connection and try again.`);
@@ -36,18 +36,24 @@ export function actId(store: Store) {
   return `act_${id}`;
 }
 
+/** Meta answering "temporarily unavailable": stop asking for a few minutes, so pages open at once (saved spend is used). */
+const metaDownUntil = new Map<number, number>();
+const META_PAUSE_MS = 3 * 60_000;
+
 async function graphGet<T = Json>(store: Store, path: string, params: Record<string, string> = {}): Promise<T> {
   if (!store.metaAccessToken) throw new MetaError("Meta access token is not set");
+  if ((metaDownUntil.get(store.id) ?? 0) > Date.now()) throw new MetaError("Service temporarily unavailable");
   const qs = new URLSearchParams({ ...params, access_token: store.metaAccessToken });
-  // Meta's "temporarily unavailable" / "unknown error" (codes 1, 2) and 5xx pass in a moment: try again twice
+  // Meta's "temporarily unavailable" / "unknown error" (codes 1, 2) and 5xx: one quick retry, then pause asking
   for (let attempt = 0; ; attempt++) {
     const res = await safeFetch(`${graphBase(store)}/${path}?${qs}`);
     const body = (await res.json().catch(() => ({}))) as Json & { error?: { message?: string; code?: number; error_subcode?: number; type?: string; is_transient?: boolean; fbtrace_id?: string } };
     if (res.ok && !body.error) return body as T;
     const e = body.error;
     const transient = res.status >= 500 || e?.is_transient || e?.code === 1 || e?.code === 2;
-    console.error(`[meta] store ${store.id} ${path.split("?")[0]}: ${res.status} code ${e?.code ?? "-"}/${e?.error_subcode ?? "-"} ${e?.type ?? ""} trace ${e?.fbtrace_id ?? "-"} · ${scrubToken(e?.message ?? "")}${transient && attempt < 2 ? " · retrying" : ""}`);
-    if (transient && attempt < 2) { await new Promise((r) => setTimeout(r, attempt ? 4000 : 1500)); continue; }
+    console.error(`[meta] store ${store.id} ${path.split("?")[0]}: ${res.status} code ${e?.code ?? "-"}/${e?.error_subcode ?? "-"} ${e?.type ?? ""} trace ${e?.fbtrace_id ?? "-"} · ${scrubToken(e?.message ?? "")}${transient && attempt < 1 ? " · retrying" : ""}`);
+    if (transient && attempt < 1) { await new Promise((r) => setTimeout(r, 800)); continue; }
+    if (transient) metaDownUntil.set(store.id, Date.now() + META_PAUSE_MS);
     throw new MetaError(scrubToken(e?.message ?? `Meta API ${res.status}`));
   }
 }
@@ -402,7 +408,7 @@ async function savedSpend(storeId: number, since: string, until: string, granula
 export async function fetchSpend(store: Store, range: DateRange, granularity: "hour" | "day" | "month"): Promise<SpendSummary> {
   const key = `${store.id}:${range.since}:${range.until}:${granularity}`;
   const hit = spendCache.get(key);
-  if (hit && Date.now() - hit.at < (hit.value.error || hit.value.saved ? 30_000 : 5 * 60_000)) return hit.value;
+  if (hit && Date.now() - hit.at < (hit.value.error || hit.value.saved ? 2 * 60_000 : 5 * 60_000)) return hit.value;
 
   // Meta keeps ~37 months of insights
   const minSince = new Date();
