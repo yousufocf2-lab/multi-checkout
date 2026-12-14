@@ -33,10 +33,17 @@ export function actId(store: Store) {
 async function graphGet<T = Json>(store: Store, path: string, params: Record<string, string> = {}): Promise<T> {
   if (!store.metaAccessToken) throw new MetaError("Meta access token is not set");
   const qs = new URLSearchParams({ ...params, access_token: store.metaAccessToken });
-  const res = await safeFetch(`${graphBase(store)}/${path}?${qs}`);
-  const body = (await res.json().catch(() => ({}))) as Json & { error?: { message?: string; code?: number } };
-  if (!res.ok || body.error) throw new MetaError(scrubToken(body.error?.message ?? `Meta API ${res.status}`));
-  return body as T;
+  // Meta's "temporarily unavailable" / "unknown error" (codes 1, 2) and 5xx pass in a moment: try again twice
+  for (let attempt = 0; ; attempt++) {
+    const res = await safeFetch(`${graphBase(store)}/${path}?${qs}`);
+    const body = (await res.json().catch(() => ({}))) as Json & { error?: { message?: string; code?: number; error_subcode?: number; type?: string; is_transient?: boolean; fbtrace_id?: string } };
+    if (res.ok && !body.error) return body as T;
+    const e = body.error;
+    const transient = res.status >= 500 || e?.is_transient || e?.code === 1 || e?.code === 2;
+    console.error(`[meta] store ${store.id} ${path.split("?")[0]}: ${res.status} code ${e?.code ?? "-"}/${e?.error_subcode ?? "-"} ${e?.type ?? ""} trace ${e?.fbtrace_id ?? "-"} · ${scrubToken(e?.message ?? "")}${transient && attempt < 2 ? " · retrying" : ""}`);
+    if (transient && attempt < 2) { await new Promise((r) => setTimeout(r, attempt ? 4000 : 1500)); continue; }
+    throw new MetaError(scrubToken(e?.message ?? `Meta API ${res.status}`));
+  }
 }
 
 /** Follows paging.next up to `maxPages`. */
@@ -354,13 +361,15 @@ export async function sendCapiPurchase(store: Store, order: Order) {
 // ---------------- spend for dashboards ----------------
 
 const spendCache = new Map<string, { at: number; value: SpendSummary }>();
+/** The last spend Meta gave for each store and range: shown while Meta is briefly down, instead of nothing. */
+const lastGoodSpend = new Map<string, { at: number; value: SpendSummary }>();
 export type SpendSummary = { spend: number; purchases: number; series: Record<string, number>; error: string | null };
 
 /** Ad spend for a range, bucketed by day or month (hourly ranges return totals only). Cached 5 min. */
 export async function fetchSpend(store: Store, range: DateRange, granularity: "hour" | "day" | "month"): Promise<SpendSummary> {
   const key = `${store.id}:${range.since}:${range.until}:${granularity}`;
   const hit = spendCache.get(key);
-  if (hit && Date.now() - hit.at < 5 * 60_000) return hit.value;
+  if (hit && Date.now() - hit.at < (hit.value.error ? 30_000 : 5 * 60_000)) return hit.value;
 
   // Meta keeps ~37 months of insights
   const minSince = new Date();
@@ -387,9 +396,13 @@ export async function fetchSpend(store: Store, range: DateRange, granularity: "h
     }
     value = { spend: num(t?.spend), purchases: pickAction(t?.actions as ActionRow[] | undefined), series, error: null };
   } catch (e) {
-    value = { spend: 0, purchases: 0, series: {}, error: scrubToken(e instanceof Error ? e.message : String(e)) };
+    const good = lastGoodSpend.get(key);
+    // Meta down for a bit: keep showing what it last gave (up to 6 hours), not ₹0
+    value = good && Date.now() - good.at < 6 * 3600_000 ? good.value
+      : { spend: 0, purchases: 0, series: {}, error: scrubToken(e instanceof Error ? e.message : String(e)) };
   }
   spendCache.set(key, { at: Date.now(), value });
+  if (!value.error) lastGoodSpend.set(key, { at: Date.now(), value });
   return value;
 }
 
