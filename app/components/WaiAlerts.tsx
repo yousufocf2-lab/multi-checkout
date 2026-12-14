@@ -51,6 +51,32 @@ export function WaiAlerts({ followUps = true }: { followUps?: boolean }) {
   const [items, setItems] = useState<A[]>([]);
   const [due, setDue] = useState<Due[]>([]);
   const [open, setOpen] = useState(false);
+  // The bell can be dragged anywhere on the screen; its place (distance from the bottom-right corner) is remembered
+  const [pos, setPos] = useState<{ r: number; b: number }>({ r: 24, b: 88 });
+  const drag = useRef<{ x: number; y: number; r: number; b: number; moved: boolean } | null>(null);
+  useEffect(() => {
+    try { const p = JSON.parse(localStorage.getItem("gp:bell-pos") ?? "null"); if (p && typeof p.r === "number" && typeof p.b === "number") setPos(clampBell(p)); } catch { /* storage off */ }
+    const fit = () => setPos((p) => clampBell(p));
+    window.addEventListener("resize", fit);
+    return () => window.removeEventListener("resize", fit);
+  }, []);
+  const onDown = (e: React.PointerEvent<HTMLButtonElement>) => {
+    drag.current = { x: e.clientX, y: e.clientY, r: pos.r, b: pos.b, moved: false };
+    e.currentTarget.setPointerCapture(e.pointerId);
+  };
+  const onMove = (e: React.PointerEvent<HTMLButtonElement>) => {
+    const d = drag.current; if (!d) return;
+    const dx = e.clientX - d.x, dy = e.clientY - d.y;
+    if (!d.moved && Math.hypot(dx, dy) < 6) return;
+    d.moved = true;
+    setPos(clampBell({ r: d.r - dx, b: d.b - dy }));
+  };
+  const onUp = () => {
+    const d = drag.current; drag.current = null;
+    if (!d) return;
+    if (d.moved) { setPos((p) => { try { localStorage.setItem("gp:bell-pos", JSON.stringify(p)); } catch { /* storage off */ } return p; }); return; }
+    setOpen((v) => !v);
+  };
   const [tab, setTab] = useState<Tab>("delivery");
   const [opened, setOpened] = useState<Set<string>>(new Set()); // ticket parts read in full
   const [bump, setBump] = useState(0);
@@ -166,8 +192,11 @@ export function WaiAlerts({ followUps = true }: { followUps?: boolean }) {
       `}</style>
 
       {/* The button: right above Wai's (Wai sits 20 px from the corner, 56 px tall) */}
-      <button type="button" onClick={() => setOpen((v) => !v)} aria-expanded={open} aria-label={`Notifications: ${total}`} title="Notifications"
-        className="fixed bottom-[88px] right-[24px] z-[45] grid h-12 w-12 place-items-center rounded-full outline-none focus-visible:ring-4 focus-visible:ring-[#f79009]/40">
+      <button type="button" onPointerDown={onDown} onPointerMove={onMove} onPointerUp={onUp} onPointerCancel={() => { drag.current = null; }}
+        onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); setOpen((v) => !v); } }}
+        aria-expanded={open} aria-label={`Notifications: ${total}`} title="Notifications (drag to move)"
+        style={{ right: pos.r, bottom: pos.b, touchAction: "none" }}
+        className="fixed z-[45] grid h-12 w-12 cursor-grab select-none place-items-center rounded-full outline-none active:cursor-grabbing focus-visible:ring-4 focus-visible:ring-[#f79009]/40">
         {urgent > 0 && <span className="wa-ring absolute inset-0 rounded-full bg-[#f04438]" />}
         <span className="wa-halo absolute inset-0 rounded-full bg-[conic-gradient(from_0deg,#f04438,#f79009,#12b76a,#2e90fa,#f04438)] p-[2.5px] shadow-[0_8px_20px_-8px_rgba(16,24,40,.55)]">
           <span className="block h-full w-full rounded-full bg-[#0e1714]" />
@@ -181,7 +210,8 @@ export function WaiAlerts({ followUps = true }: { followUps?: boolean }) {
       {/* The panel */}
       {open && (
         <div role="dialog" aria-label="Notifications"
-          className="wa-up fixed bottom-[148px] right-3 z-[66] flex max-h-[min(72vh,640px)] w-[min(400px,calc(100vw-1.5rem))] flex-col overflow-hidden rounded-2xl bg-white shadow-[0_0_0_1px_rgba(16,24,40,.08),0_24px_48px_-12px_rgba(16,24,40,.35)]">
+          style={panelAt(pos)}
+          className="wa-up fixed z-[66] flex max-h-[min(72vh,640px)] w-[min(400px,calc(100vw-1.5rem))] flex-col overflow-hidden rounded-2xl bg-white shadow-[0_0_0_1px_rgba(16,24,40,.08),0_24px_48px_-12px_rgba(16,24,40,.35)]">
           <div className="flex items-center gap-2.5 bg-[linear-gradient(135deg,#0E1714,#0B5D4B)] px-4 pb-2 pt-3 text-white">
             <WaiLogo className="h-7 w-7 rounded-lg" />
             <div className="min-w-0 flex-1">
@@ -331,4 +361,21 @@ export function WaiAlerts({ followUps = true }: { followUps?: boolean }) {
       )}
     </>
   );
+}
+
+const BELL = 48;
+/** Keeps the bell fully on screen. */
+function clampBell(p: { r: number; b: number }) {
+  if (typeof window === "undefined") return p;
+  return { r: Math.min(Math.max(8, p.r), window.innerWidth - BELL - 8), b: Math.min(Math.max(8, p.b), window.innerHeight - BELL - 8) };
+}
+/** The panel opens next to the bell: above it when the bell is low on the screen, below it when high; on its side horizontally. */
+function panelAt(p: { r: number; b: number }): React.CSSProperties {
+  if (typeof window === "undefined") return { right: 12, bottom: 148 };
+  const W = window.innerWidth, H = window.innerHeight;
+  const low = p.b < H / 2, rightSide = p.r < W / 2;
+  return {
+    ...(low ? { bottom: p.b + BELL + 12 } : { top: H - p.b + 12 }),
+    ...(rightSide ? { right: Math.max(12, p.r - 12) } : { left: Math.max(12, W - p.r - BELL - 12) }),
+  };
 }

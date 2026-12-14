@@ -89,7 +89,17 @@ export async function adsReport(store: Store, i: In) {
 export async function teamPerformance(store: Store, i: In) {
   const w = win(i);
   const r = await teamReport(store, w.from, w.to);
-  return { range: { since: w.since, until: w.until }, members: r.members };
+  const wai = r.wai;
+  return {
+    range: { since: w.since, until: w.until }, members: r.members,
+    // Wai (you) on WhatsApp: orders you confirmed / cancelled yourself, and how they went
+    wai: wai ? {
+      confirmedByYou: wai.confirmed, cancelledByYou: wai.cancelled, ofThoseDelivered: wai.delivered, ofThoseRto: wai.rto, ofThoseStillOpen: wai.open,
+      confirmedValue: Math.round(wai.confirmedValue / 100), deliveredValue: Math.round(wai.deliveredRevenue / 100),
+      chatsYouReplied: wai.chats, repliesSent: wai.replies, chatsHandedToTeam: wai.handedOver, failedDeliveryChats: wai.ndrChats,
+    } : { confirmedByYou: 0, note: "No Wai activity in this period." },
+    note: "\"wai\" is you (Wai): answer questions about what you did from it, in the first person (\"maine X orders confirm kiye\").",
+  };
 }
 
 export async function liveNow(store: Store) {
@@ -130,7 +140,7 @@ export const REPORT_TOOLS = [
   { name: "abandoned_checkouts", description: "Abandoned checkouts in a date range: count, cart value, and the latest ones with name, phone, city, cart, items, reminders sent and call status.", input_schema: { type: "object", properties: { ...RANGE, limit: { type: "number" } } } },
   { name: "wallet_balance", description: "Growpefy wallet balance and the latest wallet transactions (read only).", input_schema: { type: "object", properties: {} } },
   { name: "ads_report", description: "Meta ads for a date range from the ad account: spend, purchases, cost per purchase, ROAS, CTR etc. for the account, each campaign and each day.", input_schema: { type: "object", properties: RANGE } },
-  { name: "team_performance", description: "Each team member's work in a date range: order confirmation calls (confirmed, cancelled, delivered, RTO), abandoned-cart calls (converted), delivery calls.", input_schema: { type: "object", properties: RANGE } },
+  { name: "team_performance", description: "Each team member's work in a date range: order confirmation calls (confirmed, cancelled, delivered, RTO), abandoned-cart calls (converted), delivery calls. Also YOUR OWN work (Wai): orders you confirmed or cancelled on WhatsApp and how many of them were delivered — use it for \"tumne kitne orders confirm kiye\".", input_schema: { type: "object", properties: RANGE } },
   { name: "live_visitors", description: "Who is on the website right now: count, checkout stage, devices, cart value, pages, sources, visitors and recent events.", input_schema: { type: "object", properties: {} } },
   { name: "whatsapp_inbox", description: "Latest WhatsApp chats with customers: name, phone, unread count and the last message.", input_schema: { type: "object", properties: {} } },
   { name: "product_reviews", description: "Product reviews: total, average rating and the latest reviews (optionally by status: approved / pending / rejected).", input_schema: { type: "object", properties: { status: { type: "string", enum: ["approved", "pending", "rejected"] } } } },
