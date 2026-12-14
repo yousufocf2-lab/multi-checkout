@@ -376,11 +376,15 @@ const spendCache = new Map<string, { at: number; value: SpendSummary }>();
 export type SpendSummary = { spend: number; purchases: number; series: Record<string, number>; error: string | null; saved?: boolean };
 
 const istDay = (d = new Date()) => new Date(d.getTime() + 5.5 * 3600_000).toISOString().slice(0, 10);
+const plusDays = (day: string, n: number) => new Date(Date.parse(`${day}T00:00:00Z`) + n * 86400_000).toISOString().slice(0, 10);
+const LIVE_DAYS = 3; // the last few days still change (late attribution); older days come from what we saved
 
-/** Keep Meta's daily spend in our database (rupees and purchases per day). */
-async function saveDays(storeId: number, rows: Json[]) {
-  const vals = rows.filter((r) => /^\d{4}-\d{2}-\d{2}$/.test(String(r.date_start)))
-    .map((r) => ({ storeId, day: String(r.date_start), spend: num(r.spend), purchases: pickAction(r.actions as ActionRow[] | undefined), updatedAt: new Date() }));
+/** Save Meta's spend for these days; days Meta returns nothing for are saved as ₹0, so they aren't asked again. */
+async function saveDays(storeId: number, rows: Json[], since?: string, until?: string) {
+  const byDay = new Map<string, { spend: number; purchases: number }>();
+  if (since && until) for (let d = since; d <= until; d = plusDays(d, 1)) byDay.set(d, { spend: 0, purchases: 0 });
+  for (const r of rows) if (/^\d{4}-\d{2}-\d{2}$/.test(String(r.date_start))) byDay.set(String(r.date_start), { spend: num(r.spend), purchases: pickAction(r.actions as ActionRow[] | undefined) });
+  const vals = [...byDay].map(([day, v]) => ({ storeId, day, ...v, updatedAt: new Date() }));
   if (!vals.length) return;
   const { db, adSpendDaily } = await import("~/db.server");
   const { sql } = await import("drizzle-orm");
@@ -392,68 +396,87 @@ async function saveDays(storeId: number, rows: Json[]) {
   }
 }
 
-/** Spend saved earlier, for when Meta doesn't answer. */
-async function savedSpend(storeId: number, since: string, until: string, granularity: "hour" | "day" | "month"): Promise<SpendSummary | null> {
+async function savedRows(storeId: number, since: string, until: string) {
   const { db, adSpendDaily } = await import("~/db.server");
   const { and, eq, gte, lte } = await import("drizzle-orm");
-  const rows = await db.select().from(adSpendDaily).where(and(eq(adSpendDaily.storeId, storeId), gte(adSpendDaily.day, since), lte(adSpendDaily.day, until)));
-  if (!rows.length) return null;
-  const series: Record<string, number> = {};
-  if (granularity !== "hour") for (const r of rows) { const k = granularity === "day" ? r.day : r.day.slice(0, 7); series[k] = (series[k] ?? 0) + r.spend; }
-  return { spend: rows.reduce((a, r) => a + r.spend, 0), purchases: rows.reduce((a, r) => a + r.purchases, 0), series, error: null, saved: true };
+  return db.select().from(adSpendDaily).where(and(eq(adSpendDaily.storeId, storeId), gte(adSpendDaily.day, since), lte(adSpendDaily.day, until)));
+}
+
+/** Ask Meta for one short stretch of days (a light query it can answer even on a bad day) and save it. */
+async function fetchDays(store: Store, since: string, until: string) {
+  const rows = await graphGetAll<Json>(store, `${actId(store)}/insights`, {
+    fields: "spend,actions", time_range: JSON.stringify({ since, until }), level: "account", limit: "100", time_increment: "1",
+  }, 3);
+  await saveDays(store.id, rows, since, until);
+}
+
+/** Make sure the days in the range are saved: the last few days always fresh, older missing days in 7-day pieces. */
+async function ensureSaved(store: Store, since: string, until: string, maxPieces = 12) {
+  const today = istDay();
+  const liveFrom = plusDays(today, -(LIVE_DAYS - 1));
+  const have = new Set((await savedRows(store.id, since, until)).filter((r) => r.day < liveFrom).map((r) => r.day));
+  const missing: string[] = [];
+  for (let d = since; d <= until && d < liveFrom; d = plusDays(d, 1)) if (!have.has(d)) missing.push(d);
+  // Group missing days into stretches of up to 7 days, newest first
+  const pieces: [string, string][] = [];
+  for (const d of missing.reverse()) {
+    const last = pieces[pieces.length - 1];
+    if (last && plusDays(d, 1) === last[0] && (Date.parse(last[1]) - Date.parse(d)) / 86400_000 < 6) last[0] = d;
+    else pieces.push([d, d]);
+  }
+  let error: string | null = null;
+  // The live days first (they matter most today)
+  if (until >= liveFrom) {
+    try { await fetchDays(store, since > liveFrom ? since : liveFrom, until > today ? today : until); } catch (e) { error = e instanceof Error ? e.message : String(e); }
+  }
+  for (const [a, b] of pieces.slice(0, maxPieces)) {
+    try { await fetchDays(store, a, b); } catch (e) { error = e instanceof Error ? e.message : String(e); break; }
+  }
+  return { error, missing: Math.max(0, pieces.length - maxPieces) };
 }
 
 /** Ad spend for a range, bucketed by day or month (hourly ranges return totals only). Cached 5 min.
- *  Every answer from Meta is saved day by day; when Meta fails, the saved days are used, so past spend never disappears. */
+ *  Built from the spend saved day by day: Meta is asked only for the last few days and for days not saved yet,
+ *  in short pieces, so a long range (last month, the P&L) never depends on one heavy query. */
 export async function fetchSpend(store: Store, range: DateRange, granularity: "hour" | "day" | "month"): Promise<SpendSummary> {
   const key = `${store.id}:${range.since}:${range.until}:${granularity}`;
   const hit = spendCache.get(key);
-  if (hit && Date.now() - hit.at < (hit.value.error || hit.value.saved ? 2 * 60_000 : 5 * 60_000)) return hit.value;
+  if (hit && Date.now() - hit.at < (hit.value.error ? 2 * 60_000 : 5 * 60_000)) return hit.value;
 
   // Meta keeps ~37 months of insights
   const minSince = new Date();
   minSince.setMonth(minSince.getMonth() - 36);
   const since = range.since < minSince.toISOString().slice(0, 10) ? minSince.toISOString().slice(0, 10) : range.since;
-  const time_range = JSON.stringify({ since, until: range.until });
+  const until = range.until > istDay() ? istDay() : range.until;
 
   let value: SpendSummary;
   try {
-    const [summary, days] = await Promise.all([
-      graphGet<{ data: Json[] }>(store, `${actId(store)}/insights`, { fields: "spend,actions", time_range, level: "account" }),
-      // Always day by day (saved), then grouped into months here
-      graphGetAll<Json>(store, `${actId(store)}/insights`, { fields: "spend,actions", time_range, level: "account", limit: "500", time_increment: "1" }, 10),
-    ]);
-    const t = summary.data?.[0];
+    const r = since <= until ? await ensureSaved(store, since, until, 3) : { error: null, missing: 0 };
+    const rows = since <= until ? await savedRows(store.id, since, until) : [];
     const series: Record<string, number> = {};
-    if (granularity !== "hour") for (const r of days) {
-      const k = granularity === "day" ? String(r.date_start) : String(r.date_start).slice(0, 7);
-      series[k] = (series[k] ?? 0) + num(r.spend);
-    }
-    value = { spend: num(t?.spend), purchases: pickAction(t?.actions as ActionRow[] | undefined), series, error: null };
-    void saveDays(store.id, days).catch((e) => console.error(`[meta] store ${store.id} save spend:`, e instanceof Error ? e.message : e));
+    if (granularity !== "hour") for (const x of rows) { const k = granularity === "day" ? x.day : x.day.slice(0, 7); series[k] = (series[k] ?? 0) + x.spend; }
+    const err = r.error ? scrubToken(r.error) : null;
+    if (err) console.error(`[meta] store ${store.id}: some days not loaded (${err}), using saved spend ${since}..${until}`);
+    value = {
+      spend: rows.reduce((a, x) => a + x.spend, 0), purchases: rows.reduce((a, x) => a + x.purchases, 0), series,
+      // Only an error when Meta gave nothing at all for this range
+      error: err && !rows.length ? err : null, saved: Boolean(err),
+    };
   } catch (e) {
-    const err = scrubToken(e instanceof Error ? e.message : String(e));
-    const saved = await savedSpend(store.id, since, range.until, granularity).catch(() => null);
-    value = saved ?? { spend: 0, purchases: 0, series: {}, error: err };
-    if (saved) console.error(`[meta] store ${store.id}: Meta didn't answer (${err}), showing saved spend ${range.since}..${range.until}`);
+    value = { spend: 0, purchases: 0, series: {}, error: scrubToken(e instanceof Error ? e.message : String(e)) };
   }
   spendCache.set(key, { at: Date.now(), value });
   return value;
 }
 
-/** Fill the saved spend: the last 120 days for every store with Meta, now and every 6 hours. */
+/** Fill the saved spend for the last 120 days of every store with Meta (only days not saved yet), every 30 minutes. */
 async function saveRecentSpend() {
   const { db, stores } = await import("~/db.server");
   const { and, eq, isNotNull } = await import("drizzle-orm");
   const list = await db.select().from(stores).where(and(isNotNull(stores.metaAdAccountId), isNotNull(stores.metaAccessToken), eq(stores.active, true)));
-  const until = istDay(), from = istDay(new Date(Date.now() - 120 * 86400_000));
   for (const s of list) {
-    try {
-      const days = await graphGetAll<Json>(s, `${actId(s)}/insights`, { fields: "spend,actions", time_range: JSON.stringify({ since: from, until }), level: "account", limit: "500", time_increment: "1" }, 10);
-      await saveDays(s.id, days);
-    } catch (e) {
-      console.error(`[meta] store ${s.id} saving recent spend:`, e instanceof Error ? scrubToken(e.message) : e);
-    }
+    const r = await ensureSaved(s, plusDays(istDay(), -120), istDay(), 20).catch((e) => ({ error: String(e), missing: 0 }));
+    if (r.error) console.error(`[meta] store ${s.id} saving spend: ${scrubToken(r.error)}${r.missing ? ` (${r.missing} pieces left)` : ""}`);
   }
 }
 let spendSaver = false;
@@ -461,7 +484,7 @@ export function startSpendSaver() {
   if (spendSaver) return;
   spendSaver = true;
   setTimeout(() => void saveRecentSpend().catch(() => 0), 90_000).unref?.();
-  setInterval(() => void saveRecentSpend().catch(() => 0), 6 * 3600_000).unref?.();
+  setInterval(() => void saveRecentSpend().catch(() => 0), 30 * 60_000).unref?.();
 }
 
 // ---------------- Conversions API (Delivered) ----------------
