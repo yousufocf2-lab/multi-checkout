@@ -76,7 +76,8 @@ export async function trackDelhivery(token: string, awbs: string[]): Promise<Tra
   return (body.ShipmentData ?? []).map((d) => {
     const sh = d.Shipment ?? {};
     const st = sh.Status ?? {};
-    const at = st.StatusDateTime ? new Date(st.StatusDateTime) : null;
+    // Delhivery sends Indian time with no zone ("2026-12-13T18:56:10.123"): read it as IST, not as the server's UTC
+    const at = istDate(st.StatusDateTime);
     // Cancelled on the portal before pickup: the note says so (on the status, or on the latest scan)
     const allScans = (sh.Scans ?? []).map((x) => x.ScanDetail ?? {});
     const note = st.Instructions || allScans.at(-1)?.Instructions || "";
@@ -96,7 +97,7 @@ export async function trackDelhivery(token: string, awbs: string[]): Promise<Tra
     }
     if (status === "out_for_delivery" && attempts === 0) attempts = 1;
     const eddRaw = sh.ExpectedDeliveryDate || sh.PromisedDeliveryDate;
-    const edd = eddRaw ? new Date(eddRaw) : null;
+    const edd = istDate(eddRaw);
     // Reached the delivery centre, not yet out: Delhivery says "Pending" (or the scan says it reached the destination)
     const lastNote = scans.at(-1)?.Instructions ?? "";
     const atHub = status === "in_transit" && attempts === 0 && (/^pending$/i.test(st.Status ?? "") || /reached (at )?destination|received at (destination|delivery)/i.test(lastNote));
