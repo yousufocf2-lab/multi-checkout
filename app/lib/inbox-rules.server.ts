@@ -3,7 +3,7 @@
 // - on a "stop after delivery" store, Wai stops replying once the customer's order is delivered (the chat stays);
 // - on every store, Wai stops once an order of the customer is cancelled on a confirmation call.
 // The last two stop Wai until someone in the team turns it back on for that customer.
-import { and, eq, gt, isNotNull, sql, type SQL } from "drizzle-orm";
+import { and, eq, gt, sql, type SQL } from "drizzle-orm";
 import { db, orders, platformSettings, waConversations, type InboxRules, type Store } from "~/db.server";
 import { setWaiBlocked } from "./wa-ai.server";
 
@@ -49,14 +49,10 @@ export async function waiAutoStopped(store: Store, conv: { id: number; phone: st
   try {
     const r = await inboxRules();
     const phone = conv.phone.slice(-10);
-    if (r.hideDelivered.includes(store.id) && await hasOrder(store.id, phone, isNotNull(orders.deliveredAt))) return true;
+    // Delivered: Wai doesn't stop any more; after a delivery it only takes product complaints (see wa-ai)
     const since = conv.ai?.allowedAt ? new Date(conv.ai.allowedAt) : new Date(0);
     if (await hasOrder(store.id, phone, and(eq(orders.callStatus, "cancelled"), gt(orders.callAt, since))!)) {
       await setWaiBlocked(store.id, conv.id, "Rule: order cancelled on a call");
-      return true;
-    }
-    if (r.stopWaiDelivered.includes(store.id) && await hasOrder(store.id, phone, gt(orders.deliveredAt, since))) {
-      await setWaiBlocked(store.id, conv.id, "Rule: order delivered");
       return true;
     }
     return false;

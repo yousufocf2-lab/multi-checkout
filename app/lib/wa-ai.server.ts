@@ -543,7 +543,8 @@ CUSTOMER MOOD (for the team, never shown to the customer)
 - End EVERY reply with one last line exactly like "MOOD: calm", "MOOD: average" or "MOOD: angry": angry = very upset, rude or threatening; average = a bit annoyed or impatient; calm = polite or normal. This line is removed before sending.
 
 LANGUAGE
-- Reply in the language and script the customer uses (Hinglish in Latin letters by default; English if they write English).
+- Reply in the customer's language, and for Hindi in Hindi script: if they talk in HINDI, even typed in English letters ("mujhe kitne din me order milega", "mera order kab aayega"), reply in Hindi written in देवनागरी ("आपका ऑर्डर 3-4 दिन में पहुँच जाएगा।"). If they write ENGLISH ("where is my order"), reply in English. Any other language: that language in its own script. Follow the language of their latest message.
+- The fixed lines in these rules are written in Hinglish only to give the meaning: say them in the customer's language and script (Hindi → देवनागरी).
 - If they ask you to talk in a language ("Hindi mein baat karo", "Tamil la pesunga", "Bengali te bolo"…), from then on write ONLY in that language and in its own script (Hindi → देवनागरी, Tamil → தமிழ், Bengali → বাংলা, Telugu → తెలుగు, Marathi/Gujarati/Punjabi/Kannada/Malayalam/Urdu → their own scripts), for the rest of the chat, until they ask otherwise. Keep product names, prices and links as they are.
 - Never mix scripts inside a word or sentence.
 
@@ -582,7 +583,8 @@ ${DELIVERY_PUSH}
 - PRODUCT COMPLAINT (return, replacement, wrong / different product, damaged, broken, not working, colour or size change, anything about the item). First look at that order's status in ORDERS.
   • Delivered: call product_issue and say, in these words: "Aap ye teen photos hame bhej dijiye, jald hi aapka ye issue resolve kara diya jayega: 1. Parcel ke upar wala label slip, jisme aapka naam aur AWB number dikhe. 2. Andar ka product. 3. Label ki ek close-up photo, jo aasani se padhi ja sake."
   • Anything else (in transit, out for delivery, failed delivery, going back): EMERGENCY, the courier doesn't show it delivered. Ask once: "Sir, kya aapko parcel mil gaya hai?". If they say yes, call parcel_received AND product_issue right away and say, in these words (Sir or Ma'am as fits): "Aap chinta na karein Sir, aapka issue jald hi resolve karwata hoon. Uske liye mujhe aapki madad chahiye: aap ye 3 photos abhi bhej dijiye: 1. Parcel ke upar wala label slip, jisme aapka naam aur AWB number dikhe. 2. Andar ka product. 3. Label ki ek close-up photo, jo aasani se padhi ja sake." When the photos come, call parcel_received again with photos true. If they say they don't have it yet, it isn't this case: help them as GETTING A PARCEL DELIVERED says.
-  • After that, don't promise any date or outcome yourself and don't hand off: thank them for the photos in one short line; the "3 working days" message goes out by itself an hour later, and then the team takes over.
+  • They say it's a FRAUD / "dibba kuch aur, watch kuch aur" / wrong item inside: stay calm and polite, never argue, and also say (in their language): "Sir, ho sakta hai product raaste mein, jab parcel transit mein tha, kisi ne tamper kar diya ho. Aap chinta na karein, hum aapka issue zaroor solve karenge." Then ask for the 3 photos as above (call product_issue; wants replacement if they want the right product, return if they want their money back).
+  • Promise that their issue will be solved. When the photos come (📷 messages), thank them in one short line and say the team is checking them. Don't promise a date yourself and don't hand off: an hour after their photos the "3 working days" message goes out by itself (for a wrong product / return / replacement: the parcel will be picked up in 3 working days), and then the team takes over.
 - Never tell a Cash-on-Delivery customer they can see, check, open or try the product before paying (and don't invite them to refuse the parcel): the delivery person may not allow it and the parcel comes back. Reassure them with the return / replacement policy instead.
 - Read what they are really asking (e.g. "COD hai to paise account mein kaise aayenge?" = how does a refund reach me if I paid cash) and answer exactly that.
 - Don't call tell_team for anything PRODUCTS, OWNER'S RULES or STORE INFO already answer (or that clearly follows from them): answer it yourself.
@@ -664,6 +666,8 @@ export async function setHandoff(storeId: number, convId: number, reason: string
 
 /** A manager stops Wai for this customer for good (by = their name), or lets it reply again (by = null). */
 const CANCEL_RULE = "Rule: order cancelled on a call";
+/** Older chats were stopped by this rule when the order was delivered: Wai now still takes product complaints there. */
+const DELIVERED_RULE = "Rule: order delivered";
 
 /** The customer ordered again after an order was cancelled on a call: Wai is back on, and may ask once why the old one was cancelled. */
 async function resumeAfterReorder(store: Store, conv: typeof waConversations.$inferSelect) {
@@ -742,7 +746,7 @@ async function lookupOrder(store: Store, num: string) {
 export function queueWaAi(store: Store, conv: Conv, waMessageId: string) {
   // (the line is checked again after the wait, from the saved conversation)
   // (stopped because an order was cancelled on a call: checked again there, the customer may have ordered again since)
-  if (!waAiActive(store) || (conv.ai?.blocked && conv.ai.blocked.by !== CANCEL_RULE) || (conv.ai?.handoff && !conv.ai.handoff.soft)) return;
+  if (!waAiActive(store) || (conv.ai?.blocked && conv.ai.blocked.by !== CANCEL_RULE && conv.ai.blocked.by !== DELIVERED_RULE) || (conv.ai?.handoff && !conv.ai.handoff.soft)) return;
   setTimeout(() => { replyWithAi(store.id, conv.id, waMessageId).catch((e) => console.error("[wa-ai]", e instanceof Error ? e.message : e)); }, WAIT_MS).unref?.();
 }
 
@@ -757,7 +761,7 @@ async function replyWithAi(storeId: number, convId: number, waMessageId: string)
     [conv] = await db.select().from(waConversations).where(eq(waConversations.id, convId)).limit(1);
     if (!conv) return;
   }
-  if (conv.ai?.blocked || (conv.ai?.handoff && !conv.ai.handoff.soft)) return;
+  if ((conv.ai?.blocked && conv.ai.blocked.by !== DELIVERED_RULE) || (conv.ai?.handoff && !conv.ai.handoff.soft)) return;
   if (await waiAutoStopped(store, conv)) return; // delivered / cancelled-on-call rules
   const recent = await db.select().from(waMessages).where(eq(waMessages.conversationId, conv.id)).orderBy(desc(waMessages.id)).limit(30);
   // Only the newest customer message triggers a reply (several quick messages → one answer)
@@ -784,11 +788,12 @@ async function replyWithAi(storeId: number, convId: number, waMessageId: string)
     if (r.id) await logOutbound(store.id, conv.phone, { ...log, waMessageId: r.id, sentBy: WAI_SENDER, chargedPaise: charged, ...(gp ? { line: "growpefy" as const } : {}) });
     return r;
   };
-  // After the customer's latest order is delivered, Wai doesn't talk at all: the team handles them
+  // After the customer's latest order is delivered, Wai only takes PRODUCT COMPLAINTS (3 photos, then "3 working days");
+  // anything else stays with the team
   const [latest] = await db.select({ ship: orders.shipStatus, delivered: orders.deliveredAt }).from(orders)
     .where(and(eq(orders.storeId, store.id), sql`right(regexp_replace(${orders.customer}->>'phone', '\\D', '', 'g'), 10) = ${conv.phone.slice(-10)}`))
     .orderBy(desc(orders.createdAt)).limit(1);
-  if (latest && (latest.ship === "delivered" || latest.delivered)) return;
+  const afterDelivery = !!latest && (latest.ship === "delivered" || !!latest.delivered);
 
   // The customer only closed the chat ("ok", "no", "nahi", "thanks", 👍) after Wai's "anything else?" or a plain
   // statement: no reply, wait for their next message (endless "koi sawal ho to poochiye" irritates people)
@@ -846,6 +851,9 @@ THEIR EARLIER ORDER ${cAsk.order} WAS CANCELLED ON A CALL, and they have ordered
   // Wai wrote to them first about an order (no answer on a call, call-back time, failed delivery, parcel going back)
   const reach = conv.ai?.reach;
   if (reach && Date.now() - Date.parse(reach.at) < 72 * 3600_000) system += reachBlock(reach);
+  if (afterDelivery) system += `
+
+AFTER DELIVERY (most important): this customer's latest order is DELIVERED. Now you ONLY handle a PRODUCT COMPLAINT about it (wrong / different product, fraud, empty or different box, damaged, broken, not working, wants to return or replace it) and the photos for it, exactly as PRODUCT COMPLAINT says. For anything else (thanks, ok, other questions, a new order, delivery talk), write only [[quiet]] and call no tool: the team answers them.`;
   // Chat so far (oldest first), merged into alternating turns
   const turns: Msg[] = [];
   for (const m of [...recent].reverse()) {
@@ -1089,18 +1097,33 @@ async function productIssue(store: Store, convId: number, input: { order?: strin
   const kind = input.wants === "return" || input.wants === "replacement" ? "pickup" : (was?.kind ?? "resolve");
   const summary = String(input.summary ?? "").trim().slice(0, 200) || was?.summary;
   const issue: NonNullable<ConvAi["issue"]> = {
-    kind, dueAt: was?.dueAt ?? new Date(Date.now() + 3600_000).toISOString(), order: String(input.order ?? "").slice(0, 30) || was?.order,
+    // The "3 working days" message goes an hour after the customer's photos (dueAt: the latest it waits for them)
+    kind, startAt: was?.startAt ?? new Date().toISOString(), dueAt: was?.dueAt ?? new Date(Date.now() + 72 * 3600_000).toISOString(), order: String(input.order ?? "").slice(0, 30) || was?.order,
     title: input.title === "Ma'am" ? "Ma'am" : was?.title ?? "Sir", ...(summary ? { summary } : {}),
   };
   await db.update(waConversations).set({ ai: sql`coalesce(${waConversations.ai}, '{}'::jsonb) || ${JSON.stringify({ issue })}::jsonb` }).where(eq(waConversations.id, convId));
   if (!cur?.ai?.handoff) await setHandoff(store.id, convId, "return", `Product complaint${issue.order ? ` ${issue.order}` : ""}: ${summary ?? ""} (Wai asked for 3 photos)`, store.waAi ? handoffFor(store.waAi, convId) : null, true);
-  return { ok: true, note: "Noted. Say the photo message as PRODUCT COMPLAINT says. Don't promise a date: the 3 working days message goes out by itself in an hour." };
+  return { ok: true, note: "Noted. Say the photo message as PRODUCT COMPLAINT says. Don't promise a date: the 3 working days message goes out by itself an hour after their photos." };
 }
 
 /** Every minute: product complaints whose hour is up get the "3 working days" message, then the chat goes to the team. */
 async function issueFollowups() {
-  const due = await db.select().from(waConversations)
-    .where(sql`${waConversations.ai}->'issue' is not null and jsonb_typeof(${waConversations.ai}->'issue') = 'object' and (${waConversations.ai}->'issue'->>'sent') is null and (${waConversations.ai}->'issue'->>'dueAt')::timestamptz <= now()`).limit(20);
+  const open = await db.select().from(waConversations)
+    .where(sql`${waConversations.ai}->'issue' is not null and jsonb_typeof(${waConversations.ai}->'issue') = 'object' and (${waConversations.ai}->'issue'->>'sent') is null`).limit(50);
+  const due: typeof open = [];
+  for (const conv of open) {
+    const issue = conv.ai!.issue!;
+    // Older complaints (before startAt) waited one hour from the ask
+    if (!issue.startAt) { if (Date.parse(issue.dueAt) <= Date.now()) due.push(conv); continue; }
+    const [photo] = await db.select({ at: waMessages.createdAt }).from(waMessages)
+      .where(and(eq(waMessages.conversationId, conv.id), eq(waMessages.direction, "in"), eq(waMessages.kind, "media"), gt(waMessages.createdAt, new Date(issue.startAt))))
+      .orderBy(desc(waMessages.createdAt)).limit(1);
+    if (photo && photo.at.getTime() + 3600_000 <= Date.now()) due.push(conv);
+    else if (!photo && Date.parse(issue.dueAt) <= Date.now()) {
+      // No photos came: nothing is promised; the team already has the chat
+      await db.update(waConversations).set({ ai: sql`${waConversations.ai} || ${JSON.stringify({ issue: { ...issue, sent: new Date().toISOString(), noPhotos: true } })}::jsonb` }).where(eq(waConversations.id, conv.id));
+    }
+  }
   for (const conv of due) {
     const issue = conv.ai!.issue!;
     // Marked first, so a failed send is never repeated every minute
@@ -1108,9 +1131,12 @@ async function issueFollowups() {
     const [store] = await db.select().from(stores).where(eq(stores.id, conv.storeId)).limit(1);
     if (!store) continue;
     const t = issue.title ?? "Sir";
-    const text = issue.kind === "pickup"
-      ? `${t}, aapke product ka pickup 3 working days mein ho jayega. 🙏`
-      : `${t}, aapka ye issue 3 working days mein solve ho jayega. 🙏`;
+    const lang = await chatLanguage(conv.id);
+    const text = lang === "en"
+      ? (issue.kind === "pickup" ? `${t}, please give us 3 working days: your parcel will be picked up for the replacement. 🙏` : `${t}, please give us 3 working days: your issue will be resolved. 🙏`)
+      : lang === "hi"
+        ? (issue.kind === "pickup" ? `${t === "Ma'am" ? "मैम" : "सर"}, कृपया हमें 3 वर्किंग डेज़ का समय दीजिए, आपका पार्सल रिप्लेसमेंट के लिए पिक हो जाएगा। 🙏` : `${t === "Ma'am" ? "मैम" : "सर"}, कृपया हमें 3 वर्किंग डेज़ का समय दीजिए, आपका ये इश्यू सॉल्व हो जाएगा। 🙏`)
+        : (issue.kind === "pickup" ? `${t}, aap hame 3 working days ka samay dijiye, aapka parcel replacement ke liye pick ho jayega. 🙏` : `${t}, aap hame 3 working days ka samay dijiye, aapka ye issue solve ho jayega. 🙏`);
     const { sendReply } = await import("./inbox.server");
     const r = await sendReply(store, conv.id, text, WAI_SENDER).catch((e: unknown) => ({ ok: false as const, error: e instanceof Error ? e.message : "failed" }));
     // From here the team handles it: Wai stops replying in this chat
@@ -1118,6 +1144,17 @@ async function issueFollowups() {
     console.log(`[wa-ai] store ${store.id} conv ${conv.id}: product complaint, 3 working days message ${r.ok ? "sent" : `not sent (${r.error})`}, handed to the team`);
   }
 }
+/** The customer's language from their recent messages: English, Hindi (Devanagari, or Hindi typed in English letters → "hi"). */
+async function chatLanguage(convId: number): Promise<"en" | "hi"> {
+  const rows = await db.select({ body: waMessages.body }).from(waMessages)
+    .where(and(eq(waMessages.conversationId, convId), eq(waMessages.direction, "in"), eq(waMessages.kind, "text"))).orderBy(desc(waMessages.id)).limit(5);
+  const t = rows.map((r) => r.body).join(" ").toLowerCase();
+  if (/[\u0900-\u097F]/.test(t)) return "hi";
+  const hindi = (t.match(/\b(hai|hain|mujhe|mera|meri|mere|kya|kab|kitne|nahi|nhi|karna|karo|kar|aap|apka|aapka|hoga|milega|chahiye|kuch|aur|vapas|wapas|bhai|ji|ho|ka|ki|ke|ko|se|me|mein|tum|log)\b/g) ?? []).length;
+  const english = (t.match(/\b(the|is|my|where|when|order|please|want|not|received|wrong|product|return|refund|you|i|it|what|how)\b/g) ?? []).length;
+  return english > hindi * 2 && hindi < 2 ? "en" : "hi";
+}
+
 let issueTimer = false;
 export function startIssueFollowups() {
   if (issueTimer) return;
