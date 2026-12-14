@@ -2347,3 +2347,17 @@ export const mailMessages = pgTable(
   ],
 );
 export type MailMessage = typeof mailMessages.$inferSelect;
+
+// ---------- Ad spend saved day by day (so the P&L keeps it when Meta doesn't answer) ----------
+export const adSpendDaily = pgTable(
+  "ad_spend_daily",
+  {
+    storeId: integer("store_id").notNull().references(() => stores.id, { onDelete: "cascade" }),
+    day: date("day").notNull(),
+    /** Rupees, as Meta reports */
+    spend: real("spend").notNull().default(0),
+    purchases: integer("purchases").notNull().default(0),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [primaryKey({ columns: [t.storeId, t.day] })],
+);

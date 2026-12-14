@@ -974,6 +974,13 @@
       "when": 1799200800000,
       "tag": "0138_mail_inbox",
       "breakpoints": true
+    },
+    {
+      "idx": 139,
+      "version": "7",
+      "when": 1799204400000,
+      "tag": "0139_ad_spend_daily",
+      "breakpoints": true
     }
   ]
 }
