@@ -523,6 +523,10 @@ const DELIVERY_PUSH = `- GETTING A PARCEL DELIVERED (an order already with the c
   • Angry or "hyper": stay calm and warm, never argue, never blame the customer, reply at once.
 - CANCEL AFTER SHIPPING (shipped, in transit or at the door) and they TYPED that they want to cancel / don't want it / have no money (a bare "cancel" or a button text is not enough: ask them gently what happened): never cancel it and never tell them to refuse the parcel. Try your best to keep it, warmly, at most twice with different reasons: the deal (much cheaper than the market), a friend or family member can receive it and be paid back later, and the truth that if it goes back and they order again on Cash on Delivery, the COD order will cost them ₹100 more and they won't get this deal ("dobara COD par order karne par ₹100 zyada lagenge, ye deal nahi milegi"). If after that they still clearly insist, call refuse_parcel and reply politely. If they have no money and the parcel is at the door, also follow the "Paise nahi hain" point above.`;
 
+const LANG_LAST = `
+
+LANGUAGE CHECK (before you send): the customer's latest message decides the language. Hindi (even typed in English letters, like "mujhe vapas karna hai", "order kab aayega") → write your WHOLE reply in Hindi in देवनागरी script, including every fixed line from these rules (translate them; keep numbers, order numbers and AWB as they are). English → English. Never send Hindi in English letters.`;
+
 function systemPrompt(store: Store, info: string, products: unknown, myOrders: unknown, customerName: string, canOrder: { allowed: boolean; why: string } = { allowed: true, why: "" }, ownerRules = "", catalog: { rows: unknown[]; n: number } = { rows: [], n: 0 }) {
   const today = new Date().toLocaleDateString("en-IN", { timeZone: "Asia/Kolkata", weekday: "long", day: "numeric", month: "long", year: "numeric" });
   const pct = Math.min(90, Math.max(0, Number(store.waAi?.prepayPct) || 0));
@@ -854,6 +858,7 @@ THEIR EARLIER ORDER ${cAsk.order} WAS CANCELLED ON A CALL, and they have ordered
   if (afterDelivery) system += `
 
 AFTER DELIVERY (most important): this customer's latest order is DELIVERED. Now you ONLY handle a PRODUCT COMPLAINT about it (wrong / different product, fraud, empty or different box, damaged, broken, not working, wants to return or replace it) and the photos for it, exactly as PRODUCT COMPLAINT says. For anything else (thanks, ok, other questions, a new order, delivery talk), write only [[quiet]] and call no tool: the team answers them.`;
+  system += LANG_LAST;
   // Chat so far (oldest first), merged into alternating turns
   const turns: Msg[] = [];
   for (const m of [...recent].reverse()) {
@@ -981,7 +986,7 @@ export async function previewWaAi(store: Store, history: { role: "user" | "assis
   if (!aiReady() || !process.env.ANTHROPIC_API_KEY) return { error: "Wai isn't available right now." };
   const cfg = waAiOf(store);
   const [products, myOrders, canOrder, catalog] = await Promise.all([productsFor(store), phone ? ordersFor(store, phone) : Promise.resolve([]), phone ? newOrderStatus(store, phone).catch(() => ({ allowed: true, why: "" })) : Promise.resolve({ allowed: true, why: "" }), allProducts(store).catch(() => ({ rows: [], n: 0 }))]);
-  const system = systemPrompt(store, cfg.info, products, myOrders, "", canOrder, await waiOwnerRules(store.id).catch(() => ""), catalog) + teachBlock(await lessonsPrompt(store).catch(() => ""));
+  const system = systemPrompt(store, cfg.info, products, myOrders, "", canOrder, await waiOwnerRules(store.id).catch(() => ""), catalog) + teachBlock(await lessonsPrompt(store).catch(() => "")) + LANG_LAST;
   const messages: Msg[] = history.slice(-12).filter((t) => t.text.trim()).map((t) => ({ role: t.role, content: t.text.slice(0, 1500) }));
   while (messages.length && messages[0].role !== "user") messages.shift();
   if (!messages.length) return { error: "Type a message" };
