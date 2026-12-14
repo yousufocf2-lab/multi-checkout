@@ -294,7 +294,7 @@ export async function sendMail(store: Store, input: SendInput) {
     fromAddr: m.address, fromName: m.name ?? null, toAddr: to.join(", "), cc: cc.join(", ") || null, subject, text,
     attachments: files.map((f, i) => ({ name: f.name, type: f.type, size: f.content.length, index: i })),
     orderId: input.orderId ?? parent?.orderId ?? null, awb: input.awb ?? parent?.awb ?? null, kind: input.kind ?? null, ticket: input.ticket ?? null,
-    sentBy: input.sentBy.slice(0, 80), seen: true, providerId, delivery: providerId ? "sent" : null,
+    sentBy: input.sentBy.slice(0, 80), seen: true, providerId, delivery: null,
   }).returning();
   if (providerId) for (const wait of [20_000, 120_000, 600_000]) setTimeout(() => void checkDelivery(row.id, providerId!).catch(() => {}), wait);
   console.log(`[mail] store ${store.id}: sent "${subject}" to ${to.join(", ")}${input.kind ? ` (${input.kind})` : ""}`);
