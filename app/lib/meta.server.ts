@@ -20,8 +20,14 @@ async function safeFetch(url: string, init?: RequestInit) {
   }
 }
 
+/** Ads (Marketing API) versions expire about a year after release; never call one older than this. */
+export const MARKETING_API_MIN = "v25.0";
+export function marketingVersion(v?: string | null) {
+  const n = Number(/^v(\d+)\.\d+$/.exec(v ?? "")?.[1] ?? 0);
+  return n >= Number(MARKETING_API_MIN.slice(1, 3)) ? v! : MARKETING_API_MIN;
+}
 function graphBase(store: Store) {
-  return `https://graph.facebook.com/${store.metaApiVersion || "v23.0"}`;
+  return `https://graph.facebook.com/${marketingVersion(store.metaApiVersion)}`;
 }
 
 export function actId(store: Store) {

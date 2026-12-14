@@ -1,3 +1,4 @@
+import { marketingVersion } from "./meta.server";
 // Growpefy's own marketing (Super admin → Marketing): our Meta + Google ad accounts and where our leads come from.
 // Separate from store ads: these are the accounts that promote Growpefy itself. Tokens stay on the server.
 import { and, desc, eq, gte, lt, sql } from "drizzle-orm";
@@ -74,7 +75,7 @@ async function cached(key: string, run: () => Promise<PlatformReport>) {
 
 type Json = Record<string, unknown>;
 type ActionRow = { action_type: string; value: string };
-const META_VERSION = () => process.env.META_API_VERSION || "v23.0";
+const META_VERSION = () => marketingVersion(process.env.META_API_VERSION);
 const LEAD_TYPES = ["lead", "onsite_conversion.lead_grouped", "leadgen_grouped", "offsite_conversion.fb_pixel_lead", "onsite_web_lead"];
 const num = (v: unknown) => (v == null || v === "" ? 0 : Number(v) || 0);
 const leadsOf = (rows: ActionRow[] | undefined) => {

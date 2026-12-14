@@ -1,3 +1,4 @@
+import { marketingVersion } from "./meta.server";
 // Facebook & Instagram catalog for Growpefy Store products.
 // Growpefy keeps what it last sent per variant (meta_catalog_items) and sends Meta only what changed:
 // new or edited products, price / stock / photo changes, and removals. Product edits nudge a sync within
@@ -8,7 +9,7 @@ import { catalogItems, catalogVariants, db, metaCatalogItems, stores, type Store
 import { env } from "./env.server";
 import { productPath } from "./storefront-paths";
 
-const GRAPH = (s: Store) => `https://graph.facebook.com/${s.metaApiVersion || "v23.0"}`;
+const GRAPH = (s: Store) => `https://graph.facebook.com/${marketingVersion(s.metaApiVersion)}`;
 const BATCH = 500;
 const WATCH_MS = 5 * 60_000;
 

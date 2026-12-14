@@ -1,3 +1,4 @@
+import { marketingVersion } from "./meta.server";
 // Growpefy's own sales leads (Super admin → Leads): Meta Instant Form leads + website callbacks + signups,
 // with follow-up status, notes and demo bookings.
 import { and, desc, eq, gte, inArray, isNotNull, lte, ne, or, sql } from "drizzle-orm";
@@ -9,7 +10,7 @@ import { reasonLabel } from "./support";
 import { profileFacts } from "./clients";
 import { DEMO_MINUTES, demoLabel, isAppLead, isLeadStatus, slotsClash, type LeadBiz, type LeadKind, type SourceTag } from "./leads";
 
-const META_VERSION = () => process.env.META_API_VERSION || "v23.0";
+const META_VERSION = () => marketingVersion(process.env.META_API_VERSION);
 const phone10 = (v: string | null | undefined) => {
   const d = String(v ?? "").replace(/\D/g, "");
   const t = d.length === 12 && d.startsWith("91") ? d.slice(2) : d.length === 11 && d.startsWith("0") ? d.slice(1) : d;

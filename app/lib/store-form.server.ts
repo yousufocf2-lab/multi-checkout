@@ -58,7 +58,7 @@ export function parseStoreForm(fd: FormData, existing?: Store) {
     metaAccessToken: on("clearMetaToken") ? null : secret("metaAccessToken", existing?.metaAccessToken),
     metaPixelId: s("metaPixelId").replace(/\D/g, "") || null,
     metaCapiToken: secret("metaCapiToken", existing?.metaCapiToken),
-    metaApiVersion: /^v\d+\.\d+$/.test(s("metaApiVersion")) ? s("metaApiVersion") : "v23.0",
+    metaApiVersion: /^v\d+\.\d+$/.test(s("metaApiVersion")) ? s("metaApiVersion") : "v25.0",
     metaFireCodPurchase: on("metaFireCodPurchase"),
     metaDelivered: on("metaDelivered"),
     supportPhone: s("supportPhone") || null,

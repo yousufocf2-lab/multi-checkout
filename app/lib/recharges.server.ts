@@ -25,7 +25,7 @@ const of = (col: typeof metaSnapshots.storeId | typeof metaRecharges.storeId, ow
 
 /** Growpefy's own Meta ad account in the shape the Meta helpers expect. */
 export function platformMetaStore(m: MarketingSettings) {
-  return { id: 0, metaAdAccountId: m.metaAdAccountId ?? null, metaAccessToken: m.metaAccessToken ?? null, metaApiVersion: "v23.0" } as unknown as Store;
+  return { id: 0, metaAdAccountId: m.metaAdAccountId ?? null, metaAccessToken: m.metaAccessToken ?? null, metaApiVersion: "v25.0" } as unknown as Store;
 }
 
 export const creditFromGross = (grossPaise: number) => Math.round(grossPaise / (1 + GST));
