@@ -4,7 +4,7 @@ import {
   billingAccounts, billingInvoices, billingUsage, db, platformSettings, stores, walletRecharges, walletTransactions, wallets,
   type BillingLine, type BillingDetails, type BillingInvoice,
 } from "~/db.server";
-import { feePct, planById, PLANS, type PlanId } from "./plans";
+import { feePct, planById, trialEndsAt, PLANS, type PlanId } from "./plans";
 import { storeBilling } from "./billing.server";
 import { linesFrom, summarize } from "./billing-breakdown.server";
 import { financialYear, WALLET_GST } from "./wallet";
@@ -35,11 +35,15 @@ export async function accountFor(storeId: number) {
 /** Picks a plan. The plan fee and its % fee are charged from the wallet (wallet-billing.server.ts). */
 export async function startSubscription(storeId: number, planId: string) {
   if (!planById(planId)) throw new Error("Choose one of the available Growpefy plans.");
-  const now = new Date();
+  const now0 = new Date();
   const existing = await accountFor(storeId);
   if (existing && existing.status !== "cancelled") throw new Error("A plan is already active for this store. Contact Growpefy to change it.");
-  if (existing) await db.update(billingAccounts).set({ planId: planId as PlanId, status: "active", startedAt: now, nextInvoiceAt: addBillingMonth(now), updatedAt: now }).where(eq(billingAccounts.storeId, storeId));
-  else await db.insert(billingAccounts).values({ storeId, planId: planId as PlanId, startedAt: now, nextInvoiceAt: addBillingMonth(now), status: "active", updatedAt: now });
+  // Free trial: the plan (and its monthly fee) starts when the trial ends
+  const [st] = await db.select({ createdAt: stores.createdAt }).from(stores).where(eq(stores.id, storeId)).limit(1);
+  const trialEnd = st ? trialEndsAt(st.createdAt) : null;
+  const now = trialEnd && trialEnd > now0 ? trialEnd : now0;
+  if (existing) await db.update(billingAccounts).set({ planId: planId as PlanId, status: "active", startedAt: now, nextInvoiceAt: addBillingMonth(now), updatedAt: now0 }).where(eq(billingAccounts.storeId, storeId));
+  else await db.insert(billingAccounts).values({ storeId, planId: planId as PlanId, startedAt: now, nextInvoiceAt: addBillingMonth(now), status: "active", updatedAt: now0 });
   return accountFor(storeId);
 }
 

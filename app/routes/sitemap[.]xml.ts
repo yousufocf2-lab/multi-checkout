@@ -5,7 +5,7 @@ import { domainContext } from "~/lib/storefront-pages.server";
 
 // [path, change frequency, priority]
 const PAGES: [string, string, string][] = [
-  ["/", "weekly", "1.0"], ["/pricing", "monthly", "0.9"], ["/about", "monthly", "0.7"], ["/services", "monthly", "0.8"], ["/contact", "monthly", "0.7"],
+  ["/", "weekly", "1.0"], ["/features", "weekly", "0.9"], ["/pricing", "monthly", "0.9"], ["/about", "monthly", "0.7"], ["/services", "monthly", "0.8"], ["/contact", "monthly", "0.7"],
   ["/signup", "yearly", "0.6"], ["/terms", "yearly", "0.3"], ["/privacy", "yearly", "0.3"], ["/refund-policy", "yearly", "0.3"], ["/shipping-policy", "yearly", "0.3"],
 ];
 const UPDATED = "2026-11-02";

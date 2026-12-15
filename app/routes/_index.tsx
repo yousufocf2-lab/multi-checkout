@@ -13,7 +13,8 @@ import { db, stores } from "~/db.server";
 import { env } from "~/lib/env.server";
 import { siteData } from "~/lib/site.server";
 import { checkoutRoot, isAppHost, requestHost, slugFromHost } from "~/lib/urls.server";
-import { PLANS, feePct, rupeesLabel } from "~/lib/plans";
+import { PLANS, TRIAL_DAYS, feePct, rupeesLabel } from "~/lib/plans";
+import { CaseStudy } from "~/components/site/CaseStudy";
 
 export const meta: MetaFunction<typeof loader> = ({ data }) => [
   ...siteMeta("Growpefy · One workspace to run your commerce business",
@@ -37,11 +38,12 @@ export async function loader({ request }: LoaderFunctionArgs) {
 }
 
 const FAQ: [string, string][] = [
-  ["How long does setup take?", "Most stores go live in an afternoon: add your payment gateway keys, set your COD and offer rules, and our team connects your store with you on a call."],
+  ["How long does setup take, and what does it cost?", "Setup is always free. Our team sets up your store, checkout, couriers and WhatsApp with you on a call; most stores are ready within a day or two, depending on gateway and courier approvals."],
+  ["Is there a free trial?", `Yes. Every new store gets ${TRIAL_DAYS} days free: no plan fee and no order fee. OTP and WhatsApp messages are charged as used, at the listed rates.`],
   ["Can I bring my existing store?", "Yes. You can connect supported sales channels and bring your catalog into Growpefy. You can also build and publish a storefront hosted on Growpefy."],
   ["Can I see my Meta and Google ads in Growpefy?", "Yes. Connect Meta Ads and Google Ads to see spend, cost per order and ROAS next to your real checkout orders, and which platform is working better. Purchases are sent back to Meta (Conversions API) and Google Ads so both can optimise."],
   ["Which payment gateways can I connect?", "PayU, Razorpay, Cashfree Payments, PhonePe, Paytm, Easebuzz and CCAvenue, using your own merchant account so money settles straight to your bank. You can connect up to three and choose the order: if the primary can't take a payment, the next one is used."],
-  ["What does Growpefy charge?", "Plans start at ₹1,000 per month. Smart Checkout transaction fees and OTP or WhatsApp message usage are itemized on a monthly invoice, with 18% GST shown separately."],
+  ["What does Growpefy charge?", "After the free trial, plans start at ₹1,000 per month. Smart Checkout transaction fees and OTP or WhatsApp message usage are itemized on a monthly invoice, with 18% GST shown separately."],
   ["How do monthly invoices work?", "Invoices follow the date your plan starts and can be paid through a secure PayU link in your dashboard. Unused prepaid wallet balance and its previously paid GST can be credited to future invoices."],
   ["What happens if an invoice is overdue?", "You have the invoice due period and a further 7-day grace period to pay. After that, checkout pauses until the overdue invoice is paid."],
   ["Can I change my plan?", "Contact Growpefy support to change or cancel a plan. The dashboard shows the active plan, invoices and payment status."],
@@ -54,10 +56,12 @@ export default function Home() {
     <SiteLayout loggedIn={d.loggedIn} company={d.company}>
       <Hero loggedIn={d.loggedIn} />
       <ProofStrip />
+      <CaseStudy />
       <Problem />
       <Pillars />
       <PlatformSteps />
       <UseCases />
+      <FeatureIndex />
       <Integrations />
       <AdsBand />
 
@@ -68,7 +72,8 @@ export default function Home() {
             <SectionHead eyebrow="Plans & pricing" title="Clear monthly billing as your store grows." text="Choose a plan for your order volume. Transaction fees and message usage are itemized monthly; GST is shown separately." />
           </div>
           <div className="mt-8 grid gap-4 md:grid-cols-3">{PLANS.map((p) => <article key={p.id} className="rounded-2xl border border-rule bg-white p-5" {...rv(1)}><p className="font-semibold">{p.name}</p><p className="num mt-2 text-2xl font-semibold">{rupeesLabel(p.monthlyRupees)}<span className="ml-1 text-xs font-normal text-ink-soft">/ month</span></p><p className="mt-2 text-sm text-ink-soft">{feePct(p)} Smart Checkout transaction fee</p></article>)}</div>
-          <p className="mt-4 text-center text-xs text-ink-faint">18% GST added to monthly invoices · Usage-based messaging charges · Pay securely through PayU</p>
+          <p className="mt-6 text-center text-sm font-semibold text-pine">Free setup, always · First {TRIAL_DAYS} days free — no plan fee, no order fee</p>
+          <p className="mt-2 text-center text-xs text-ink-faint">18% GST added to monthly invoices · Usage-based messaging charges · Pay securely through PayU</p>
           <div className="mt-6 text-center"><Link to="/pricing" className="group inline-flex items-center gap-1.5 font-semibold text-pine hover:text-pine-dark" {...rv(2)}>Compare plans and billing details<Icon name="arrow" className="nudge h-4 w-4" /></Link></div>
         </div>
       </section>
@@ -129,17 +134,17 @@ function Hero({ loggedIn }: { loggedIn: boolean }) {
       <div className="relative mx-auto grid max-w-7xl items-center gap-14 px-4 pb-20 pt-14 sm:px-6 sm:pb-24 sm:pt-20 lg:grid-cols-[.88fr_1.12fr] lg:gap-10 lg:py-24">
         <div>
           <p className="inline-flex items-center gap-2 rounded-full border border-white/15 bg-white/[.06] px-3 py-1.5 text-[11px] font-semibold uppercase tracking-[.14em] text-emerald-200">
-            <span className="h-1.5 w-1.5 rounded-full bg-emerald-300 shadow-[0_0_12px_rgba(110,231,183,.8)]" />The commerce workspace built for your next stage
+            <span className="h-1.5 w-1.5 rounded-full bg-emerald-300 shadow-[0_0_12px_rgba(110,231,183,.8)]" />Free setup · {TRIAL_DAYS} days free trial
           </p>
           <h1 className="mt-6 max-w-2xl text-[42px] font-semibold leading-[1.02] tracking-[-.045em] sm:text-[60px] lg:text-[66px]">
             Your whole business. <span className="bg-gradient-to-r from-emerald-200 via-teal-200 to-sky-200 bg-clip-text text-transparent">Moving as one.</span>
           </h1>
           <p className="mt-6 max-w-xl text-base leading-7 text-slate-300 sm:text-lg sm:leading-8">
-            Build your storefront, bring products to life, manage orders and delivery, and understand what is driving growth—all in one considered workspace.
+            Website, checkout, COD calls, couriers, WhatsApp with an AI assistant, ads and real profit — every part of a D2C brand, connected in one workspace.
           </p>
           <div className="mt-8 flex flex-wrap gap-3">
-            <Link to={loggedIn ? "/dashboard" : "/signup"} className="inline-flex items-center gap-2 rounded-xl bg-white px-5 py-3.5 text-sm font-semibold text-[#101820] shadow-[0_12px_36px_-18px_rgba(255,255,255,.55)] transition hover:-translate-y-0.5 hover:bg-emerald-50">{loggedIn ? "Open your workspace" : "Start building"}<Icon name="arrow" className="nudge h-4 w-4" /></Link>
-            <a href="#platform" className="inline-flex items-center gap-2 rounded-xl border border-white/20 bg-white/[.04] px-5 py-3.5 text-sm font-semibold text-white transition hover:-translate-y-0.5 hover:border-white/40 hover:bg-white/[.08]">Explore the platform</a>
+            <Link to={loggedIn ? "/dashboard" : "/signup"} className="inline-flex items-center gap-2 rounded-xl bg-white px-5 py-3.5 text-sm font-semibold text-[#101820] shadow-[0_12px_36px_-18px_rgba(255,255,255,.55)] transition hover:-translate-y-0.5 hover:bg-emerald-50">{loggedIn ? "Open your workspace" : `Start ${TRIAL_DAYS}-day free trial`}<Icon name="arrow" className="nudge h-4 w-4" /></Link>
+            <Link to="/features" className="inline-flex items-center gap-2 rounded-xl border border-white/20 bg-white/[.04] px-5 py-3.5 text-sm font-semibold text-white transition hover:-translate-y-0.5 hover:border-white/40 hover:bg-white/[.08]">See every feature</Link>
           </div>
           <div className="mt-9 flex flex-wrap gap-x-6 gap-y-3 text-xs font-medium text-slate-300 sm:text-sm">
               {[["stores", "Storefront & themes"], ["orders", "Orders & operations"], ["trend", "Growth insights"]].map(([i, t]) => (
@@ -601,7 +606,7 @@ function Integrations() {
               {([["meta", "Ads, Pixel & Conversions API", 18], ["google", "Ads & conversion uploads", 22]] as const).map(([id, what, h]) => (
                 <li key={id} className="flex items-center justify-between gap-3 py-2.5"><span className="flex min-w-0 items-center gap-3"><span className="flex w-[104px] shrink-0 items-center"><BrandLogo id={id} h={h} /></span><span className="truncate text-xs text-ink-soft">{what}</span></span><StatusPill live /></li>
               ))}
-              {([["WhatsApp messages & recovery", true], ["Growpefy Store (your own website)", false]] as const).map(([n, live]) => (
+              {([["WhatsApp messages, Wai AI & recovery", true], ["Growpefy Store (your own website)", true]] as const).map(([n, live]) => (
                 <li key={n} className="flex items-center justify-between gap-3 py-2.5"><span className="font-medium">{n}</span><StatusPill live={live} /></li>
               ))}
             </ul>
@@ -685,6 +690,39 @@ function Security() {
               <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-rule bg-white text-pine shadow-sm transition duration-300 group-hover:-translate-y-0.5 group-hover:border-emerald-200 group-hover:bg-pine-tint"><Icon name={icon} className="h-[18px] w-[18px]" /></span>
               <div><h3 className="font-semibold">{t}</h3><p className="mt-1 text-sm leading-relaxed text-ink-soft">{x}</p></div>
             </div>
+          ))}
+        </div>
+      </div>
+    </section>
+  );
+}
+
+// ---------------- Feature index ----------------
+
+const INDEX: [IconName, string, string, string][] = [
+  ["stores", "Store builder", "Themes, pages, catalog and reviews on your own domain.", "store"],
+  ["cart", "Smart Checkout", "One page, 3 gateways with backup, prepaid offers, partial COD.", "checkout"],
+  ["shield", "RTO Shield", "OTP, delivery history, block lists and repeat-order flags.", "rto"],
+  ["phone", "Calling team", "Auto-assigned call board, call logs, OFD and NDR calls.", "team"],
+  ["shipping", "Shipping", "Courier booking, auto-ship, labels and branded tracking.", "shipping"],
+  ["sparkle", "Wai AI & WhatsApp", "AI replies in Hindi or English, confirms orders, handles complaints.", "wai"],
+  ["ads", "Ads & tracking", "Meta and Google side by side, Conversions API, catalog.", "ads"],
+  ["chart", "Profit & team pay", "Live P&L, salaries, incentives, attendance and stock.", "money"],
+];
+
+function FeatureIndex() {
+  return (
+    <section className="border-t border-rule bg-[#101820] text-white">
+      <div className="mx-auto max-w-6xl px-4 py-20 sm:px-6 sm:py-24">
+        <SectionHead dark eyebrow="Everything included" title="Eight tools you'd otherwise pay for separately." text="Every plan includes all of it. No add-ons, no app store." />
+        <div className="mt-12 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+          {INDEX.map(([icon, t, s, id], i) => (
+            <Link key={id} to={`/features#${id}`} className="group rounded-2xl border border-white/10 bg-white/[.04] p-5 transition duration-300 hover:-translate-y-1 hover:border-emerald-300/40 hover:bg-white/[.07]" {...rv(i)}>
+              <span className="flex h-10 w-10 items-center justify-center rounded-xl bg-emerald-300/10 text-emerald-200"><Icon name={icon} className="h-5 w-5" /></span>
+              <h3 className="mt-4 font-semibold">{t}</h3>
+              <p className="mt-1.5 text-sm leading-relaxed text-slate-300">{s}</p>
+              <span className="mt-4 inline-flex items-center gap-1 text-xs font-semibold text-emerald-200">Learn more<Icon name="arrow" className="nudge h-3.5 w-3.5" /></span>
+            </Link>
           ))}
         </div>
       </div>

@@ -16,3 +16,12 @@ export const PLANS: Plan[] = [
 export const planById = (id: string | null | undefined) => PLANS.find((p) => p.id === id) ?? null;
 export const feePct = (p: Pick<Plan, "feeBps">) => `${(p.feeBps / 100).toString()}%`;
 export const rupeesLabel = (n: number) => `₹${n.toLocaleString("en-IN")}`;
+
+/** Every new store's first days are free: no plan fee and no order fee (OTP and WhatsApp messages are charged as used). */
+export const TRIAL_DAYS = 10;
+/** Stores created before the free trial started don't get one backdated. */
+export const TRIAL_FROM = Date.parse("2026-12-16T00:00:00+05:30");
+export function trialEndsAt(storeCreatedAt: Date | string) {
+  const t = new Date(storeCreatedAt).getTime();
+  return t >= TRIAL_FROM ? new Date(t + TRIAL_DAYS * 86400_000) : null;
+}

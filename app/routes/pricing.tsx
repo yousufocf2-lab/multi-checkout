@@ -5,7 +5,7 @@ import { Icon } from "~/components/Icons";
 import { CtaBand, Faq } from "~/components/site/Blocks";
 import { SiteLayout, crumbLd, faqLd, productLd, rv, siteMeta } from "~/components/site/SiteLayout";
 import { siteData } from "~/lib/site.server";
-import { PLANS, feePct, rupeesLabel } from "~/lib/plans";
+import { PLANS, TRIAL_DAYS, feePct, rupeesLabel } from "~/lib/plans";
 
 export const meta: MetaFunction = () => siteMeta("Plans & pricing · Growpefy", "Choose a Growpefy monthly plan with a clear transaction fee. Monthly invoices include order and messaging usage, with GST shown separately.", "/pricing", { ld: [productLd, faqLd(BILLING_FAQ), crumbLd("Pricing", "/pricing")] });
 
@@ -25,7 +25,9 @@ const INCLUDED = [
 ];
 
 const BILLING_FAQ: [string, string][] = [
-  ["When does my plan renew?", "Your billing period follows the date you started the plan. A monthly invoice is created on that date each month."],
+  ["How does the free trial work?", `Every new store gets ${TRIAL_DAYS} free days from the day it is created: no plan fee and no order fee. If you choose a plan during the trial, billing starts when the trial ends. OTP and WhatsApp messages are charged as used.`],
+  ["Is there a setup fee?", "No. Setup is always free — our team helps you connect your gateways, couriers and WhatsApp."],
+  ["When does my plan renew?", "Your billing period follows the date your plan started (after any free trial). A monthly invoice is created on that date each month."],
   ["How are order fees calculated?", "The transaction fee shown for your plan applies to orders placed through Smart Checkout. OTP and WhatsApp usage is listed separately when a message is sent."],
   ["Is GST included in the plan price?", "No. GST at 18% is added to the taxable invoice amount and shown separately."],
   ["How do I pay an invoice?", "Open Plan & billing in your dashboard and pay an open invoice securely through PayU. Invoices can be downloaded as PDFs."],
@@ -43,6 +45,10 @@ export default function Pricing() {
           <p className="text-xs font-semibold uppercase tracking-[.14em] text-pine">Plans & pricing</p>
           <h1 className="mt-3 text-4xl font-semibold tracking-tight sm:text-5xl">A plan that fits your next stage.</h1>
           <p className="mx-auto mt-4 max-w-xl text-lg text-ink-soft">One clear monthly invoice for your plan, checkout transaction fees and the messages you use.</p>
+          <div className="mx-auto mt-7 flex max-w-xl flex-wrap justify-center gap-2 text-sm font-semibold">
+            <span className="flex items-center gap-1.5 rounded-full bg-pine-tint px-3.5 py-1.5 text-pine-dark"><Icon name="gift" className="h-4 w-4" />{TRIAL_DAYS} days free — no plan fee, no order fee</span>
+            <span className="flex items-center gap-1.5 rounded-full bg-pine-tint px-3.5 py-1.5 text-pine-dark"><Icon name="setup" className="h-4 w-4" />Setup always free</span>
+          </div>
         </div>
       </section>
 
@@ -58,7 +64,7 @@ export default function Pricing() {
               <ul className="mt-5 flex-1 space-y-2.5 text-sm">
                 {[...p.highlights, ...INCLUDED.slice(0, 7)].map((t, n) => <li key={`${n}-${t}`} className="flex gap-2.5"><Icon name="check" className="mt-0.5 h-4 w-4 shrink-0 text-pine" />{t}</li>)}
               </ul>
-              <Link to={d.loggedIn ? "/dashboard" : "/signup"} className={`${i === 1 ? "btn-primary" : "btn-secondary"} mt-6 w-full py-3 text-center`}>{d.loggedIn ? "Choose in dashboard" : "Get started"}</Link>
+              <Link to={d.loggedIn ? "/dashboard" : "/signup"} className={`${i === 1 ? "btn-primary" : "btn-secondary"} mt-6 w-full py-3 text-center`}>{d.loggedIn ? "Choose in dashboard" : `Start ${TRIAL_DAYS}-day free trial`}</Link>
             </article>
           ))}
         </div>

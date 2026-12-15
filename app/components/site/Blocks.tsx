@@ -62,7 +62,7 @@ export function RateCard({ rates }: { rates: Rates }) {
           <p className="num shrink-0 text-lg font-semibold">{v}</p>
         </div>
       ))}
-      <p className="border-t border-rule bg-paper/70 px-5 py-3 text-xs text-ink-faint">All prices exclude 18% GST. No setup fee, no monthly plan.</p>
+      <p className="border-t border-rule bg-paper/70 px-5 py-3 text-xs text-ink-faint">All prices exclude 18% GST. Setup is always free.</p>
     </div>
   );
 }

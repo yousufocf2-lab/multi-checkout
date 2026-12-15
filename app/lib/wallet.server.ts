@@ -8,7 +8,7 @@ import { storeBilling } from "./billing.server";
 import { payuEndpoint, sha512, verifyPayment, verifyPayuResponse, type PayuCreds } from "./payu.server";
 import { orderValuePaise } from "./payment-methods";
 import { accountFor } from "./subscription-billing.server";
-import { planById } from "./plans";
+import { trialEndsAt, planById } from "./plans";
 import {
   DEFAULT_RATES, USAGE_RATE_KEY, financialYear, mergeRates, rechargeBreakup, saleFeeFor, walletState,
   type TxType, type UsageType,
@@ -94,6 +94,9 @@ async function postWithin(tx: Tx, input: PostInput) {
 export async function chargeSaleFee(store: Store, order: Order) {
   try {
     if (order.status !== "paid" && order.status !== "cod_placed") return null;
+    // Free trial: no order fee in a new store's first days
+    const trialEnd = trialEndsAt(store.createdAt);
+    if (trialEnd && new Date(order.createdAt) < trialEnd) return null;
     const w = await getWallet(store.id);
     // A store on a plan pays the plan's % (only for Smart Checkout orders); otherwise the wallet's own rate
     const plan = await accountFor(store.id).then((a) => (a && a.status !== "cancelled" ? planById(a.planId) : null));
