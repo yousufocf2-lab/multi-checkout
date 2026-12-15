@@ -106,7 +106,7 @@ export async function assignCalls(store: Store) {
 
 const istStart = () => { const d = new Date(Date.now() + 5.5 * 3600_000); d.setUTCHours(0, 0, 0, 0); return new Date(d.getTime() - 5.5 * 3600_000); };
 
-type Mine = Pick<Order, "id" | "shopifyOrderName" | "createdAt" | "paymentMethod" | "status" | "total" | "subtotal" | "shipping" | "advance" | "amountPaid" | "items" | "customer" | "confirmStatus" | "callStatus" | "followUpAt" | "staffNote" | "customerNote" | "callAt" | "callBy" | "assignedTo" | "timeline" | "awb" | "courier" | "shipStatus" | "manualTags" | "deliverOn" | "callBrief" | "waiCall">;
+type Mine = Pick<Order, "id" | "shopifyOrderName" | "createdAt" | "paymentMethod" | "status" | "total" | "subtotal" | "shipping" | "advance" | "amountPaid" | "items" | "customer" | "confirmStatus" | "callStatus" | "followUpAt" | "staffNote" | "customerNote" | "callAt" | "callBy" | "assignedTo" | "timeline" | "awb" | "courier" | "shipStatus" | "manualTags" | "deliverOn" | "callBrief" | "waiCall" | "tracking">;
 
 export const CALL_TABS = ["to_call", "follow_up", "wai", "confirmed", "cancelled", "shipped", "all"] as const;
 export type CallTab = (typeof CALL_TABS)[number];
@@ -159,7 +159,7 @@ export async function callBoard(store: Store, me: number | null, tab: CallTab, s
     total: orders.total, subtotal: orders.subtotal, shipping: orders.shipping, advance: orders.advance, amountPaid: orders.amountPaid, items: orders.items, customer: orders.customer, confirmStatus: orders.confirmStatus,
     callStatus: orders.callStatus, followUpAt: orders.followUpAt, staffNote: orders.staffNote, customerNote: orders.customerNote, deliverOn: orders.deliverOn,
     callAt: orders.callAt, callBy: orders.callBy, assignedTo: orders.assignedTo, timeline: orders.timeline, awb: orders.awb, courier: orders.courier, shipStatus: orders.shipStatus,
-    callBrief: orders.callBrief, waiCall: orders.waiCall, storeId: orders.storeId,
+    callBrief: orders.callBrief, waiCall: orders.waiCall, storeId: orders.storeId, tracking: orders.tracking,
   };
   const term = query.replace(/[\\%_]/g, "\\$&");
   const mobile = query.replace(/\D/g, "").replace(/^(91|0)(?=\d{10}$)/, "");
@@ -209,21 +209,31 @@ export async function callBoard(store: Store, me: number | null, tab: CallTab, s
     .from(orders).where(and(inArray(orders.storeId, served), eq(orders.status, "cancelled"), sql`right(regexp_replace(coalesce(${orders.customer}->>'phone', ''), '\D', '', 'g'), 10) in (${sql.join(phones.map((p) => sql`${p}`), sql`, `)})`)).limit(200) : [];
   // Network risk: this mobile number's returns on every store, and the courier's record on this pincode / hub
   const risks = await riskFor(store.id, list.map((o) => ({ id: o.id, phone: o.customer.phone, pin: o.customer.pincode, courier: o.courier }))).catch(() => new Map());
-  // Same customer ordering again within 3 days (often with another mobile number): show the caller the other order
-  const norm = (x: unknown) => String(x ?? "").toLowerCase().replace(/[^a-z0-9\u0900-\u097f]/g, "");
+  // Same customer ordering again within 3 days: same mobile number, or the same phone/browser (device id) with another
+  // number. Name + address alone isn't used (different people can share them); the IP changes on mobile data.
   const ph = (x: unknown) => String(x ?? "").replace(/\D/g, "").slice(-10);
-  const pins = [...new Set(list.map((o) => String(o.customer?.pincode ?? "")).filter((p) => /^\d{6}$/.test(p)))];
+  const devOf = (t: Record<string, unknown> | null | undefined) => {
+    const fbp = typeof t?.fbp === "string" && /^fb\.\d\.\d{10,}\.\d+$/.test(t.fbp) ? t.fbp : "";
+    const first = (t?.attr as { f?: { at?: number } } | undefined)?.f?.at;
+    return { fbp, first: typeof first === "number" && first > 0 ? String(first) : "" };
+  };
   const twinPhones = [...new Set(list.map((o) => ph(o.customer?.phone)).filter((p) => p.length === 10))];
+  const fbps = [...new Set(list.map((o) => devOf(o.tracking).fbp).filter(Boolean))];
+  const firsts = [...new Set(list.map((o) => devOf(o.tracking).first).filter(Boolean))];
   const oldest = list.reduce((a, o) => Math.min(a, o.createdAt.getTime()), Date.now());
-  const near = list.length && (pins.length || twinPhones.length) ? await db.select({ id: orders.id, name: orders.shopifyOrderName, at: orders.createdAt, status: orders.status, customer: orders.customer })
+  const inList = (col: SQL, vals: string[]) => vals.length ? sql`${col} in (${sql.join(vals.map((v) => sql`${v}`), sql`, `)})` : undefined;
+  const near = list.length && (twinPhones.length || fbps.length || firsts.length) ? await db.select({ id: orders.id, name: orders.shopifyOrderName, at: orders.createdAt, status: orders.status, customer: orders.customer, tracking: orders.tracking })
     .from(orders).where(and(inArray(orders.storeId, served), gte(orders.createdAt, new Date(oldest - 3 * 86400_000)), inArray(orders.status, ["paid", "cod_placed", "cancelled"]), isNotNull(orders.shopifyOrderName),
-      or(pins.length ? sql`${orders.customer}->>'pincode' in (${sql.join(pins.map((p) => sql`${p}`), sql`, `)})` : undefined,
-        twinPhones.length ? sql`right(regexp_replace(${orders.customer}->>'phone', '\\D', '', 'g'), 10) in (${sql.join(twinPhones.map((p) => sql`${p}`), sql`, `)})` : undefined)))
+      or(inList(sql`right(regexp_replace(${orders.customer}->>'phone', '\\D', '', 'g'), 10)`, twinPhones), inList(sql`${orders.tracking}->>'fbp'`, fbps), inList(sql`${orders.tracking}->'attr'->'f'->>'at'`, firsts))))
     .limit(2000) : [];
-  const twinsOf = (o: Mine) => near.filter((x) => x.id !== o.id && Math.abs(x.at.getTime() - o.createdAt.getTime()) <= 3 * 86400_000 && (
-    (ph(x.customer?.phone).length === 10 && ph(x.customer?.phone) === ph(o.customer?.phone)) ||
-    (String(x.customer?.pincode ?? "") === String(o.customer?.pincode ?? "") && norm(x.customer?.firstName) === norm(o.customer?.firstName) && norm(x.customer?.address1) === norm(o.customer?.address1) && norm(o.customer?.address1).length >= 3)
-  )).slice(0, 3).map((x) => ({ name: x.name ?? `#${x.id.slice(-6).toUpperCase()}`, cancelled: x.status === "cancelled", otherPhone: ph(x.customer?.phone) !== ph(o.customer?.phone) }));
+  const twinsOf = (o: Mine) => {
+    const me = devOf(o.tracking), myPhone = ph(o.customer?.phone);
+    return near.filter((x) => {
+      if (x.id === o.id || Math.abs(x.at.getTime() - o.createdAt.getTime()) > 3 * 86400_000) return false;
+      const d = devOf(x.tracking);
+      return (myPhone.length === 10 && ph(x.customer?.phone) === myPhone) || (!!me.fbp && d.fbp === me.fbp) || (!!me.first && d.first === me.first);
+    }).slice(0, 3).map((x) => ({ name: x.name ?? `#${x.id.slice(-6).toUpperCase()}`, cancelled: x.status === "cancelled", otherPhone: ph(x.customer?.phone) !== myPhone }));
+  };
   const full = (o: Mine & { tab: CallTab; storeId: number }) => ({
     twins: twinsOf(o),
     client: tags.get(o.storeId) ?? null, // an order of a store this team serves
