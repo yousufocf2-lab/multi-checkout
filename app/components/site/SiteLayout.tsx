@@ -3,6 +3,7 @@ import { useEffect, useState } from "react";
 import { BrandLockup } from "~/components/Brand";
 import { Icon } from "~/components/Icons";
 import { SUPPORT_EMAIL, SUPPORT_HOURS } from "~/lib/support";
+import { WaiChat } from "~/components/site/WaiChat";
 import { useAdsTag } from "./AdsTag";
 
 export const SITE_URL = "https://growpefy.com";
@@ -200,7 +201,7 @@ export function SiteLayout({ loggedIn, company, children }: { loggedIn: boolean;
           </div>
         </div>
       </footer>
-      <WhatsAppButton phone={company.phone} />
+      <WaiChat />
     </div>
   );
 }
@@ -231,17 +232,3 @@ export function LegalPage({ title, updated, children }: { title: string; updated
   );
 }
 
-/** Floating "chat with us" button. Uses the business phone from platform settings; hidden when none is set. */
-function WhatsAppButton({ phone }: { phone: string }) {
-  let digits = phone.replace(/\D/g, "");
-  if (digits.length === 10) digits = `91${digits}`;
-  if (digits.length < 11) return null;
-  const text = encodeURIComponent("Hi, I want to know more about Growpefy.");
-  return (
-    <a href={`https://wa.me/${digits}?text=${text}`} target="_blank" rel="noreferrer" aria-label="Chat with Growpefy on WhatsApp"
-      className="group fixed bottom-5 right-5 z-40 flex items-center gap-2 rounded-full bg-[#25D366] py-3 pl-3 pr-3 text-sm font-semibold text-white shadow-[0_14px_34px_-10px_rgba(18,140,126,.7)] transition hover:-translate-y-0.5 hover:pr-4 sm:pr-4">
-      <svg viewBox="0 0 24 24" className="h-6 w-6" fill="currentColor" aria-hidden><path d="M12.04 2a9.9 9.9 0 0 0-8.5 15l-1.4 5 5.2-1.36A9.9 9.9 0 1 0 12.04 2Zm0 18.1a8.2 8.2 0 0 1-4.2-1.15l-.3-.18-3.08.8.82-3-.2-.31a8.2 8.2 0 1 1 6.96 3.84Zm4.5-6.14c-.25-.12-1.46-.72-1.69-.8-.23-.08-.39-.12-.55.12-.16.25-.63.8-.78.96-.14.17-.29.19-.53.06a6.7 6.7 0 0 1-3.32-2.9c-.25-.43.25-.4.72-1.33.08-.16.04-.3-.02-.43l-.75-1.8c-.2-.48-.4-.41-.55-.42h-.47a.9.9 0 0 0-.65.3 2.74 2.74 0 0 0-.85 2.03 4.75 4.75 0 0 0 1 2.53 10.9 10.9 0 0 0 4.2 3.7c1.56.68 2.18.73 2.96.62.48-.07 1.46-.6 1.67-1.18.2-.58.2-1.08.14-1.18-.06-.1-.22-.17-.47-.29Z" /></svg>
-      <span className="hidden sm:inline">Chat with us</span>
-    </a>
-  );
-}
