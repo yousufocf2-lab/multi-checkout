@@ -261,7 +261,7 @@ function CallList({ d, onOpen }: { d: D; onOpen: (id: string) => void }) {
                 {(o.customer.firstName[0] ?? "?").toUpperCase()}{(o.customer.lastName[0] ?? "").toUpperCase()}
               </span>
               <span className="min-w-0">
-                <span className="block truncate text-sm font-semibold text-ink">{o.customer.firstName} {o.customer.lastName}{o.outsource && <span className="ml-1 rounded bg-[#7c3aed] px-1.5 py-px align-middle text-[10px] font-bold uppercase tracking-wide text-white">{o.outsource}</span>}{o.client && <span title="Order of a store your team works for" className="ml-1 rounded bg-[#111827] px-1.5 py-px align-middle text-[10px] font-bold tracking-wide text-white">{o.client}</span>}</span>
+                <span className="block truncate text-sm font-semibold text-ink">{o.customer.firstName} {o.customer.lastName}{o.outsource && <span className="ml-1 rounded bg-[#7c3aed] px-1.5 py-px align-middle text-[10px] font-bold uppercase tracking-wide text-white">{o.outsource}</span>}{o.client && <span title="Order of a store your team works for" className="ml-1 rounded bg-[#111827] px-1.5 py-px align-middle text-[10px] font-bold tracking-wide text-white">{o.client}</span>}{o.twins?.some((t) => !t.cancelled) && <span title={`Same customer also ordered ${o.twins.filter((t) => !t.cancelled).map((t) => `${t.name}${t.otherPhone ? " (another number)" : ""}`).join(", ")} in the last 3 days`} className="ml-1 rounded bg-[#fef3c7] px-1.5 py-px align-middle text-[10px] font-bold text-[#92400e]">Repeat? {o.twins.filter((t) => !t.cancelled).map((t) => t.name).join(", ")}</span>}</span>
                 <span className="block truncate text-xs text-ink-soft">{[o.storeName, o.name, o.customer.city].filter(Boolean).join(" · ")}</span>
               </span>
             </span>
@@ -451,6 +451,7 @@ function OrderCall({ o, d, onDone, onNext }: { o: O; d: D; onDone: (r: Res, outc
         <b className="num text-[13px]">{o.name}</b>{o.storeName && <span className="rounded bg-paper px-1.5 py-px text-[11px] font-semibold text-ink-soft">{o.storeName}</span>}
         {o.outsource && <span className="rounded bg-[#7c3aed] px-1.5 py-px align-middle text-[10px] font-bold uppercase tracking-wide text-white">{o.outsource}</span>}
         {o.client && <span title="Order of a store your team works for" className="rounded bg-[#111827] px-1.5 py-px align-middle text-[10px] font-bold tracking-wide text-white">{o.client}</span>}
+        {o.twins?.some((t) => !t.cancelled) && <span className="rounded bg-[#fef3c7] px-1.5 py-px align-middle text-[11px] font-semibold text-[#92400e]">⚠ Same customer also ordered {o.twins.filter((t) => !t.cancelled).map((t) => `${t.name}${t.otherPhone ? " (another number)" : ""}`).join(", ")}: check before confirming both</span>}
         <span className="text-ink-faint">{ago(o.at)}</span>
         <span className={`rounded-md px-1.5 py-px font-semibold ${o.method === "prepaid" ? "bg-[#e9eef5] text-[#1c5cab]" : o.method === "partial" ? "bg-violet-50 text-violet-700" : "bg-[#fff1e3] text-[#8a4b00]"}`}>
           {o.method === "prepaid" ? `Paid ${inr(o.total)}` : `${o.method === "partial" ? "Partial COD · " : "COD · "}collect ${inr(o.toCollect)}`}

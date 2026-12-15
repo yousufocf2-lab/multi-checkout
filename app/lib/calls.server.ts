@@ -209,7 +209,23 @@ export async function callBoard(store: Store, me: number | null, tab: CallTab, s
     .from(orders).where(and(inArray(orders.storeId, served), eq(orders.status, "cancelled"), sql`right(regexp_replace(coalesce(${orders.customer}->>'phone', ''), '\D', '', 'g'), 10) in (${sql.join(phones.map((p) => sql`${p}`), sql`, `)})`)).limit(200) : [];
   // Network risk: this mobile number's returns on every store, and the courier's record on this pincode / hub
   const risks = await riskFor(store.id, list.map((o) => ({ id: o.id, phone: o.customer.phone, pin: o.customer.pincode, courier: o.courier }))).catch(() => new Map());
+  // Same customer ordering again within 3 days (often with another mobile number): show the caller the other order
+  const norm = (x: unknown) => String(x ?? "").toLowerCase().replace(/[^a-z0-9\u0900-\u097f]/g, "");
+  const ph = (x: unknown) => String(x ?? "").replace(/\D/g, "").slice(-10);
+  const pins = [...new Set(list.map((o) => String(o.customer?.pincode ?? "")).filter((p) => /^\d{6}$/.test(p)))];
+  const twinPhones = [...new Set(list.map((o) => ph(o.customer?.phone)).filter((p) => p.length === 10))];
+  const oldest = list.reduce((a, o) => Math.min(a, o.createdAt.getTime()), Date.now());
+  const near = list.length && (pins.length || twinPhones.length) ? await db.select({ id: orders.id, name: orders.shopifyOrderName, at: orders.createdAt, status: orders.status, customer: orders.customer })
+    .from(orders).where(and(inArray(orders.storeId, served), gte(orders.createdAt, new Date(oldest - 3 * 86400_000)), sql`${orders.status} not in ('abandoned', 'pending')`,
+      or(pins.length ? sql`${orders.customer}->>'pincode' in (${sql.join(pins.map((p) => sql`${p}`), sql`, `)})` : undefined,
+        twinPhones.length ? sql`right(regexp_replace(${orders.customer}->>'phone', '\\D', '', 'g'), 10) in (${sql.join(twinPhones.map((p) => sql`${p}`), sql`, `)})` : undefined)))
+    .limit(2000) : [];
+  const twinsOf = (o: Mine) => near.filter((x) => x.id !== o.id && Math.abs(x.at.getTime() - o.createdAt.getTime()) <= 3 * 86400_000 && (
+    (ph(x.customer?.phone).length === 10 && ph(x.customer?.phone) === ph(o.customer?.phone)) ||
+    (String(x.customer?.pincode ?? "") === String(o.customer?.pincode ?? "") && norm(x.customer?.firstName) === norm(o.customer?.firstName) && norm(x.customer?.address1) === norm(o.customer?.address1) && norm(o.customer?.address1).length >= 3)
+  )).slice(0, 3).map((x) => ({ name: x.name ?? `#${x.id.slice(-6).toUpperCase()}`, cancelled: x.status === "cancelled", otherPhone: ph(x.customer?.phone) !== ph(o.customer?.phone) }));
   const full = (o: Mine & { tab: CallTab; storeId: number }) => ({
+    twins: twinsOf(o),
     client: tags.get(o.storeId) ?? null, // an order of a store this team serves
     risk: risks.get(o.id) ?? null,
     id: o.id, name: o.shopifyOrderName ?? `#${o.id.slice(-6).toUpperCase()}`, at: o.createdAt.toISOString(), method: o.paymentMethod, status: o.status,
