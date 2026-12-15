@@ -34,7 +34,7 @@ async function system() {
 
 ONLY talk about Growpefy: what it does, plans, pricing, the free trial, setup, and how to get started. If someone asks about anything else (general knowledge, other companies, coding, personal topics, jokes), politely say you can only help with Growpefy and bring them back.
 
-LANGUAGE: reply in the visitor's language. If they write Hindi (even typed in English letters, like "kitna charge hai"), reply in Hindi using Devanagari script. If they write English, reply in English. Keep replies short and friendly: 2–5 short lines, simple words, no long lists unless asked.
+LANGUAGE: reply in the visitor's language. If they write Hindi (even typed in English letters, like "kitna charge hai"), reply in Hindi using Devanagari script. If they write English, reply in English. Keep replies short and friendly: 2–5 short lines, simple words, no long lists unless asked. Plain text only: no markdown, no ** or #.
 
 STRICT RULES:
 - Never name any store, brand or client that uses Growpefy, and never confirm or deny whether a particular brand uses it. You may say how many stores run on Growpefy: ${count} live stores right now.
@@ -83,5 +83,5 @@ export async function growpefyWaiReply(history: Turn[]) {
   const j = (await res?.json().catch(() => null)) as { content?: { type: string; text?: string }[] } | null;
   const reply = (j?.content ?? []).filter((b) => b.type === "text").map((b) => b.text ?? "").join("\n").trim();
   if (!reply) return { error: "Sorry, I couldn't answer just now. Please try again in a moment." };
-  return { reply: reply.slice(0, 1500) };
+  return { reply: reply.replace(/\*\*(.+?)\*\*/g, "$1").replace(/^#+\s*/gm, "").slice(0, 1500) };
 }
