@@ -52,7 +52,7 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
   }));
   let thread = null as null | {
     key: string; subject: string; order: { id: string; name: string; status: string } | null;
-    messages: { id: number; direction: string; fromAddr: string; fromName: string | null; toAddr: string; cc: string | null; subject: string; text: string; html: string | null; at: string; sentBy: string | null; files: { name: string; size: number; index: number }[]; ticket: string | null; kind: string | null; delivery: string | null }[];
+    messages: { id: number; direction: string; fromAddr: string; fromName: string | null; toAddr: string; cc: string | null; subject: string; text: string; html: string | null; at: string; sentBy: string | null; files: { name: string; type: string; size: number; index: number }[]; ticket: string | null; kind: string | null; delivery: string | null }[];
   };
   if (t) {
     const msgs = await db.select().from(mailMessages).where(and(eq(mailMessages.storeId, store.id), eq(mailMessages.threadKey, t))).orderBy(asc(mailMessages.at)).limit(200);
@@ -65,8 +65,8 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
         order: o ? { id: o.id, name: o.name ?? `#${o.id.slice(-6).toUpperCase()}`, status: o.ship ? SHIP_STATUS_LABELS[o.ship as ShipStatus] ?? o.ship : "" } : null,
         messages: msgs.map((m) => ({
           id: m.id, direction: m.direction, fromAddr: m.fromAddr, fromName: m.fromName, toAddr: m.toAddr, cc: m.cc, subject: m.subject, text: m.text,
-          html: m.html ? sanitizeHtml(m.html, { allowedTags: sanitizeHtml.defaults.allowedTags.concat(["img", "span", "font", "center"]), allowedAttributes: { "*": ["style", "align", "width", "height", "color"], a: ["href"], img: ["src", "alt", "width", "height"] }, allowedSchemes: ["http", "https", "mailto", "data"] }).slice(0, 300_000) : null,
-          at: m.at.toISOString(), sentBy: m.sentBy, files: m.attachments.map((a) => ({ name: a.name, size: a.size, index: a.index })), ticket: m.ticket, kind: m.kind, delivery: m.delivery,
+          html: m.html ? sanitizeHtml(m.html, { allowedTags: sanitizeHtml.defaults.allowedTags.concat(["img", "span", "font", "center"]), allowedAttributes: { "*": ["style", "align", "width", "height", "color"], a: ["href"], img: ["src", "alt", "width", "height"] }, allowedSchemes: ["http", "https", "mailto", "data"] }).slice(0, 2_000_000) : null,
+          at: m.at.toISOString(), sentBy: m.sentBy, files: m.attachments.map((a) => ({ name: a.name, type: a.type, size: a.size, index: a.index })), ticket: m.ticket, kind: m.kind, delivery: m.delivery,
         })),
       };
     }
@@ -274,6 +274,15 @@ function Thread({ d, onBack }: { d: Data; onBack: () => void }) {
               ? <iframe title="Mail" sandbox="" srcDoc={`<base target="_blank"><style>body{font:14px/1.5 system-ui,sans-serif;margin:0;word-wrap:break-word}img{max-width:100%;height:auto}</style>${m.html}`} className="mt-2 h-[420px] w-full rounded-lg border border-rule bg-white" />
               : <pre className="mt-2 whitespace-pre-wrap break-words font-sans text-[13.5px] leading-relaxed">{m.text.replace(/\n{3,}/g, "\n\n").trim() || "(empty)"}</pre>}
             {m.html && <button type="button" onClick={() => setHtml((h) => ({ ...h, [m.id]: !h[m.id] }))} className="mt-1 text-[12px] font-medium text-pine hover:underline">{html[m.id] ? "Show plain text" : "Show as sent (formatted)"}</button>}
+            {m.files.some((f) => /^image\/(png|jpe?g|gif|webp)/.test(f.type)) && (
+              <div className="mt-2 flex flex-wrap gap-2">
+                {m.files.filter((f) => /^image\/(png|jpe?g|gif|webp)/.test(f.type)).map((f) => (
+                  <a key={`p${f.index}`} href={`mail/file/${m.id}/${f.index}`} target="_blank" rel="noreferrer" title={f.name}>
+                    <img src={`mail/file/${m.id}/${f.index}`} alt={f.name} loading="lazy" className="max-h-64 max-w-full rounded-lg border border-rule bg-white object-contain" />
+                  </a>
+                ))}
+              </div>
+            )}
             {m.files.length > 0 && (
               <div className="mt-2 flex flex-wrap gap-1.5">
                 {m.files.map((f) => (

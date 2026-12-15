@@ -129,6 +129,52 @@ async function orderFor(storeId: number, text: string) {
   return o ?? null;
 }
 
+/** The mail's body and files. Pictures pasted into the mail (inline, "cid:") are put into the formatted view and also listed as files. */
+function bodyOf(p: ParsedMail) {
+  let html = typeof p.html === "string" ? p.html : null;
+  let room = 1_500_000;
+  for (const a of p.attachments ?? []) {
+    if (!html || !a.cid || !/^image\//.test(a.contentType ?? "") || !a.content || a.content.length > 700_000 || a.content.length > room) continue;
+    room -= a.content.length;
+    const data = `data:${a.contentType};base64,${a.content.toString("base64")}`;
+    html = html.split(`cid:${a.cid}`).join(data);
+  }
+  html = html ? html.slice(0, 2_000_000) : null;
+  const text = (p.text ?? (html ? stripHtml(html) : "")).slice(0, 100_000);
+  const attachments: MailAttachment[] = (p.attachments ?? [])
+    .map((a, i) => ({ name: (a.filename ?? (a.cid ? `picture-${i + 1}.${(a.contentType ?? "image/png").split("/")[1]?.split(";")[0] ?? "png"}` : `file-${i + 1}`)).slice(0, 120), type: a.contentType ?? "application/octet-stream", size: a.size ?? 0, index: i }))
+    .filter((_, i) => i < 20);
+  return { html, text, attachments };
+}
+
+/** Mails saved before pictures were kept: read them again from the mailbox (last 10 days). */
+export async function repairPictures(store: Store) {
+  if (!store.mailbox?.pass) return;
+  const rows = await db.select({ id: mailMessages.id, folder: mailMessages.folder, uid: mailMessages.uid }).from(mailMessages)
+    .where(and(eq(mailMessages.storeId, store.id), eq(mailMessages.direction, "in"), sql`${mailMessages.at} > now() - interval '10 days'`, sql`(${mailMessages.html} like '%cid:%' or ${mailMessages.text} like '%[image:%')`)).limit(30);
+  if (!rows.length) return;
+  const c = imap(store.mailbox);
+  try {
+    await c.connect();
+    for (const folder of [...new Set(rows.map((r) => r.folder).filter((f): f is string => !!f))]) {
+      const lock = await c.getMailboxLock(folder);
+      try {
+        for (const r of rows.filter((x) => x.folder === folder && x.uid)) {
+          const msg = await c.fetchOne(String(r.uid), { source: true }, { uid: true });
+          if (!msg || !msg.source) continue;
+          const b = bodyOf(await simpleParser(msg.source));
+          await db.update(mailMessages).set({ html: b.html, attachments: b.attachments }).where(eq(mailMessages.id, r.id));
+        }
+      } finally { lock.release(); }
+    }
+    await c.logout().catch(() => 0);
+    console.log(`[mail] store ${store.id}: pictures restored in ${rows.length} mails`);
+  } catch (e) {
+    console.error(`[mail] store ${store.id} pictures:`, e instanceof Error ? e.message : e);
+    try { c.close(); } catch { /* closed */ }
+  }
+}
+
 async function saveParsed(store: Store, folder: string, uid: number, p: ParsedMail, own: string, quiet: boolean) {
   const messageId = p.messageId || `<${uid}.${folder.replace(/\W/g, "")}.${store.id}@growpefy.local>`;
   const fromAddr = (first(p.from)[0]?.address ?? "").toLowerCase();
@@ -140,11 +186,7 @@ async function saveParsed(store: Store, folder: string, uid: number, p: ParsedMa
     return null;
   }
   const refs = [...ids(p.references), ...ids(p.inReplyTo)];
-  const html = typeof p.html === "string" ? p.html.slice(0, 400_000) : null;
-  const text = (p.text ?? (html ? stripHtml(html) : "")).slice(0, 100_000);
-  const attachments: MailAttachment[] = (p.attachments ?? []).filter((a) => a.contentDisposition !== "inline" || !a.cid)
-    .map((a, i) => ({ name: (a.filename ?? `file-${i + 1}`).slice(0, 120), type: a.contentType ?? "application/octet-stream", size: a.size ?? 0, index: (p.attachments ?? []).indexOf(a) }))
-    .filter((_, i) => i < 20);
+  const { html, text, attachments } = bodyOf(p);
   const order = await orderFor(store.id, `${p.subject ?? ""}\n${text.slice(0, 20_000)}`);
   const [row] = await db.insert(mailMessages).values({
     storeId: store.id, direction, folder, uid, messageId, threadKey: await threadOf(store.id, messageId, refs, p.subject ?? ""),
@@ -471,7 +513,10 @@ let busy = 0;
 export function startMailWatcher() {
   if (started) return;
   started = true;
-  setTimeout(() => void logRecentDeliveries().catch((e) => console.error("[mail] recent deliveries:", e instanceof Error ? e.message : e)), 30_000);
+  setTimeout(() => void (async () => {
+    const list = await db.select().from(stores).where(and(eq(stores.mailEnabled, true), isNotNull(stores.mailbox)));
+    for (const st of list) await repairPictures(st);
+  })().catch((e) => console.error("[mail] pictures:", e instanceof Error ? e.message : e)), 30_000);
   setInterval(() => {
     if (busy && Date.now() - busy < 5 * 60_000) return;
     busy = Date.now();
