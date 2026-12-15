@@ -4,7 +4,7 @@ import { servedIds, tagsFor } from "./served.server";
 import { recordOrderForCod } from "./cod.server";
 import { riskFor } from "./risk.server";
 import { OUTSOURCE_TAG } from "./order-route";
-import { and, asc, desc, eq, gte, inArray, isNull, lt, or, sql, type SQL } from "drizzle-orm";
+import { and, asc, desc, eq, gte, inArray, isNotNull, isNull, lt, or, sql, type SQL } from "drizzle-orm";
 import { stopWaiForCancel } from "./inbox-rules.server";
 import { onLeave } from "./team-time.server";
 import { SHIP_STATUS_LABELS } from "./rto-shield";
@@ -216,7 +216,7 @@ export async function callBoard(store: Store, me: number | null, tab: CallTab, s
   const twinPhones = [...new Set(list.map((o) => ph(o.customer?.phone)).filter((p) => p.length === 10))];
   const oldest = list.reduce((a, o) => Math.min(a, o.createdAt.getTime()), Date.now());
   const near = list.length && (pins.length || twinPhones.length) ? await db.select({ id: orders.id, name: orders.shopifyOrderName, at: orders.createdAt, status: orders.status, customer: orders.customer })
-    .from(orders).where(and(inArray(orders.storeId, served), gte(orders.createdAt, new Date(oldest - 3 * 86400_000)), sql`${orders.status} not in ('abandoned', 'pending')`,
+    .from(orders).where(and(inArray(orders.storeId, served), gte(orders.createdAt, new Date(oldest - 3 * 86400_000)), inArray(orders.status, ["paid", "cod_placed", "cancelled"]), isNotNull(orders.shopifyOrderName),
       or(pins.length ? sql`${orders.customer}->>'pincode' in (${sql.join(pins.map((p) => sql`${p}`), sql`, `)})` : undefined,
         twinPhones.length ? sql`right(regexp_replace(${orders.customer}->>'phone', '\\D', '', 'g'), 10) in (${sql.join(twinPhones.map((p) => sql`${p}`), sql`, `)})` : undefined)))
     .limit(2000) : [];
