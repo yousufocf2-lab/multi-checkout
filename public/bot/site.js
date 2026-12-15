@@ -25,9 +25,20 @@
   function fmt(s) {
     var h = esc(s);
     h = h.replace(/\*\*([^*\n]+)\*\*/g, "<b>$1</b>").replace(/\*([^*\n]+)\*/g, "<b>$1</b>");
+    // A product photo: an image address shows as the picture
+    var IMG = /^https?:\/\/[^\s<]+\.(?:jpe?g|png|webp|gif)(?:\?[^\s<]*)?$/i;
+    var pics = [];
+    h = h.replace(/(https?:\/\/[^\s<)]+)/g, function (u) {
+      if (!IMG.test(u)) return u;
+      pics.push(u);
+      return "\u0000" + (pics.length - 1) + "\u0000";
+    });
     h = h.replace(/(https?:\/\/[^\s<)]+)/g, function (u) {
       var label = /\/products\//.test(u) ? "View product" : /\/c\//.test(u) ? "Open checkout" : /\/pages\//.test(u) ? "Read more" : u.replace(/^https?:\/\//, "").slice(0, 40);
       return '<a href="' + u + '" target="_top">' + label + " →</a>";
+    });
+    h = h.replace(/\u0000(\d+)\u0000/g, function (_, i) {
+      return '<img src="' + pics[+i] + '" alt="" loading="lazy" style="display:block;max-width:100%;max-height:220px;border-radius:10px;margin:6px 0;object-fit:contain;background:#fff">';
     });
     return h.replace(/\n/g, "<br>");
   }

@@ -20,6 +20,7 @@ import { linkedCodBlocked } from "./store-connect.server";
 import { checkoutBaseUrl } from "./urls.server";
 import { waAiOf } from "./wa-ai.server";
 import { lessonsPrompt } from "./wai-lessons.server";
+import { messaging, otpMode, otpVerified, sendOtp, verifyOtp } from "./rto.server";
 
 export const SITE_BOT_TAG = "Ordered via website chat";
 const IST = 330 * 60_000;
@@ -43,8 +44,10 @@ async function catalogText(store: Store) {
   const text = items.map((i) => {
     const ex = (i.extra ?? {}) as { site?: { subtitle?: string; usp?: string[]; specs?: { label: string; value: string }[]; faqs?: { q: string; a: string }[] } };
     const v = vars.filter((x) => x.itemId === i.id).map((x) => `  - variant_id ${x.id}: ${x.title === "Default" ? "standard" : x.title} · ${rs(x.pricePaise)}${x.compareAtPaise && x.compareAtPaise > x.pricePaise ? ` (MRP ${rs(x.compareAtPaise)})` : ""}${x.stock != null && x.stock <= 0 ? " · SOLD OUT" : ""}`);
+    const photo = (i.images ?? []).find((m) => m.type !== "video" && /^https?:\/\//.test(m.url))?.url;
     return [
       `• ${i.title.split("|")[0].trim()} — ${siteBase(store)}/products/${encodeURIComponent(i.handle)}`,
+      photo ? `  Photo: ${photo}` : "",
       ...v,
       ex.site?.subtitle ? `  About: ${ex.site.subtitle}` : "",
       ex.site?.usp?.length ? `  Key points: ${ex.site.usp.slice(0, 6).join("; ")}` : "",
@@ -81,7 +84,8 @@ HOW TO TALK
 - Short and warm: 1–4 short lines. Use *bold* for prices and key facts. Use simple bullet lines only for comparisons or an order summary.
 - Never invent facts, prices, offers, coupons or features. Use only PRODUCTS, STORE PAGES, STORE INFO and RULES below. If you don't know, say so and offer our team on WhatsApp / phone.
 - Never say you are an AI model or name the software. You are "${store.name} ki team ka assistant".
-- Never ask for card / UPI / bank details or OTPs.
+- Never ask for card / UPI / bank details. The only OTP you may ask for is the one our system sends for a Cash on Delivery order (send_otp).
+- PHOTOS: when you talk about a product, or they ask to see it, show its photo: put the product's Photo URL alone on its own line (it shows as a picture). One photo per product, at most 3 in a reply.
 
 DELIVERY
 - For delivery time to a place, ask their pincode and call delivery_time. Give the expected date from it. Say most parcels arrive before that date; rarely it can take a little longer.
@@ -91,6 +95,7 @@ PLACING AN ORDER (Cash on Delivery)
 - When they want to order, collect step by step (ask 1–2 things at a time): the product and variant (colour/size) and quantity; full name; 10-digit mobile number; full address (house / flat number, street / mohalla / area, a landmark), pincode, city, state.
 - If the address is too short (just a town, or no house/street), ask for the missing part.
 - Then show one summary (product, quantity, total, COD, name, mobile, full address, expected delivery date) and ask: "Order confirm kar doon?" Only after a clear yes call place_order.
+- MOBILE OTP (must): a Cash on Delivery order is placed only after their mobile number is verified. place_order tells you if it's needed: then call send_otp with their number, tell them "aapke mobile par ek OTP aaya hai, wo yahan likh dijiye", and when they write it call verify_otp; once it says verified, call place_order again. If place_order gives a checkout link instead, send that link: their details are already filled in there, they only verify the mobile OTP and tap Place order. Never place a COD order any other way.
 - After it's placed, give the order number and say our team may call to confirm, and tracking comes on WhatsApp/SMS when it ships.
 - If they prefer paying online, call checkout_link and give them the link.
 
@@ -123,6 +128,8 @@ const TOOLS = [
       required: ["items", "name", "phone", "address", "pincode", "city"],
     },
   },
+  { name: "send_otp", description: "Sends a mobile OTP (SMS) to verify the customer's number for a Cash on Delivery order.", input_schema: { type: "object", properties: { phone: { type: "string" } }, required: ["phone"] } },
+  { name: "verify_otp", description: "Checks the OTP the customer typed.", input_schema: { type: "object", properties: { phone: { type: "string" }, code: { type: "string" } }, required: ["phone", "code"] } },
   {
     name: "checkout_link",
     description: "A checkout link with these products in the cart (to pay online or finish on the website).",
@@ -184,6 +191,19 @@ async function placeOrder(store: Store, chatId: string, page: string, input: In)
   const extra = await codExtraFor(store, phone).catch(() => 0);
   const sub0 = lines.reduce((a, l) => a + l.pricePaise * l.quantity, 0);
   if (extra && input.accept_cod_extra !== true) return { error: `Not placed yet. On this mobile number Cash on Delivery costs ${formatINR(extra)} more (an earlier shipped order was cancelled by them and came back). Tell them politely and honestly: COD total ${formatINR(sub0 + extra)}, or pay online at ${formatINR(sub0)} (offer checkout_link). If they agree to COD, call place_order again with accept_cod_extra true.` };
+  // Mobile OTP before any Cash on Delivery order from the chat
+  const mode = otpMode(await messaging());
+  if (mode === "api") {
+    if (!(await otpVerified(otpSession(chatId), phone))) return { error: `Not placed yet: their mobile number isn't verified. Call send_otp with ${phone}, ask them for the OTP, call verify_otp, then call place_order again.` };
+  } else {
+    // OTP is done in the browser (or not available here): the checkout page with everything filled in, they verify and place it there
+    const [f, ...r] = name.split(" ");
+    const sid = crypto.randomBytes(12).toString("base64url");
+    await db.insert(checkoutSessions).values({ id: sid, storeId: store.id, items: lines.map((l) => ({ variantId: l.variantId, quantity: l.quantity })),
+      customer: { firstName: f, lastName: r.join(" "), phone, address1: address, address2: String(input.landmark ?? "").trim().slice(0, 120), city, state, pincode: pin },
+      tracking: { src: "site-chat", sourceUrl: page.slice(0, 500) } });
+    return { placed: false, checkout: `${checkoutBaseUrl(store)}/c/${sid}`, note: "Not placed here: Cash on Delivery needs a mobile OTP on the checkout page. Send this link and tell them their details are already filled in; they only verify the OTP sent to their mobile and tap Place order." };
+  }
   // The same customer and products a few minutes ago: don't make it twice
   const [dupe] = await db.select({ id: orders.id, name: orders.shopifyOrderName, total: orders.total }).from(orders)
     .where(and(eq(orders.storeId, store.id), sql`${orders.createdAt} > now() - interval '30 minutes'`, sql`${orders.manualTags} @> ${JSON.stringify([SITE_BOT_TAG])}::jsonb`,
@@ -205,6 +225,19 @@ async function placeOrder(store: Store, chatId: string, page: string, input: In)
   const { max } = deliveryWindow(customer);
   return { placed: true, order: placed.shopifyOrderName ?? placed.id, amount: formatINR(placed.total), payment: "Cash on Delivery",
     expectedBy: new Date(Date.now() + IST + (max + 1) * 86400_000).toLocaleDateString("en-IN", { timeZone: "UTC", day: "numeric", month: "short" }) };
+}
+
+const otpSession = (chatId: string) => `bot:${chatId}`;
+async function botSendOtp(store: Store, chatId: string, input: In) {
+  const phone = digits(input.phone).slice(-10);
+  if (otpMode(await messaging()) !== "api") return { error: "OTP is done on the checkout page: call place_order to get the filled-in checkout link." };
+  const r = await sendOtp(store, otpSession(chatId), phone);
+  return r.ok ? { sent: true, to: `••••••${phone.slice(-4)}`, note: "Ask them to type the OTP they got by SMS." } : { error: r.error };
+}
+async function botVerifyOtp(chatId: string, input: In) {
+  const phone = digits(input.phone).slice(-10);
+  const r = await verifyOtp(otpSession(chatId), phone, String(input.code ?? ""));
+  return r.ok ? { verified: true, note: "Verified. Now call place_order again." } : { error: r.error };
 }
 
 async function checkoutLink(store: Store, page: string, input: In) {
@@ -258,6 +291,8 @@ export async function siteBotReply(store: Store, chatId: string, text: string, p
           : c.name === "track_order" ? await trackOrder(store, c.input)
           : c.name === "place_order" ? await placeOrder(store, id, page, c.input)
           : c.name === "checkout_link" ? await checkoutLink(store, page, c.input)
+          : c.name === "send_otp" ? await botSendOtp(store, id, c.input)
+          : c.name === "verify_otp" ? await botVerifyOtp(id, c.input)
           : { error: "Unknown tool" };
       } catch (e) {
         console.error("[site-bot] tool", c.name, e instanceof Error ? e.message : e);

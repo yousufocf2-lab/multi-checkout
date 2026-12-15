@@ -225,7 +225,7 @@ export async function renderPage(theme: string, template: string, scope: Record<
   // Website assistant (super admin turns it on per store): the chat bubble, loaded after the page
   const bot = editor ? null : (scope.shop as { site_bot?: number | null } | undefined)?.site_bot;
   if (!bot) return out;
-  const tag = `<script src="${(process.env.APP_URL || "https://growpefy.com").replace(/\/$/, "")}/bot/site.js?v=1" data-store="${bot}" defer></script>`;
+  const tag = `<script src="${(process.env.APP_URL || "https://growpefy.com").replace(/\/$/, "")}/bot/site.js?v=2" data-store="${bot}" defer></script>`;
   return out.includes("</body>") ? out.replace(/<\/body>(?![\s\S]*<\/body>)/, `${tag}</body>`) : out + tag;
 }
 
