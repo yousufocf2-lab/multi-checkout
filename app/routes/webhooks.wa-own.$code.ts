@@ -35,7 +35,7 @@ type Payload = { entry?: { changes?: { field?: string; value?: {
   metadata?: { phone_number_id?: string };
   messages?: InboundMessage[];
   contacts?: { wa_id?: string; profile?: { name?: string } }[];
-  statuses?: { id?: string; status?: string }[];
+  statuses?: { id?: string; status?: string; recipient_id?: string; errors?: { code?: number; title?: string; message?: string; error_data?: { details?: string } }[] }[];
 } }[] }[] };
 
 export async function action({ request, params }: ActionFunctionArgs) {
@@ -57,7 +57,10 @@ export async function action({ request, params }: ActionFunctionArgs) {
       // Only this store's number (a Meta app can carry several numbers)
       if (c.value?.metadata?.phone_number_id && c.value.metadata.phone_number_id !== w.phoneNumberId) continue;
       for (const st of c.value?.statuses ?? []) {
-        try { await updateStatus(st.id, st.status); } catch (err) { console.error("[wa-own] status:", err instanceof Error ? err.message : err); }
+        const er = st.errors?.[0];
+        const why = er ? `${er.code ?? ""} ${er.title ?? er.message ?? ""}${er.error_data?.details ? ` · ${er.error_data.details}` : ""}`.trim().slice(0, 300) : null;
+        if (st.status === "failed") console.error(`[wa-own] failed to ${String(st.recipient_id ?? "").slice(-4).padStart(10, "•")}: ${why ?? "no reason given"}`);
+        try { await updateStatus(st.id, st.status, why); } catch (err) { console.error("[wa-own] status:", err instanceof Error ? err.message : err); }
       }
       for (const msg of c.value?.messages ?? []) {
         const phone = normPhone(msg.from);

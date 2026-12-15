@@ -156,3 +156,18 @@ export async function markWebhookSeen(store: Store) {
   if (Date.now() - last < 10 * 60_000) return; // once every 10 minutes is enough
   await db.update(stores).set({ waOwn: sql`${stores.waOwn} || ${JSON.stringify({ lastWebhookAt: new Date().toISOString() })}::jsonb` }).where(eq(stores.id, store.id));
 }
+
+/** Once at start: each store's own WhatsApp number health (quality, limit, can it send), in the logs. */
+export async function logOwnHealth() {
+  const list = await db.select({ id: stores.id, w: stores.waOwn }).from(stores).where(sql`${stores.waOwn}->>'connectedAt' is not null`);
+  for (const s of list) {
+    const token = unseal(s.w.token);
+    if (!token || !s.w.phoneNumberId) continue;
+    const n = await graph(`${s.w.phoneNumberId}?fields=display_phone_number,verified_name,quality_rating,messaging_limit_tier,status,name_status,throughput,account_mode`, token).catch((e) => ({ error: String(e) }));
+    console.log(`[wa-own] store ${s.id} number: ${JSON.stringify(n).slice(0, 500)}`);
+    if (s.w.wabaId) {
+      const w = await graph(`${s.w.wabaId}?fields=name,account_review_status,business_verification_status,health_status`, token).catch((e) => ({ error: String(e) }));
+      console.log(`[wa-own] store ${s.id} account: ${JSON.stringify(w).slice(0, 1500)}`);
+    }
+  }
+}

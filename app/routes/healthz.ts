@@ -26,7 +26,7 @@ export const loader = () => {
   void import("~/lib/old-store-move.server").then((m) => m.startOldStoreMove());
   void import("~/lib/delivery-issues.server").then((m) => m.startIssueWatcher());
   void import("~/lib/mail.server").then((m) => m.startMailWatcher()); // mail inbox: new mail every minute
-  setTimeout(() => void import("~/lib/inbox.server").then((m) => m.logWaHealth()).catch((e) => console.error("[whatsapp] health:", e instanceof Error ? e.message : e)), 25_000); // WhatsApp number health in the logs
+  setTimeout(() => void import("~/lib/inbox.server").then((m) => m.logWaHealth()).then(() => import("~/lib/wa-own.server")).then((m) => m.logOwnHealth()).catch((e) => console.error("[whatsapp] health:", e instanceof Error ? e.message : e)), 25_000); // WhatsApp number health in the logs
   void import("~/lib/meta.server").then((m) => m.startSpendSaver()); // Meta ad spend saved day by day
   void import("~/lib/wa-ai.server").then((m) => m.startIssueFollowups()); // product complaints: "3 working days" an hour after the photos were asked // delivery complaints: escalate after 30 working minutes // old website's orders → the store that handles them
   void import("~/lib/wai-calls.server").then((m) => m.startWaiCalls()); // Wai: follow-up reminders, no-reply returns, NDR / RTO messages, 4 pm check
