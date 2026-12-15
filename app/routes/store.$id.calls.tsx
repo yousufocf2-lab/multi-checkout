@@ -1,6 +1,7 @@
 // Order confirmation: the calling team's queue. Each caller gets new orders in turn (round-robin), calls the customer
 // and marks the order confirmed, follow-up or cancelled; fixes the address; adds notes. Teammates' work is visible
 // as numbers and customer names, never their customers' mobile numbers.
+import { storeForOrder } from "~/lib/served.server";
 import { setDeliverOn } from "~/lib/future-delivery.server";
 import type { ActionFunctionArgs, LoaderFunctionArgs } from "@remix-run/node";
 import { json } from "@remix-run/node";
@@ -133,32 +134,33 @@ export async function action({ request, params }: ActionFunctionArgs) {
     const ofdMe = await whoAmIOfd(viewer, store);
     const ofdManager = ofdMe === null && (await whoAmI(viewer, store)) === null && (await whoAmIAbandoned(viewer, store)) === null && can(viewer, "orders");
     if (ofdMe === null && !ofdManager) return json({ ok: null, error: "Not allowed" }, { status: 403 });
+    const ostore = await storeForOrder(store, id || String(fd.getAll("orderId")[0] ?? ""));
     const out = (r: { ok?: string; error?: string }) => json(r.error ? { ok: null, error: r.error } : { ok: r.ok ?? "Done", error: null });
     if (intent === "ofd-ready" || intent === "ofd-denied" || intent === "ofd-follow") {
       const mins = Number(fd.get("in")) || 60;
       const kind = intent === "ofd-ready" ? "ready" : intent === "ofd-denied" ? "denied" : "follow_up";
       const note = [String(fd.get("reason") ?? ""), String(fd.get("note") ?? "")].filter(Boolean).join(": ");
-      return out(await recordOfdCall(store, id, ofdMe, by, kind, { note, followUpAt: kind === "follow_up" ? (mins === -1 ? tomorrow10() : new Date(Date.now() + Math.min(mins, 2 * 1440) * 60_000)) : null }));
+      return out(await recordOfdCall(ostore, id, ofdMe, by, kind, { note, followUpAt: kind === "follow_up" ? (mins === -1 ? tomorrow10() : new Date(Date.now() + Math.min(mins, 2 * 1440) * 60_000)) : null }));
     }
     if (intent === "ofd-reattempt") {
       const ids = fd.getAll("orderId").map(String);
       if (ofdMe !== null) {
-        const mine = await db.select({ id: orders.id }).from(orders).where(and(eq(orders.storeId, store.id), eq(orders.ofdAssignedTo, ofdMe)));
+        const mine = await db.select({ id: orders.id }).from(orders).where(and(eq(orders.storeId, ostore.id), eq(orders.ofdAssignedTo, ofdMe)));
         const own = new Set(mine.map((m) => m.id));
         if (ids.some((x) => !own.has(x))) return out({ error: "Some of these are assigned to someone else." });
       }
-      const r = await reattemptOrders(store, ids, by);
+      const r = await reattemptOrders(ostore, ids, by);
       return out("error" in r ? { error: r.error } : { ok: r.ok });
     }
-    if (intent === "ofd-sync") return out(await syncOfdNow(store, ofdMe));
+    if (intent === "ofd-sync") return out(await syncOfdNow(ostore, ofdMe));
     if (intent === "ofd-ticket") {
-      const r = await createTicket(store, id, ofdMe, by, String(fd.get("note") ?? ""));
+      const r = await createTicket(ostore, id, ofdMe, by, String(fd.get("note") ?? ""));
       return "error" in r ? out({ error: r.error }) : json({ ok: r.ok, error: null, ticket: r.ticket });
     }
-    if (intent === "ofd-ticket-rewrite") return out(await rewriteExisting(store, Number(fd.get("ticketId"))));
+    if (intent === "ofd-ticket-rewrite") return out(await rewriteExisting(ostore, Number(fd.get("ticketId"))));
     if (intent === "ofd-ticket-raise" || intent === "ofd-ticket-solve" || intent === "ofd-ticket-reopen") {
       const act = intent === "ofd-ticket-raise" ? "raise" : intent === "ofd-ticket-solve" ? "solve" : "reopen";
-      return out(await updateTicket(store, Number(fd.get("ticketId")), by, act, String(fd.get("courierTicket") ?? "")));
+      return out(await updateTicket(ostore, Number(fd.get("ticketId")), by, act, String(fd.get("courierTicket") ?? "")));
     }
     if (intent === "ofd-reassign") {
       if (!ofdManager) return out({ error: "Only the owner or a manager can reassign." });
@@ -199,22 +201,24 @@ export async function action({ request, params }: ActionFunctionArgs) {
   const me = await whoAmI(viewer, store);
   const manager = me === null && (await whoAmIAbandoned(viewer, store)) === null && can(viewer, "orders");
   if (me === null && !manager) return json({ ok: null, error: "Not allowed" }, { status: 403 });
+  // An order of a store this team serves (e.g. A One Market): act on it in its own store
+  const ostore = await storeForOrder(store, id);
   const mine = async () => {
-    const [o] = await db.select().from(orders).where(and(eq(orders.id, id), eq(orders.storeId, store.id))).limit(1);
+    const [o] = await db.select().from(orders).where(and(eq(orders.id, id), eq(orders.storeId, ostore.id))).limit(1);
     if (!o) return null;
     if (me != null && o.assignedTo !== me) return null;
     return o;
   };
   if (intent === "skip" && me !== null) {
     const ids = [...new Set(fd.getAll("skipId").map(String))].slice(0, 300);
-    const count = ids.length ? await skipOrders(store.id, me, by, ids) : 0;
+    const count = ids.length ? await skipOrders(ostore.id, me, by, ids) : 0;
     void count; // recorded for the owner only; the caller just moves on
     return json({ ok: null, error: null });
   }
   if (intent === "dial" || intent === "copy-number" || (intent === "call-info" && manager)) {
     try {
       if (intent === "call-info") {
-        const info = await providerCallInfo(store.id, Number(fd.get("eventId")));
+        const info = await providerCallInfo(ostore.id, Number(fd.get("eventId")));
         return json({ ok: null, error: null, info });
       }
       const order = await mine();
@@ -222,31 +226,31 @@ export async function action({ request, params }: ActionFunctionArgs) {
       const phone = order.customer.phone;
       if (!/^\d{10}$/.test(phone)) return json({ ok: null, error: "No valid customer number." }, { status: 400 });
       if (intent === "copy-number") {
-        await recordAttempt(store.id, order.id, me, by); // every copy of the number is one call attempt
+        await recordAttempt(ostore.id, order.id, me, by); // every copy of the number is one call attempt
         return json({ ok: null, error: null, phone });
       }
-      const provider = callerProvider(store.id);
+      const provider = callerProvider(store.id); // the team's own calling line
       if (!provider) return json({ ok: null, error: "Use Copy number to call manually." }, { status: 400 });
-      const call = await startOrderCall(store.id, order.id, phone, me, by, provider);
+      const call = await startOrderCall(ostore.id, order.id, phone, me, by, provider);
       return json({ ok: "Call sent to the provider.", error: null, ...call });
     } catch (error) {
       return json({ ok: null, error: error instanceof Error ? error.message : "Could not load call data." }, { status: 400 });
     }
   }
   if (intent === "no_answer") {
-    const r = await noAnswer(store, id, me, by, String(fd.get("reason") ?? ""));
+    const r = await noAnswer(ostore, id, me, by, String(fd.get("reason") ?? ""));
     return json("error" in r ? { ok: null, error: r.error } : { ok: r.ok, error: null });
   }
   // A caller asks Wai what to tell the customer (same rules and training as Wai on WhatsApp)
   if (intent === "ask-wai") {
     const q = String(fd.get("q") ?? "").trim().slice(0, 600);
     if (!q) return json({ ok: null, error: "Type the customer's question." });
-    const r = await previewWaAi(store, [{ role: "user", text: q }]);
+    const r = await previewWaAi(ostore, [{ role: "user", text: q }]);
     return json("error" in r ? { ok: null, error: r.error ?? "Wai couldn't answer." } : { ok: null, error: null, answer: r.text });
   }
   if (intent === "confirmed" || intent === "follow_up" || intent === "cancelled") {
     const mins = Number(fd.get("in")) || 60;
-    const r = await recordCall(store, id, me, by, {
+    const r = await recordCall(ostore, id, me, by, {
       kind: intent, note: String(fd.get("note") ?? ""), reason: String(fd.get("reason") ?? ""),
       followUpAt: intent === "follow_up" ? (mins === -1 ? tomorrow10() : new Date(Date.now() + Math.min(mins, 7 * 1440) * 60_000)) : null,
     });
@@ -255,7 +259,7 @@ export async function action({ request, params }: ActionFunctionArgs) {
   if (intent === "address") {
     const o = await mine();
     if (!o) return json({ ok: null, error: "This order is assigned to someone else." });
-    const r = await updateOrderAddress(store, o, { ...readAddress(fd), phone: o.customer.phone, email: o.customer.email }, by);
+    const r = await updateOrderAddress(ostore, o, { ...readAddress(fd), phone: o.customer.phone, email: o.customer.email }, by);
     return json("error" in r ? { ok: null, error: r.error } : { ok: r.ok, error: null });
   }
   if (intent === "deliver-on") {
@@ -265,7 +269,7 @@ export async function action({ request, params }: ActionFunctionArgs) {
     return json("error" in r ? { ok: null, error: r.error } : { ok: r.ok, error: null });
   }
   if (intent === "product-search") {
-    try { return json({ ok: null, error: null, products: await searchDraftProducts(store, String(fd.get("q") ?? "").slice(0, 80)) }); }
+    try { return json({ ok: null, error: null, products: await searchDraftProducts(ostore, String(fd.get("q") ?? "").slice(0, 80)) }); }
     catch (e) { return json({ ok: null, error: e instanceof Error ? e.message : "Search failed", products: [] }); }
   }
   if (intent === "items") {

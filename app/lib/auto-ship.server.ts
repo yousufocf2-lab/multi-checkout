@@ -116,9 +116,17 @@ export async function runAutoShip() {
   // Every account a store books with, in its chosen order: when one fails, the next one tries
   const perStore = new Map<number, CourierAccount[]>();
   for (const a of accs) perStore.set(a.storeId, [...(perStore.get(a.storeId) ?? []), a]);
+  // A store served by another store's team (e.g. A One Market) ships on the host's couriers, by the host's rule
+  const { serveLinks } = await import("./served.server");
+  const ruleFrom = new Map<number, number>();
+  for (const l of await serveLinks()) {
+    const hostCouriers = perStore.get(l.host);
+    if (hostCouriers?.length) { perStore.set(l.client, hostCouriers); ruleFrom.set(l.client, l.host); }
+  }
   for (const [storeId, couriers] of perStore) {
     const [store] = await db.select().from(stores).where(and(eq(stores.id, storeId), eq(stores.active, true))).limit(1);
-    if (!store || shipRuleOf(store).mode === "off") continue; // the store ships by hand from the Orders page
+    const ruleStore = ruleFrom.has(storeId) ? (await db.select().from(stores).where(eq(stores.id, ruleFrom.get(storeId)!)).limit(1))[0] : store;
+    if (!store || !ruleStore || shipRuleOf(ruleStore).mode === "off") continue; // the store ships by hand from the Orders page
     // Only orders the rule already clears, oldest first. (Before, the first 50 open orders were read in no order:
     // a store with many orders still waiting for a call could leave confirmed orders outside those 50 for hours.)
     const list = await db.select().from(orders).where(and(
@@ -128,10 +136,10 @@ export async function runAutoShip() {
       lt(orders.createdAt, new Date(Date.now() - WAIT_MS)),
       // Future-delivery orders only once their ship day can have come (longest delivery time is 10 days + 1)
       or(isNull(orders.deliverOn), sql`${orders.deliverOn} <= (now() at time zone 'Asia/Kolkata')::date + 11`),
-      cleared(shipRuleOf(store)),
+      cleared(shipRuleOf(ruleStore)),
     )).orderBy(asc(orders.createdAt)).limit(50);
     for (const o of list) {
-      if (!readyToBook(store, o)) continue;
+      if (!readyToBook(ruleStore, o)) continue;
       await bookWithCouriers(store, o, couriers);
     }
   }
@@ -181,13 +189,17 @@ async function bookWithCouriers(store: Store, o: Order, couriers: CourierAccount
  */
 export async function shipNowIfReady(storeId: number, orderId: string) {
   const [store] = await db.select().from(stores).where(and(eq(stores.id, storeId), eq(stores.active, true))).limit(1);
-  if (!store || shipRuleOf(store).mode === "off") return;
+  // Served by another store's team: its couriers and its shipping rule
+  const { hostLinkOf } = await import("./served.server");
+  const link = store ? await hostLinkOf(store.id) : null;
+  const ruleStore = link ? (await db.select().from(stores).where(eq(stores.id, link.host)).limit(1))[0] : store;
+  if (!store || !ruleStore || shipRuleOf(ruleStore).mode === "off") return;
   const [o] = await db.select().from(orders).where(and(eq(orders.id, orderId), eq(orders.storeId, store.id))).limit(1);
   if (!o || !["paid", "cod_placed"].includes(o.status) || !o.shopifyOrderId?.startsWith("gp:") || o.awb || o.courierRef) return;
   if (o.shipBookAt && o.shipBookAt.getTime() > Date.now() - RETRY_MS) return; // being booked or waiting to retry
-  if (shipsNothing(o) || heldForLater(o) || !shipTimeReached(shipRuleOf(store)) || !ruleAllows(shipRuleOf(store), o)) return; // confirmed orders don't wait the 10 minutes (but do wait for the store's shipping time)
+  if (shipsNothing(o) || heldForLater(o) || !shipTimeReached(shipRuleOf(ruleStore)) || !ruleAllows(shipRuleOf(ruleStore), o)) return; // confirmed orders don't wait the 10 minutes (but do wait for the store's shipping time)
   if (o.standInFor && o.callStatus !== "confirmed" && o.confirmStatus !== "confirmed") return;
-  const couriers = (await db.select().from(courierAccounts).where(and(eq(courierAccounts.storeId, store.id), inArray(courierAccounts.courier, BOOKS), eq(courierAccounts.status, "connected"), eq(courierAccounts.autoShip, true)))
+  const couriers = (await db.select().from(courierAccounts).where(and(eq(courierAccounts.storeId, ruleStore.id), inArray(courierAccounts.courier, BOOKS), eq(courierAccounts.status, "connected"), eq(courierAccounts.autoShip, true)))
     .orderBy(asc(courierAccounts.priority), asc(courierAccounts.createdAt)))
     .filter(bookable);
   if (!couriers.length) return;

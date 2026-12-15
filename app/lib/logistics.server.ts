@@ -16,11 +16,15 @@ export async function courierAccountsFor(storeId: number) {
 }
 
 /** The account an order was booked with (or, for older orders, the store's first account of that courier). */
-export async function accountForOrder(storeId: number, o: { courier: string | null; courierAccountId?: number | null }) {
+export async function accountForOrder(storeIdIn: number, o: { courier: string | null; courierAccountId?: number | null }) {
+  // A store served by another store's team ships on that store's courier accounts (Special logic → serve a store)
+  const { shippingStoreOf } = await import("./served.server");
+  const host = await shippingStoreOf(storeIdIn);
   if (o.courierAccountId) {
-    const [a] = await db.select().from(courierAccounts).where(and(eq(courierAccounts.id, o.courierAccountId), eq(courierAccounts.storeId, storeId))).limit(1);
+    const [a] = await db.select().from(courierAccounts).where(and(eq(courierAccounts.id, o.courierAccountId), inArray(courierAccounts.storeId, [storeIdIn, host]))).limit(1);
     if (a) return a;
   }
+  const storeId = host;
   if (!o.courier) return null;
   const [a] = await db.select().from(courierAccounts).where(and(eq(courierAccounts.storeId, storeId), eq(courierAccounts.courier, o.courier)))
     .orderBy(asc(courierAccounts.priority), asc(courierAccounts.createdAt)).limit(1);
@@ -221,7 +225,9 @@ async function deliveryFields(o: Watch, r: TrackResult, now: Date): Promise<Part
 
 /** Links AWBs from Shopify fulfillments, then refreshes statuses from each courier (Shopify as the fallback). */
 export async function syncStoreShipments(store: Store, opts: { force?: boolean } = {}) {
-  const accounts = (await courierAccountsFor(store.id)).filter((a) => a.status === "connected" || opts.force);
+  // A store served by another store's team tracks on that store's courier accounts
+  const { shippingStoreOf } = await import("./served.server");
+  const accounts = (await courierAccountsFor(await shippingStoreOf(store.id))).filter((a) => a.status === "connected" || opts.force);
   if (!accounts.length) return { linked: 0, updated: 0 };
   const shopify = storeConnected(store); // Shopify or WooCommerce
   const since = new Date(Date.now() - LOOKBACK_DAYS * 86400_000);
@@ -380,15 +386,17 @@ export async function syncOrdersNow(store: Store, orderIds: string[]): Promise<{
 /** Status updates pushed by a courier (Shipnex). Matches by AWB, or by order reference to link a new AWB. */
 export async function applyPushedStatuses(storeId: number, courier: string, items: { awb: string; status: string; ref?: string; at?: string }[]) {
   let matched = 0, changed = 0;
+  // Pushes to this account also cover the stores it ships for (Special logic → serve a store)
+  const scope = await (await import("./served.server")).servedIds(storeId);
   for (const it of items.slice(0, 500)) {
     const awb = it.awb.trim().slice(0, 40);
     if (!awb || !it.status) continue;
     let [o] = await db.select({ id: orders.id, awb: orders.awb, courier: orders.courier, gid: orders.shopifyOrderId, shipStatus: orders.shipStatus }).from(orders)
-      .where(and(eq(orders.storeId, storeId), eq(orders.awb, awb))).limit(1);
+      .where(and(inArray(orders.storeId, scope), eq(orders.awb, awb))).limit(1);
     if (!o && it.ref) {
       const ref = it.ref.trim().replace(/^#/, "");
       [o] = await db.select({ id: orders.id, awb: orders.awb, courier: orders.courier, gid: orders.shopifyOrderId, shipStatus: orders.shipStatus }).from(orders)
-        .where(and(eq(orders.storeId, storeId), or(eq(orders.id, ref), eq(orders.shopifyOrderName, `#${ref}`), eq(orders.shopifyOrderName, ref)))).limit(1);
+        .where(and(inArray(orders.storeId, scope), or(eq(orders.id, ref), eq(orders.shopifyOrderName, `#${ref}`), eq(orders.shopifyOrderName, ref)))).limit(1);
       if (o) await db.update(orders).set({ awb, courier }).where(eq(orders.id, o.id));
     }
     if (!o) continue;
@@ -563,7 +571,10 @@ async function ndrAudit() {
 async function syncAll() {
   const rows = await db.selectDistinct({ storeId: courierAccounts.storeId }).from(courierAccounts).where(eq(courierAccounts.status, "connected"));
   if (!rows.length) return;
-  const list = await db.select().from(stores).where(and(inArray(stores.id, rows.map((r) => r.storeId)), eq(stores.active, true)));
+  const { serveLinks } = await import("./served.server");
+  const ids = new Set(rows.map((r) => r.storeId));
+  for (const l of await serveLinks()) if (ids.has(l.host)) ids.add(l.client); // served stores ship on their host's couriers
+  const list = await db.select().from(stores).where(and(inArray(stores.id, [...ids]), eq(stores.active, true)));
   for (const s of list) await syncStoreShipments(s).catch(() => {});
 }
 

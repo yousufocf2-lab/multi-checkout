@@ -1,5 +1,6 @@
 // Order confirmation → All stores: a caller's orders from every store they call for, in one list.
 // Each order keeps its store's name; every action (call, confirm, address, items…) runs on that order's own store.
+import { hostLinkOf } from "~/lib/served.server";
 import type { ActionFunctionArgs, LoaderFunctionArgs, MetaFunction } from "@remix-run/node";
 import { json, redirect } from "@remix-run/node";
 import { useLoaderData } from "@remix-run/react";
@@ -93,6 +94,12 @@ export async function action({ request, context }: ActionFunctionArgs) {
   const storeOf = new Map<string, number>();
   if (orderIds.length) {
     for (const r of await db.select({ id: orders.id, storeId: orders.storeId }).from(orders).where(inArray(orders.id, orderIds))) storeOf.set(r.id, r.storeId);
+    // An order of a store this team serves (e.g. A One Market) is worked from the host store's board
+    for (const [id, sid] of storeOf) {
+      if (allowed.has(sid)) continue;
+      const link = await hostLinkOf(sid);
+      if (link && allowed.has(link.host)) storeOf.set(id, link.host);
+    }
   }
   const eventId = Number(fd.get("eventId"));
   let eventStore: number | null = null;

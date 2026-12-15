@@ -1,6 +1,7 @@
 // Delivery-day calling. When a parcel goes out for delivery, a team member with the "ofd_calls" permission gets it
 // (round-robin) and calls the customer: Ready (will take it), Follow-up (call again) or Denied. Every new delivery
 // attempt (2nd, 3rd…) comes back to them. Failed deliveries (NDR) can be sent for a re-attempt through the courier API.
+import { servedIds, tagsFor } from "./served.server";
 import { and, asc, desc, eq, gte, inArray, isNotNull, isNull, lt, notInArray, or, sql } from "drizzle-orm";
 import { db, ofdCallEvents, orders, stores, teamMembers, type OrderEvent, type Store } from "~/db.server";
 import { accountForOrder, syncOrdersNow } from "./logistics.server";
@@ -22,8 +23,9 @@ export async function assignOfd(store: Store) {
   const team = await ofdCallersFor(store);
   if (!team.length) return 0;
   const ids = team.map((m) => m.id);
+  const served = await servedIds(store.id); // and the stores this team serves (e.g. A One Market)
   const waiting = await db.select({ id: orders.id, name: orders.shopifyOrderName, customer: orders.customer, total: orders.total, paymentMethod: orders.paymentMethod, items: orders.items, ship: orders.shipStatus, ofdAt: orders.ofdAt }).from(orders).where(and(
-    eq(orders.storeId, store.id), inArray(orders.shipStatus, ["out_for_delivery", "ndr"]),
+    inArray(orders.storeId, served), inArray(orders.shipStatus, ["out_for_delivery", "ndr"]),
     gte(orders.ofdAt, new Date(Date.now() - WINDOW_DAYS * 86400_000)),
     or(isNull(orders.ofdAssignedTo), notInArray(orders.ofdAssignedTo, ids)),
   )).orderBy(asc(orders.ofdAt)).limit(1000);
@@ -73,13 +75,15 @@ export async function ofdBoard(store: Store, me: number | null, tab: OfdTab, fro
   await assignOfd(store);
   const team = await ofdCallersFor(store);
   const nameOf = new Map(team.map((t) => [t.id, t.name]));
+  const served = await servedIds(store.id);
+  const tags = await tagsFor(store.id);
   const base = and(
-    eq(orders.storeId, store.id), isNotNull(orders.ofdAt),
+    inArray(orders.storeId, served), isNotNull(orders.ofdAt),
     me == null ? undefined : eq(orders.ofdAssignedTo, me),
     from ? gte(orders.ofdAt, from) : undefined, to ? lt(orders.ofdAt, to) : undefined,
   );
   // Live queue (to call / follow-up / NDR): every open parcel, whatever the date filter
-  const live = and(eq(orders.storeId, store.id), me == null ? undefined : eq(orders.ofdAssignedTo, me), inArray(orders.shipStatus, ["out_for_delivery", "ndr"]),
+  const live = and(inArray(orders.storeId, served), me == null ? undefined : eq(orders.ofdAssignedTo, me), inArray(orders.shipStatus, ["out_for_delivery", "ndr"]),
     gte(orders.ofdAt, new Date(Date.now() - 30 * 86400_000)));
   const term = query.replace(/[\\%_]/g, "\\$&");
   const digits = query.replace(/\D/g, "");
@@ -105,11 +109,11 @@ export async function ofdBoard(store: Store, me: number | null, tab: OfdTab, fro
     advance: orders.advance, amountPaid: orders.amountPaid, awb: orders.awb, courier: orders.courier, ship: orders.shipStatus, raw: orders.shipStatusRaw,
     attempts: orders.ofdAttempts, ofdAt: orders.ofdAt, ndrReason: orders.ndrReason, ndrAt: orders.ndrAt, reattemptAt: orders.reattemptAt,
     call: orders.ofdCallStatus, callAt: orders.ofdCallAt, callBy: orders.ofdCallBy, followUpAt: orders.ofdFollowUpAt, assignedTo: orders.ofdAssignedTo,
-    timeline: orders.timeline, tab: bucket, wa: orders.waAlerts,
+    timeline: orders.timeline, tab: bucket, wa: orders.waAlerts, storeId: orders.storeId,
     // the caller's own note on their last follow-up ("call after 5, at work")
     followNote: sql<string | null>`(select e.note from ofd_call_events e where e.order_id = "orders"."id" and e.outcome = 'follow_up' order by e.created_at desc limit 1)`,
   // Searching: every parcel of theirs that went out for delivery, whatever the tab or dates
-  }).from(orders).where(match ? and(eq(orders.storeId, store.id), isNotNull(orders.ofdAt), me == null ? undefined : eq(orders.ofdAssignedTo, me), match) : scopeFor(tab))
+  }).from(orders).where(match ? and(inArray(orders.storeId, served), isNotNull(orders.ofdAt), me == null ? undefined : eq(orders.ofdAssignedTo, me), match) : scopeFor(tab))
     // Fresh parcels (1st attempt) first, then 2nd, 3rd… attempts
     .orderBy(asc(orders.ofdAttempts), tab === "follow_up" ? sql`${orders.ofdFollowUpAt} asc nulls last` : desc(orders.ofdAt), desc(orders.id)).limit(200);
 
@@ -118,7 +122,7 @@ export async function ofdBoard(store: Store, me: number | null, tab: OfdTab, fro
     me, counts, stats,
     team: team.map((t) => ({ ...t, you: t.id === me })),
     items: rows.map((r) => ({
-      id: r.id, name: r.name ?? `#${r.id.slice(-6).toUpperCase()}`,
+      id: r.id, name: r.name ?? `#${r.id.slice(-6).toUpperCase()}`, client: tags.get(r.storeId) ?? null,
       customer: { name: `${r.customer.firstName ?? ""} ${r.customer.lastName ?? ""}`.trim(), phone: r.customer.phone, city: r.customer.city, pincode: r.customer.pincode, address: [r.customer.address1, r.customer.address2].filter(Boolean).join(", "), state: r.customer.state },
       items: r.items.map((l) => `${l.title}${l.quantity > 1 ? ` × ${l.quantity}` : ""}`),
       method: r.method, total: r.total, toCollect: r.method === "cod" ? r.total : r.method === "partial" ? r.total - (r.amountPaid ?? r.advance ?? 0) : 0,
@@ -196,7 +200,7 @@ export async function recordOfdCall(store: Store, orderId: string, me: number | 
 export async function reassignOfd(store: Store, orderId: string, memberId: number) {
   const team = await ofdCallersFor(store);
   if (!team.some((t) => t.id === memberId)) return { error: "Choose someone from the delivery calling team." };
-  await db.update(orders).set({ ofdAssignedTo: memberId }).where(and(eq(orders.id, orderId), eq(orders.storeId, store.id)));
+  await db.update(orders).set({ ofdAssignedTo: memberId }).where(and(eq(orders.id, orderId), inArray(orders.storeId, await servedIds(store.id))));
   return { ok: "Reassigned." };
 }
 

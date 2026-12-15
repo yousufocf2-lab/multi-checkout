@@ -157,6 +157,11 @@ export async function pnl(store: Store, range: Range, opts: { all?: boolean; exc
     }
   }
   const incentivePaise = [...inc.values()].reduce((a, x) => a + x.paise, 0);
+  // Worked by another store's team (Special logic → serve a store): that team's pay per shipped order, and a fee per shipment
+  const { hostLinkOf, servedTeamPay } = await import("./served.server");
+  const serveLink = await hostLinkOf(store.id);
+  const servedPay = serveLink ? await servedTeamPay(store, range.since, range.until).catch((e) => { console.error("[pnl] served team pay", e); return null; }) : null;
+  const shipFee = serveLink?.shipFeePaise ?? 0;
   // Who it is: each member's pay for the range, the part on this store (split across the stores they work on) and incentive
   const teamPay = team.book ? team.list.map((m) => {
     const full = salaryFor(team.book!, m.id, range.since, range.until);
@@ -194,13 +199,16 @@ export async function pnl(store: Store, range: Range, opts: { all?: boolean; exc
   const packTotal = Math.round(shipped.reduce((a, o) => a + packOfOrder(o.id), 0));
   const pack = { total: packTotal, fresh: [...perSet.values()].reduce((a, p) => a + p.fresh, 0), repacks: [...perSet.values()].reduce((a, p) => a + p.repacks, 0) };
   const packEach = n ? pack.total / n : 0;
-  const adsEach = n ? adsPaise / n : 0, salaryEach = n ? (salaryPaise + incentivePaise) / n : 0;
+  const servedPaise = servedPay?.paise ?? 0;
+  const adsEach = n ? adsPaise / n : 0, salaryEach = n ? (salaryPaise + servedPaise + incentivePaise) / n : 0;
   let revenue = 0, shipping = 0, rtoLoss = 0, delivered = 0, rto = 0, missing = 0, productPaise = 0, noCost = 0;
   const list = shipped.map((o) => {
     const isRto = RTO.has(o.ship ?? "");
     const isDel = o.ship === "delivered";
     const value = isDel ? (o.method === "prepaid" ? (o.amountPaid ?? o.total) : o.total) : 0; // COD: cash at the door + any advance paid online
-    const ship = isRto ? o.rtoCost : o.shipCost;
+    const base = isRto ? o.rtoCost : o.shipCost;
+    // Served store: the fee on the shipment, and again on the way back for an RTO
+    const ship = base == null ? null : base + (shipFee ? (isRto ? 2 * shipFee : shipFee) : 0);
     // Product cost only once it's delivered (RTO stock comes back), at the cost on the order's date
     const sx = stock?.per.get(o.id);
     const pc = !isDel ? { paise: 0, missing: 0 } : sx && sx.product != null ? { paise: sx.product, missing: 0 } : orderProductCost(o.items, istDay(o.createdAt), cost);
@@ -221,11 +229,13 @@ export async function pnl(store: Store, range: Range, opts: { all?: boolean; exc
   }).sort((a, b) => (b.at ?? "").localeCompare(a.at ?? ""));
   const stockLoss = stock?.loss ?? 0;
   productPaise += stockLoss;
-  const costs = adsPaise + shipping + pack.total + salaryPaise + incentivePaise + productPaise + gp.total;
+  const costs = adsPaise + shipping + pack.total + salaryPaise + servedPaise + incentivePaise + productPaise + gp.total;
+  // The serving team shows as one team-pay line (salaries: what this store pays for team work)
+  if (servedPay) teamPay.push({ name: `${servedPay.host} team (per shipped order)`, full: servedPaise, stores: 1, salary: servedPaise, incentive: 0, hasIncentive: false, note: servedPay.note });
   const nameOf = new Map(team.list.map((m) => [m.id, m.name]));
   return {
     shipped: n, delivered, rto, inTransit: n - delivered - rto, days,
-    revenue, ads: adsPaise, shipping, rtoLoss, growpefy: gp, packing: pack.total, salaries: salaryPaise, incentives: incentivePaise, product: productPaise, profit: revenue - costs, teamPay,
+    revenue, ads: adsPaise, shipping, rtoLoss, growpefy: gp, packing: pack.total, salaries: salaryPaise + servedPaise, incentives: incentivePaise, product: productPaise, profit: revenue - costs, teamPay,
     stockLoss, stockLossPieces: stock?.lossPieces ?? 0,
     perShipped: { ads: Math.round(adsEach), salary: Math.round(salaryEach), packing: Math.round(packEach), shipping: n ? Math.round(shipping / n) : 0 },
     pack: { ...pack, sets },

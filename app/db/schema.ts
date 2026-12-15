@@ -1317,7 +1317,9 @@ export type WaiCall = {
 };
 export type OrderRevive = { at: string; status: "open" | "restored" | "closed"; memberId: number | null; convId: number; message: string; doneAt?: string; doneBy?: string };
 export type InboxRules = { hideDelivered?: number[]; stopWaiDelivered?: number[]; waiRules?: { text: string; storeIds: number[] } };
-export type SpecialLogic = { storeConnect?: { groups?: StoreConnectGroup[] }; orderRoute?: OrderRoute; orderRoutes?: OrderRoute[]; inboxRules?: InboxRules };
+/** A client store worked by a host store's team and shipped on its courier (Special logic → serve a store). */
+export type ServeLink = { on: boolean; client: number; host: number; tag: string; shipFeePaise: number };
+export type SpecialLogic = { storeConnect?: { groups?: StoreConnectGroup[] }; orderRoute?: OrderRoute; orderRoutes?: OrderRoute[]; inboxRules?: InboxRules; served?: ServeLink[] };
 
 /** One row (id = 1): default rate card, our business details for invoices, our PayU account for recharges. */
 export const platformSettings = pgTable("platform_settings", {

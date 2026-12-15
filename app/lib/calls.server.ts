@@ -1,5 +1,6 @@
 // Calling team: employees who phone customers to confirm orders. New orders are shared out round-robin;
 // each caller sees full details (with the mobile number) only for their own orders, and a summary of teammates' work.
+import { servedIds, tagsFor } from "./served.server";
 import { recordOrderForCod } from "./cod.server";
 import { riskFor } from "./risk.server";
 import { OUTSOURCE_TAG } from "./order-route";
@@ -62,10 +63,12 @@ export async function assignCalls(store: Store) {
   if (!team.length) return 0;
   const ids = team.map((m) => m.id);
   const limited = team.some((m) => m.products.length);
+  // This team also calls the orders of stores it serves (e.g. A One Market)
+  const served = await servedIds(store.id);
   // Every order of the last 14 days gets a caller, also ones already shipped or prepaid, so the team sees all of them
   const rows = await db.select({ id: orders.id, assignedTo: orders.assignedTo, callStatus: orders.callStatus, callBy: orders.callBy, items: orders.items, createdAt: orders.createdAt,
     name: orders.shopifyOrderName, customer: orders.customer, total: orders.total, paymentMethod: orders.paymentMethod, awb: orders.awb }).from(orders)
-    .where(and(eq(orders.storeId, store.id), inArray(orders.status, ["paid", "cod_placed"]), gte(orders.createdAt, new Date(Date.now() - WINDOW_DAYS * 86400_000))))
+    .where(and(inArray(orders.storeId, served), inArray(orders.status, ["paid", "cod_placed"]), gte(orders.createdAt, new Date(Date.now() - WINDOW_DAYS * 86400_000))))
     .orderBy(asc(orders.createdAt)).limit(1000);
   const limitedIds = new Set(team.filter((m) => m.products.length).map((m) => m.id));
   const drop: string[] = [];
@@ -84,7 +87,7 @@ export async function assignCalls(store: Store) {
     const wrong = limited && o.assignedTo != null && !pool.some((m) => m.id === o.assignedTo) && (o.callStatus == null || o.callStatus === "follow_up");
     return free || wrong ? [{ id: o.id, pool, o }] : [];
   });
-  if (drop.length) await db.update(orders).set({ assignedTo: null, assignedAt: null }).where(and(eq(orders.storeId, store.id), inArray(orders.id, drop)));
+  if (drop.length) await db.update(orders).set({ assignedTo: null, assignedAt: null }).where(and(inArray(orders.storeId, served), inArray(orders.id, drop)));
   if (!waiting.length) return drop.length;
   let rr = store.callRr ?? 0;
   for (const o of waiting) {
@@ -129,6 +132,8 @@ const bucket = sql<CallTab>`case
 export async function callBoard(store: Store, me: number | null, tab: CallTab, since: string, until: string, query = "", requestedPage = 1) {
   await assignCalls(store);
   const team = await callersFor(store);
+  const served = await servedIds(store.id);
+  const tags = await tagsFor(store.id); // client store → badge ("A1")
   const dayStart = istStart().toISOString();
   const from = new Date(`${since}T00:00:00+05:30`);
   const to = new Date(new Date(`${until}T00:00:00+05:30`).getTime() + 86400_000);
@@ -144,7 +149,7 @@ export async function callBoard(store: Store, me: number | null, tab: CallTab, s
     else ${orders.createdAt} end)`;
   const inRange = (at: SQL) => sql`(${at} >= ${from.toISOString()}::timestamptz and ${at} < ${to.toISOString()}::timestamptz)`;
   const mine = and(
-    eq(orders.storeId, store.id),
+    inArray(orders.storeId, served),
     me == null ? undefined : eq(orders.assignedTo, me), // owner / managers: every order of the store
     inArray(orders.status, ["paid", "cod_placed", "cancelled"]),
   );
@@ -154,7 +159,7 @@ export async function callBoard(store: Store, me: number | null, tab: CallTab, s
     total: orders.total, subtotal: orders.subtotal, shipping: orders.shipping, advance: orders.advance, amountPaid: orders.amountPaid, items: orders.items, customer: orders.customer, confirmStatus: orders.confirmStatus,
     callStatus: orders.callStatus, followUpAt: orders.followUpAt, staffNote: orders.staffNote, customerNote: orders.customerNote, deliverOn: orders.deliverOn,
     callAt: orders.callAt, callBy: orders.callBy, assignedTo: orders.assignedTo, timeline: orders.timeline, awb: orders.awb, courier: orders.courier, shipStatus: orders.shipStatus,
-    callBrief: orders.callBrief, waiCall: orders.waiCall,
+    callBrief: orders.callBrief, waiCall: orders.waiCall, storeId: orders.storeId,
   };
   const term = query.replace(/[\\%_]/g, "\\$&");
   const mobile = query.replace(/\D/g, "").replace(/^(91|0)(?=\d{10}$)/, "");
@@ -191,7 +196,7 @@ export async function callBoard(store: Store, me: number | null, tab: CallTab, s
     follow: sql<number>`count(*) filter (where ${bucket} = 'follow_up' and ${orders.status} in ('paid','cod_placed'))::int`,
     confirmed: sql<number>`count(*) filter (where ${orders.callStatus} = 'confirmed' and ${orders.callAt} >= ${dayStart}::timestamptz)::int`,
     cancelled: sql<number>`count(*) filter (where ${orders.callStatus} = 'cancelled' and ${orders.callAt} >= ${dayStart}::timestamptz)::int`,
-  }).from(orders).where(and(eq(orders.storeId, store.id), inArray(orders.assignedTo, team.length ? team.map((t) => t.id) : [-1]),
+  }).from(orders).where(and(inArray(orders.storeId, served), inArray(orders.assignedTo, team.length ? team.map((t) => t.id) : [-1]),
     gte(orders.createdAt, new Date(Date.now() - 60 * 86400_000)))).groupBy(orders.assignedTo);
   const byM = new Map(stats.map((r) => [r.m, r]));
 
@@ -201,10 +206,11 @@ export async function callBoard(store: Store, me: number | null, tab: CallTab, s
   // Their earlier cancelled orders (why), for the note
   const phones = [...new Set(list.map((o) => String(o.customer?.phone ?? "").replace(/\D/g, "").slice(-10)).filter((p) => p.length === 10))];
   const before = phones.length ? await db.select({ phone: sql<string>`right(regexp_replace(coalesce(${orders.customer}->>'phone', ''), '\D', '', 'g'), 10)`, id: orders.id, name: orders.shopifyOrderName, reason: orders.cancelReason, at: orders.createdAt })
-    .from(orders).where(and(eq(orders.storeId, store.id), eq(orders.status, "cancelled"), sql`right(regexp_replace(coalesce(${orders.customer}->>'phone', ''), '\D', '', 'g'), 10) in (${sql.join(phones.map((p) => sql`${p}`), sql`, `)})`)).limit(200) : [];
+    .from(orders).where(and(inArray(orders.storeId, served), eq(orders.status, "cancelled"), sql`right(regexp_replace(coalesce(${orders.customer}->>'phone', ''), '\D', '', 'g'), 10) in (${sql.join(phones.map((p) => sql`${p}`), sql`, `)})`)).limit(200) : [];
   // Network risk: this mobile number's returns on every store, and the courier's record on this pincode / hub
   const risks = await riskFor(store.id, list.map((o) => ({ id: o.id, phone: o.customer.phone, pin: o.customer.pincode, courier: o.courier }))).catch(() => new Map());
-  const full = (o: Mine & { tab: CallTab }) => ({
+  const full = (o: Mine & { tab: CallTab; storeId: number }) => ({
+    client: tags.get(o.storeId) ?? null, // an order of a store this team serves
     risk: risks.get(o.id) ?? null,
     id: o.id, name: o.shopifyOrderName ?? `#${o.id.slice(-6).toUpperCase()}`, at: o.createdAt.toISOString(), method: o.paymentMethod, status: o.status,
     outsource: (o.manualTags ?? []).includes(OUTSOURCE_TAG) ? "Outsource" : (o.manualTags ?? []).find((t) => /^old store/i.test(t)) ?? null,
@@ -236,7 +242,7 @@ export async function teammateOrders(store: Store, memberId: number, hidePhones:
   const rows = await db.select({
     id: orders.id, name: orders.shopifyOrderName, at: orders.createdAt, method: orders.paymentMethod, total: orders.total, customer: orders.customer,
     call: orders.callStatus, followUpAt: orders.followUpAt, callAt: orders.callAt,
-  }).from(orders).where(and(eq(orders.storeId, store.id), eq(orders.assignedTo, memberId), gte(orders.createdAt, new Date(Date.now() - WINDOW_DAYS * 86400_000))))
+  }).from(orders).where(and(inArray(orders.storeId, await servedIds(store.id)), eq(orders.assignedTo, memberId), gte(orders.createdAt, new Date(Date.now() - WINDOW_DAYS * 86400_000))))
     .orderBy(desc(orders.createdAt)).limit(150);
   return rows.map((r) => ({
     id: r.id, name: r.name ?? `#${r.id.slice(-6).toUpperCase()}`, at: r.at.toISOString(), method: r.method, total: r.total,
@@ -294,7 +300,7 @@ export async function recordCall(store: Store, orderId: string, me: number | nul
 export async function reassign(store: Store, orderId: string, memberId: number) {
   const team = await callersFor(store);
   if (!team.some((t) => t.id === memberId)) return { error: "Choose someone from the calling team." };
-  await db.update(orders).set({ assignedTo: memberId, assignedAt: new Date() }).where(and(eq(orders.id, orderId), eq(orders.storeId, store.id)));
+  await db.update(orders).set({ assignedTo: memberId, assignedAt: new Date() }).where(and(eq(orders.id, orderId), inArray(orders.storeId, await servedIds(store.id))));
   return { ok: "Order reassigned." };
 }
 

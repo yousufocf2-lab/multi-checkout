@@ -15,6 +15,7 @@ import { getRoutes, MAX_ROUTES, routeProducts, saveRoutes, sendMissedRoutedEvent
 import { OUTSOURCE_TAG, ROUTE_MAX, ROUTE_MIN } from "~/lib/order-route";
 const MAX_ROUTES_UI = 10;
 import { copyWebsite } from "~/lib/store-copy.server";
+import { cleanLinks, clearServeCache, prefixClientOrders, type ServeLink } from "~/lib/served.server";
 import { eq } from "drizzle-orm";
 
 const TABS = [{ id: "store-connect", label: "Store data connect" }] as const;
@@ -26,7 +27,9 @@ export async function loader({ request }: LoaderFunctionArgs) {
     connectGroups(true),
     getRoutes(),
   ]);
-  return json({ stores: all, groups, routes: route, inbox: await inboxRules() });
+  const [ps] = await db.select({ s: platformSettings.specialLogic }).from(platformSettings).where(eq(platformSettings.id, 1)).limit(1);
+  const prefixes = await db.select({ id: stores.id, prefix: stores.orderPrefix }).from(stores);
+  return json({ stores: all, groups, routes: route, inbox: await inboxRules(), served: cleanLinks(ps?.s?.served), prefixes: Object.fromEntries(prefixes.map((p) => [p.id, p.prefix])) });
 }
 
 type TestResult = { phone: string; store: string; group: string | null; blocked: boolean; hits: (LinkedHit & { storeName: string })[] };
@@ -81,6 +84,27 @@ export async function action({ request }: ActionFunctionArgs) {
     const on = new Set(fd.getAll("storeIds").map(Number).filter((n) => names.has(n)));
     for (const id of names.keys()) await db.update(stores).set({ siteBot: on.has(id) }).where(eq(stores.id, id));
     return json({ error: null, saved: true, test: null });
+  }
+  if (intent === "served") {
+    const rows = fd.getAll("client").map((c, i) => ({
+      on: fd.getAll("on").map(String).includes(String(i)), client: Number(c), host: Number(fd.getAll("host")[i]),
+      tag: String(fd.getAll("tag")[i] ?? ""), shipFeePaise: Math.round(Number(fd.getAll("fee")[i] ?? 2) * 100),
+    })).filter((r) => names.has(r.client) && names.has(r.host));
+    const next = cleanLinks(rows);
+    await db.transaction(async (tx) => {
+      const [row] = await tx.select({ s: platformSettings.specialLogic }).from(platformSettings).where(eq(platformSettings.id, 1)).for("update");
+      await tx.update(platformSettings).set({ specialLogic: { ...(row?.s ?? {}), served: next }, updatedAt: new Date() }).where(eq(platformSettings.id, 1));
+    });
+    clearServeCache();
+    // Order-number prefix for each client (new orders), and the existing orders renamed when asked
+    let renamed = 0;
+    for (const [i, c] of fd.getAll("client").entries()) {
+      const prefix = String(fd.getAll("prefix")[i] ?? "").trim();
+      if (!prefix || !names.has(Number(c))) continue;
+      if (fd.getAll("rename").map(String).includes(String(i))) renamed += await prefixClientOrders(Number(c), prefix);
+      else await db.update(stores).set({ orderPrefix: prefix.toUpperCase().replace(/[^A-Z0-9-]/g, "").slice(0, 6) }).where(eq(stores.id, Number(c)));
+    }
+    return json({ error: null, saved: true, test: null, renamed });
   }
   if (intent === "mail-on") {
     const on = new Set(fd.getAll("storeIds").map(Number).filter((n) => names.has(n)));
@@ -263,6 +287,7 @@ export default function SpecialLogic() {
 
       <InboxRulesForm stores={d.stores} rules={d.inbox} />
       <SiteBotForm stores={d.stores} />
+      <ServeForm stores={d.stores} links={d.served} prefixes={d.prefixes} renamed={(a as { renamed?: number } | undefined)?.renamed} />
       <MailForm stores={d.stores} />
       <WaiRulesForm stores={d.stores} rules={d.inbox.waiRules} />
 
@@ -483,6 +508,38 @@ function InboxRulesForm({ stores: all, rules }: { stores: { id: number; name: st
           <Pick name="stopWaiDelivered" picked={rules.stopWaiDelivered} />
         </div>
         <SubmitButton className="btn-primary h-9" busyText="Saving">Save inbox rules</SubmitButton>
+      </Form>
+    </section>
+  );
+}
+
+function ServeForm({ stores: all, links, prefixes, renamed }: { stores: { id: number; name: string }[]; links: ServeLink[]; prefixes: Record<string, string>; renamed?: number }) {
+  const rows: ServeLink[] = [...links, { on: false, client: 0, host: 0, tag: "A1", shipFeePaise: 200 }];
+  return (
+    <section className="panel space-y-4 p-5">
+      <div>
+        <h2 className="text-[15px] font-semibold">Serve a store with another store's team</h2>
+        <p className="mt-1 text-[13px] text-ink-soft">The client store (no team, no courier of its own) is worked by the host store's team: its orders show in the host's Calls and Out for delivery with a badge, and ship on the host's courier. They stay on the client store, never in the host's Orders or P&L. The client's P&L carries shipping at the courier's rate + the fee below (on every shipment and again on an RTO), and the host team's pay per shipped order (this month so far: host team salaries ÷ all shipped orders). Stores never see this.</p>
+      </div>
+      {renamed != null && renamed > 0 && <Notice tone="success">{renamed} existing orders got the new prefix.</Notice>}
+      <Form method="post" className="space-y-3" key={JSON.stringify(links) + JSON.stringify(prefixes)}>
+        <input type="hidden" name="intent" value="served" />
+        {rows.map((l, i) => (
+          <div key={i} className="grid gap-2 rounded-xl border border-rule p-3 sm:grid-cols-[auto_1fr_1fr_70px_80px_90px]">
+            <label className="flex items-center gap-1.5 text-[12.5px]"><input type="checkbox" name="on" value={i} defaultChecked={l.on} className="h-3.5 w-3.5" />On</label>
+            <label className="text-[12px] text-ink-soft">Client store (served)
+              <select name="client" defaultValue={l.client || ""} className="input mt-1 h-9 text-[13px]"><option value="">—</option>{all.map((s) => <option key={s.id} value={s.id}>#{s.id} {s.name}</option>)}</select>
+            </label>
+            <label className="text-[12px] text-ink-soft">Host store (team + courier)
+              <select name="host" defaultValue={l.host || ""} className="input mt-1 h-9 text-[13px]"><option value="">—</option>{all.map((s) => <option key={s.id} value={s.id}>#{s.id} {s.name}</option>)}</select>
+            </label>
+            <label className="text-[12px] text-ink-soft">Badge<input name="tag" defaultValue={l.tag} maxLength={6} className="input mt-1 h-9 text-[13px]" /></label>
+            <label className="text-[12px] text-ink-soft">Fee ₹ / shipment<input name="fee" type="number" min={0} step="0.5" defaultValue={l.shipFeePaise / 100} className="input mt-1 h-9 text-[13px]" /></label>
+            <label className="text-[12px] text-ink-soft">Order prefix<input name="prefix" defaultValue={l.client ? prefixes[String(l.client)] ?? "" : ""} maxLength={6} placeholder="AM" className="input mt-1 h-9 text-[13px]" /></label>
+            <label className="flex items-center gap-1.5 text-[12px] text-ink-soft sm:col-span-6"><input type="checkbox" name="rename" value={i} className="h-3.5 w-3.5" />Also put the prefix on the client's existing orders (#1023 → #AM1023)</label>
+          </div>
+        ))}
+        <SubmitButton className="btn-primary h-9" busyText="Saving">Save</SubmitButton>
       </Form>
     </section>
   );

@@ -20,7 +20,8 @@ const cache = new Map<string, { at: number; v: Awaited<ReturnType<typeof delhive
 export async function scansFor(storeId: number, accountId: number | null, awb: string) {
   const hit = cache.get(awb);
   if (hit && Date.now() - hit.at < 5 * 60_000) return hit.v;
-  const accs = await db.select().from(courierAccounts).where(and(eq(courierAccounts.storeId, storeId), eq(courierAccounts.courier, "delhivery")));
+  const shipFrom = await (await import("./served.server")).shippingStoreOf(storeId);
+  const accs = await db.select().from(courierAccounts).where(and(eq(courierAccounts.storeId, shipFrom), eq(courierAccounts.courier, "delhivery")));
   const a = accs.find((x) => x.id === accountId && x.creds.token) ?? accs.find((x) => x.creds.token);
   const v = a?.creds.token ? await delhiveryScans(a.creds.token, awb) : null;
   cache.set(awb, { at: Date.now(), v });

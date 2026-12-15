@@ -77,10 +77,13 @@ export async function runShipCosts() {
     if (!s) {
       const [store] = await db.select().from(stores).where(eq(stores.id, o.storeId)).limit(1);
       if (!store) continue;
-      const accs = await db.select().from(courierAccounts).where(and(eq(courierAccounts.storeId, o.storeId), eq(courierAccounts.courier, "delhivery"), eq(courierAccounts.status, "connected")))
+      // A store served by another store's team ships from that store's warehouse, on its account
+      const shipFrom = await (await import("./served.server")).shippingStoreOf(o.storeId);
+      const [fromStore] = shipFrom === o.storeId ? [store] : await db.select().from(stores).where(eq(stores.id, shipFrom)).limit(1);
+      const accs = await db.select().from(courierAccounts).where(and(eq(courierAccounts.storeId, shipFrom), eq(courierAccounts.courier, "delhivery"), eq(courierAccounts.status, "connected")))
         .orderBy(asc(courierAccounts.priority));
       const a = accs.find((x) => x.id === o.accountId && x.creds.token) ?? accs.find((x) => x.creds.token && !x.creds.viaShopify) ?? accs.find((x) => x.creds.token);
-      s = { store, pin: await pickupPin(store), acc: a?.creds.token ? { id: a.id, token: a.creds.token } : null };
+      s = { store, pin: await pickupPin(fromStore ?? store), acc: a?.creds.token ? { id: a.id, token: a.creds.token } : null };
       storeCache.set(o.storeId, s);
     }
     const fail = (error: string) => db.update(orders).set({ shipCostError: error, shipCostAt: new Date() }).where(eq(orders.id, o.id));

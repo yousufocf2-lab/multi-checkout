@@ -73,6 +73,7 @@ async function storeBatch(store: Store, member: { id: number; name: string }, mo
     growpefyCosts(store, from, to, mi.days).catch(() => ({ total: 0 })),
   ]);
   const perDay = new Map(placed.map((p) => [p.day, p.n]));
+  const fee = await (await import("./served.server")).shipFeeOf(store.id); // served store: fee per shipment (again on RTO)
   const monthOrders = placed.filter((p) => p.day >= mi.since && p.day <= mi.until).reduce((a, p) => a + p.n, 0);
   const gpEach = monthOrders ? gp.total / monthOrders : 0;
   const sets = packSets(store);
@@ -83,7 +84,7 @@ async function storeBatch(store: Store, member: { id: number; name: string }, mo
     const day = istDay(o.created);
     const ads = spend?.series?.[day] ? Math.round((spend.series[day] * 100) / Math.max(1, perDay.get(day) ?? 1)) : 0;
     const pc = delivered ? orderProductCost(o.items, day, cost).paise : 0;
-    const shipping = !shipped ? 0 : rto ? (o.rtoCost ?? o.shipCost ?? 0) : (o.shipCost ?? 0);
+    const shipping = !shipped ? 0 : rto ? (o.rtoCost ?? o.shipCost ?? 0) + 2 * fee : (o.shipCost ?? 0) + fee;
     let packing = 0;
     if (shipped) {
       const ids = o.items.map((l) => { const v = cost.resolve(l); return v != null ? cost.itemOf(v) : null; }).filter((x): x is number => x != null);
@@ -198,11 +199,32 @@ export async function memberBatch(memberId: number, month: string, asOf = new Da
   const rules = works.length ? await db.select().from(incentiveRules).where(and(eq(incentiveRules.memberId, m.id), inArray(incentiveRules.storeId, works.map((s) => s.id)),
     lte(incentiveRules.fromDate, mi.until), or(sql`${incentiveRules.toDate} is null`, gte(incentiveRules.toDate, mi.since)))) : [];
   const share = 1 / Math.max(1, works.length);
+  const isAll = (rs: Rule[]) => rs.some((r) => r.scope === "all" && r.type !== "per_delivered" && r.type !== "per_unit" && r.type !== "profit_pct");
   const batches = await Promise.all(works.map((s) => {
     const rs = rules.filter((r) => r.storeId === s.id);
-    const all = rs.some((r) => r.scope === "all" && r.type !== "per_delivered" && r.type !== "per_unit" && r.type !== "profit_pct");
-    return storeBatch(s, { id: m.id, name: m.name }, month, asOf, rs, book, share, all, inner);
+    return storeBatch(s, { id: m.id, name: m.name }, month, asOf, rs, book, share, isAll(rs), inner);
   }));
+  // Stores this team serves (e.g. A One Market): a batch of their own, on the same rules as the host store
+  // (Aryan's 45% profit target is then on that store's own profit). Their salary is the store's team pay per shipped order.
+  const { clientsOf, servedTeamPay } = await import("./served.server");
+  const links = (await Promise.all(works.map((s) => clientsOf(s.id)))).flat();
+  if (links.length) {
+    const clients = await db.select().from(stores).where(inArray(stores.id, links.map((l) => l.client)));
+    for (const l of links) {
+      const c = clients.find((x) => x.id === l.client);
+      if (!c) continue;
+      const rs = rules.filter((r) => r.storeId === l.host);
+      if (!rs.length) continue;
+      const all = isAll(rs);
+      const b = await storeBatch(c, { id: m.id, name: m.name }, month, asOf, rs, book, 0, all, inner);
+      if (!all) {
+        const pay = await servedTeamPay(c, mi.since, soFar(mi.until)).catch(() => null);
+        const rate = pay?.shipped ? pay.paise / pay.shipped : 0;
+        b.salary = Math.round(rate * b.orders.filter((o) => o.delivered || o.rto || o.status === "In transit").length);
+      }
+      batches.push(b);
+    }
+  }
   const used = batches.filter((b) => b.orders.length || b.rules.length);
   const lines = used.flatMap((b) => incentiveOf(b));
   const t = used.reduce((a, b) => ({
