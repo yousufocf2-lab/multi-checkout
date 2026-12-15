@@ -995,6 +995,13 @@
       "when": 1799204402000,
       "tag": "0141_mail_delivery",
       "breakpoints": true
+    },
+    {
+      "idx": 142,
+      "version": "7",
+      "when": 1799204403000,
+      "tag": "0142_wa_message_error",
+      "breakpoints": true
     }
   ]
 }

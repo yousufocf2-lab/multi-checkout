@@ -111,12 +111,12 @@ export async function recordInbound(msg: InboundMessage, profileName?: string) {
 
 const RANK: Record<string, number> = { sent: 1, delivered: 2, read: 3, failed: 4 };
 /** Delivery / read ticks from Meta's status webhooks. */
-export async function updateStatus(waMessageId: string | undefined, status: string | undefined) {
+export async function updateStatus(waMessageId: string | undefined, status: string | undefined, error: string | null = null) {
   if (!waMessageId || !status || !RANK[status]) return;
   const [m] = await db.select({ id: waMessages.id, status: waMessages.status }).from(waMessages).where(eq(waMessages.waMessageId, waMessageId)).limit(1);
   if (!m) { await updateAdminStatus(waMessageId, status); return; }
   if ((RANK[m.status ?? ""] ?? 0) >= RANK[status]) return;
-  await db.update(waMessages).set({ status }).where(eq(waMessages.id, m.id));
+  await db.update(waMessages).set({ status, ...(status === "failed" ? { error } : {}) }).where(eq(waMessages.id, m.id));
 }
 
 /** Loads a conversation only if it belongs to this store. */
@@ -211,4 +211,17 @@ export async function sendGrowpefy(store: Store, phone: string, body: Record<str
   if (!r.id) return { id: null, error: r.error };
   const tx = await chargeUsage(store.id, charge, `wa:${r.id}`, `${note} to +91 ${phone.slice(-10, -8)}xxxxxx${phone.slice(-2)}`).catch(() => null);
   return { id: r.id, error: null, chargedPaise: tx?.chargedPaise ?? 0 };
+}
+
+/** Once at start: the health of Growpefy's WhatsApp number (quality, sending limit, status), in the logs. */
+export async function logWaHealth() {
+  const { messaging } = await import("./rto.server");
+  const m = await messaging();
+  if (!m.waPhoneNumberId || !m.waToken) return;
+  const r = await fetch(`https://graph.facebook.com/v23.0/${m.waPhoneNumberId}?fields=display_phone_number,verified_name,quality_rating,messaging_limit_tier,status,name_status,code_verification_status,throughput,account_mode`, { headers: { Authorization: `Bearer ${m.waToken}` }, signal: AbortSignal.timeout(15_000) });
+  console.log(`[whatsapp] number health ${r.status}: ${(await r.text()).slice(0, 600)}`);
+  if (m.waBusinessId) {
+    const w = await fetch(`https://graph.facebook.com/v23.0/${m.waBusinessId}?fields=name,account_review_status,business_verification_status,health_status`, { headers: { Authorization: `Bearer ${m.waToken}` }, signal: AbortSignal.timeout(15_000) });
+    console.log(`[whatsapp] account health ${w.status}: ${(await w.text()).slice(0, 1200)}`);
+  }
 }

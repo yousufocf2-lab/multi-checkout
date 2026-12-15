@@ -206,6 +206,8 @@ export const waMessages = pgTable(
     body: text("body").notNull(),
     waMessageId: text("wa_message_id"),
     status: text("status"), // sent | delivered | read | failed
+    /** Why WhatsApp didn't deliver it (Meta's code and reason) */
+    error: text("error"),
     orderId: text("order_id"),
     sentBy: text("sent_by"),
     chargedPaise: integer("charged_paise").notNull().default(0),
