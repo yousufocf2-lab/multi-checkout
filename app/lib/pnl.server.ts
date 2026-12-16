@@ -40,6 +40,9 @@ export async function storeTeam(store: Store) {
 }
 type TeamRow = { id: number; name: string; active: boolean; salary: number; share: number; stores: number; history: { from: string; paise: number; note: string | null }[] };
 
+/** GST % added on top of Meta ad spend (default 18%, settable in P&L settings). */
+export const adsGstPct = (store: Store) => { const v = store.pnl?.adsGstPct; return typeof v === "number" && v >= 0 && v <= 50 ? v : 18; };
+
 /** Packing types of the store (older settings become one "Standard" type that applies from the start). */
 export function packSets(store: Store): PackSet[] {
   if (store.pnl?.packs?.length) return store.pnl.packs;
@@ -138,7 +141,9 @@ export async function pnl(store: Store, range: Range, opts: { all?: boolean; exc
     growpefyCosts(store, from, to, days).catch(() => ({ saleFees: 0, otp: 0, whatsapp: 0, hosting: 0, subscription: 0, monthly: 0, total: 0 })),
   ]);
   const n = shipped.length;
-  const adsPaise = Math.round((spend?.spend ?? 0) * 100);
+  // Meta's API gives spend before GST; India bills add GST on top, which the store actually pays
+  const adsGst = adsGstPct(store);
+  const adsPaise = Math.round((spend?.spend ?? 0) * 100 * (1 + adsGst / 100));
   // Salaries day by day from each member's salary history, this store's share only
   const salaryPaise = team.book ? Math.round(team.list.reduce((a, m) => a + salaryFor(team.book!, m.id, range.since, range.until) * m.share, 0)) : 0;
   // "% of batch profit" incentives (paid on each month's batch of confirmed orders) for this store and these days
@@ -245,7 +250,7 @@ export async function pnl(store: Store, range: Range, opts: { all?: boolean; exc
     stockLoss, stockLossPieces: stock?.lossPieces ?? 0,
     perShipped: { ads: Math.round(adsEach), salary: Math.round(salaryEach), packing: Math.round(packEach), shipping: n ? Math.round(shipping / n) : 0 },
     pack: { ...pack, sets },
-    adsError: store.metaAdAccountId ? spend?.error ?? null : "Connect Meta ads to include ad spend.",
+    adsError: store.metaAdAccountId ? spend?.error ?? null : "Connect Meta ads to include ad spend.", adsGst,
     missingCosts: missing, noProductCost: noCost,
     team: team.list.map((m) => ({ ...m, share: Math.round(m.share * 100), earned: inc.get(m.id) ?? null,
       rules: rules.filter((r) => r.memberId === m.id).map((r) => ({ id: r.id, type: r.type, amount: r.amount, target: r.target, product: r.productLabel, scope: r.scope, from: r.fromDate, to: r.toDate })) })),

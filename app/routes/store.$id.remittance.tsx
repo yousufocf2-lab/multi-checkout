@@ -72,7 +72,8 @@ export async function action({ request, params }: ActionFunctionArgs) {
   };
   if (intent === "cod-days") {
     const days = Number(fd.get("codDays"));
-    await db.update(stores).set({ pnl: { ...(store.pnl ?? {}), codDays: Number.isInteger(days) && days >= 0 && days <= 30 ? days : 2 } }).where(eq(stores.id, store.id));
+    const gst = Number(fd.get("adsGst"));
+    await db.update(stores).set({ pnl: { ...(store.pnl ?? {}), codDays: Number.isInteger(days) && days >= 0 && days <= 30 ? days : 2, adsGstPct: Number.isFinite(gst) && gst >= 0 && gst <= 50 ? gst : 18 } }).where(eq(stores.id, store.id));
     return ok("Saved.");
   }
   if (intent === "packs") {
@@ -238,7 +239,7 @@ function PnlView({ d, onCosts }: { d: LD; onCosts: () => void }) {
         <Kpi i={0} label={p.profit >= 0 ? "Profit" : "Loss"} paise={p.profit} tone={p.profit >= 0 ? "good" : "bad"} sub={margin == null ? "No delivered orders yet" : `${margin}% on the money put in (₹${Math.round(putIn / 100).toLocaleString("en-IN")})`} />
         <Kpi i={1} label="Delivered value" paise={p.revenue} sub={`${p.delivered.toLocaleString("en-IN")} delivered order${p.delivered === 1 ? "" : "s"}`} />
         <Kpi i={2} label="Total cost" paise={cost} sub={`${rp(p.shipped ? cost / p.shipped : 0)} per shipped order`} />
-        <Kpi i={3} label="Ads per shipped order" paise={p.perShipped.ads} sub={p.adsError ?? `${rp(p.ads)} ÷ ${p.shipped.toLocaleString("en-IN")} shipped`} />
+        <Kpi i={3} label="Ads per shipped order" paise={p.perShipped.ads} sub={p.adsError ?? `${rp(p.ads)} incl. ${p.adsGst}% GST ÷ ${p.shipped.toLocaleString("en-IN")} shipped`} />
       </div>
       <Funnel d={d} />
       <div className="grid gap-4 lg:grid-cols-[minmax(0,1.45fr)_minmax(0,1fr)]">
@@ -500,6 +501,7 @@ function Packing({ d }: { d: LD }) {
       <cod.Form method="post" className="flex flex-wrap items-end gap-2 border-t border-rule pt-3">
         <input type="hidden" name="intent" value="cod-days" />
         <label className="text-[11px]"><span className="block text-ink-soft">COD paid out after (days)</span><input name="codDays" inputMode="numeric" defaultValue={d.cod.cycle} className="input h-9 w-24" /></label>
+        <label className="text-[11px]"><span className="block text-ink-soft">GST on ad spend (%)</span><input name="adsGst" inputMode="decimal" defaultValue={d.pnl.adsGst} className="input h-9 w-24" /></label>
         <button type="submit" className="btn-secondary h-9 px-3 text-[12.5px]">Save</button>
         <Msg f={cod} />
       </cod.Form>

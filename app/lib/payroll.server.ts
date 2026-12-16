@@ -16,7 +16,7 @@ import { db, incentiveRules, orders, paySnapshots, stores, teamMembers, type Sto
 import { istDay, orderProductCost, packingCost, productCosts, salaryBook, salaryFor } from "./costs.server";
 import { addDays } from "./dates";
 import { fetchSpend } from "./meta.server";
-import { growpefyCosts, packSets, pnl, setFor, versionOn } from "./pnl.server";
+import { adsGstPct, growpefyCosts, packSets, pnl, setFor, versionOn } from "./pnl.server";
 
 const RTO = new Set(["rto", "rto_transit", "returned"]);
 const SALARY_DAY = 10, INCENTIVE_DAY = 25;
@@ -82,7 +82,7 @@ async function storeBatch(store: Store, member: { id: number; name: string }, mo
     const rto = RTO.has(o.ship ?? "") && Boolean(!o.shipAt || o.shipAt < asOf);
     const shipped = Boolean(o.awb && o.shippedAt && o.shippedAt < asOf && o.ship !== "cancelled");
     const day = istDay(o.created);
-    const ads = spend?.series?.[day] ? Math.round((spend.series[day] * 100) / Math.max(1, perDay.get(day) ?? 1)) : 0;
+    const ads = spend?.series?.[day] ? Math.round((spend.series[day] * 100 * (1 + adsGstPct(store) / 100)) / Math.max(1, perDay.get(day) ?? 1)) : 0;
     const pc = delivered ? orderProductCost(o.items, day, cost).paise : 0;
     const shipping = !shipped ? 0 : rto ? (o.rtoCost ?? o.shipCost ?? 0) + 2 * fee : (o.shipCost ?? 0) + fee;
     let packing = 0;
