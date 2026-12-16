@@ -29,7 +29,7 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
   const viewer = await requireViewer(request);
   const store = await requireStore(viewer, params.id);
   const url = new URL(request.url);
-  if (!url.searchParams.get("range")) url.searchParams.set("range", "today");
+  if (!url.searchParams.get("range")) url.searchParams.set("range", "this_month"); // P&L opens on this month
   const range = resolveRange(url.searchParams, store.createdAt.toISOString().slice(0, 10));
   const p = url.searchParams.get("pay");
   const pay: PayFilter = p === "cod" || p === "prepaid" ? p : "all";

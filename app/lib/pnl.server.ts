@@ -170,19 +170,24 @@ export async function pnl(store: Store, range: Range, opts: { all?: boolean; exc
   }).filter((m) => m.salary || m.incentive) : [];
   // Packing: each order's packing type (by its products) and the rates on its ship date. RTO stock back at the warehouse
   // goes out again in a re-pack: the saving (new pack − re-pack) is shared across that packing type's orders.
-  const sets = packSets(store);
+  // A store served by another store's team (A1): packed by the host's team with the host's packing, so it pays the host's packing cost
+  const hostPack = serveLink && !packSets(store).length
+    ? await db.select().from(stores).where(eq(stores.id, serveLink.host)).limit(1).then(([h]) => (h ? packSets(h) : [])).catch(() => [] as PackSet[])
+    : [];
+  const sets = hostPack.length ? hostPack : packSets(store);
+  const pickSet = (ids: number[]) => setFor(sets, ids) ?? (hostPack.length ? sets[0] ?? null : null);
   const itemsOf = (lines: typeof shipped[number]["items"]) => lines.map((l) => { const v = cost.resolve(l); return v != null ? cost.itemOf(v) : null; }).filter((x): x is number => x != null);
   const orderPack = new Map<string, { set: string | null; full: number }>();
   const perSet = new Map<string, { n: number; saving: number; fresh: number; repacks: number }>();
   for (const o of shipped) {
-    const set = setFor(sets, itemsOf(o.items));
+    const set = pickSet(itemsOf(o.items));
     const v = versionOn(set, istDay(o.shippedAt ?? o.createdAt));
     const c = v ? packingCost(v.items, 1, 0) : { full: 0 };
     orderPack.set(o.id, { set: set?.id ?? null, full: c.full });
     if (set) { const p = perSet.get(set.id) ?? { n: 0, saving: 0, fresh: 0, repacks: 0 }; p.n++; perSet.set(set.id, p); }
   }
   for (const r of back) {
-    const set = setFor(sets, itemsOf(r.items));
+    const set = pickSet(itemsOf(r.items));
     const p = set ? perSet.get(set.id) : undefined;
     if (!set || !p || p.repacks >= p.n) continue;
     const v = versionOn(set, istDay(r.at ?? new Date()));

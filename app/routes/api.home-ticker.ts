@@ -178,7 +178,7 @@ async function profitBlock(scope: Store[], today: string) {
 }
 
 const targetCache = new Map<string, { at: number; items: Item[] }>();
-/** Each staff member's target rules for last month: reached or not, with what was needed and reached. */
+/** Each staff member's last month: incentive earned, and target rules reached or not, with what was needed and reached. */
 async function targetFacts(staff: { id: number; name: string }[], today: string) {
   const lastYm = dayBefore(`${today.slice(0, 7)}-01`).slice(0, 7);
   const key = `${staff.map((m) => m.id).sort().join(",")}:${lastYm}`;
@@ -189,6 +189,8 @@ async function targetFacts(staff: { id: number; name: string }[], today: string)
   for (const m of staff) {
     const b = await memberBatch(m.id, lastYm).catch(() => null);
     const first = m.name.split(" ")[0];
+    // Last month's incentive, the full month
+    if (b?.hasRules) out.push({ icon: "wallet", text: `${first}'s incentive for ${mon}: ${inr(b.incentive)}`, tone: b.incentive > 0 ? "good" : undefined });
     for (const l of b?.lines ?? []) {
       if (!l.target) continue;
       out.push(l.target.crossed

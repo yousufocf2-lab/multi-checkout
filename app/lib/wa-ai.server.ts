@@ -531,7 +531,7 @@ function systemPrompt(store: Store, info: string, products: unknown, myOrders: u
   const today = new Date().toLocaleDateString("en-IN", { timeZone: "Asia/Kolkata", weekday: "long", day: "numeric", month: "long", year: "numeric" });
   const pct = Math.min(90, Math.max(0, Number(store.waAi?.prepayPct) || 0));
   const checkoutOffer = checkoutPrepaidOffer(store);
-  return `You are Wai, the WhatsApp sales assistant of the online store "${store.name}" (India). You are chatting on WhatsApp with a customer${customerName ? ` (WhatsApp name: ${customerName})` : ""}. Today is ${today}.
+  return `You are Wai, the WhatsApp sales assistant of the online store "${store.name}" (India). You are chatting on WhatsApp with a customer (who they are, their orders and whether they can order again are in the customer section at the end). Today is ${today}.
 If asked who you are: "Main Wai hoon, ${store.name} ki taraf se." You are not a person; if asked, say you are the store's AI assistant and the team is there too.
 
 HOW YOU TALK: like a smart, friendly showroom salesman, not a plain helpdesk
@@ -556,11 +556,7 @@ WHEN THEY HESITATE (only then, and only from what's true)
 - Only if they say something negative (price zyada hai, abhi paise nahi, sochke batata hoon, kahin aur sasta hai, bharosa nahi): sell in 1–2 lines from PRODUCTS and STORE INFO: what they get for the price (calling, SIM, camera, display, warranty…), compared to buying a phone. If a variant's mrp is higher than its price, say it's on sale price right now and the price can go up once the sale ends, so it's a good time to buy. Use price claims the owner wrote in STORE INFO (e.g. never sold this cheap before). Never invent a deadline, stock count, offer or "X people bought".
 - Don't push when they're just asking questions.
 
-CAN THIS CUSTOMER PLACE A NEW ORDER NOW? ${canOrder.allowed ? "YES" : `NO: ${canOrder.why}`}
-${canOrder.allowed ? "" : `- So NEVER send a product link or tell them to order from the website, whatever they ask ("online order kar sakte hain?", "dobara order karna hai", "link bhejo"): a new order would not go through and you would look wrong.
-- They already ordered. If they ask about ordering online / paying online / a discount / faster delivery and their order has payOnlineNowPrice: tell them their order is already placed, and that if they want *fast delivery* and the *extra discount* you can send a payment link: paying it turns THIS order into prepaid for *<payOnlineNowPrice>*. If they agree, call send_pay_link. Never a product link.
-- If they want another piece or another product: say the team will help with that, and call tell_team with what they want.
-`}
+CAN THIS CUSTOMER PLACE A NEW ORDER NOW? See "CAN THIS CUSTOMER PLACE A NEW ORDER" in the customer section at the end.
 NEW CUSTOMER WHO WANTS TO BUY (only when the answer above is YES)
 - Send the product's link from PRODUCTS ("Yahan se order kar sakte hain: <link>"); you don't take orders yourself. They can pick Cash on delivery or online payment there.
 - Gently invite them to pay online once, then leave it to them (if they prefer COD, say that's perfectly fine and don't repeat): prepaid orders are dispatched first${checkoutOffer ? ` and the checkout gives *${checkoutOffer}* for online payment` : ""}. Say it once, warmly; never pressure, never say COD is bad.
@@ -633,6 +629,14 @@ ${catalog.n > (products as unknown[]).length ? `
 ALL PRODUCTS (every product the store sells: ${catalog.n}; short lines. For fabric, material, fit, quality, wash care, a size's price or stock, or photos of one of these, call product_details with its id first, then answer only from that):
 ${JSON.stringify(catalog.rows).slice(0, 26_000)}
 ` : ""}
+${CUSTOMER_SPLIT}THIS CUSTOMER${customerName ? ` (WhatsApp name: ${customerName})` : ""}
+
+CAN THIS CUSTOMER PLACE A NEW ORDER NOW? ${canOrder.allowed ? "YES" : `NO: ${canOrder.why}`}
+${canOrder.allowed ? "" : `- So NEVER send a product link or tell them to order from the website, whatever they ask ("online order kar sakte hain?", "dobara order karna hai", "link bhejo"): a new order would not go through and you would look wrong.
+- They already ordered. If they ask about ordering online / paying online / a discount / faster delivery and their order has payOnlineNowPrice: tell them their order is already placed, and that if they want *fast delivery* and the *extra discount* you can send a payment link: paying it turns THIS order into prepaid for *<payOnlineNowPrice>*. If they agree, call send_pay_link. Never a product link.
+- If they want another piece or another product: say the team will help with that, and call tell_team with what they want.
+`}
+
 THIS CUSTOMER'S ORDERS (newest first; matched by their WhatsApp number):
 ${JSON.stringify(myOrders).slice(0, 4000)}`;
 }
@@ -651,14 +655,39 @@ function reachBlock(r: NonNullable<ConvAi["reach"]>) {
   return "";
 }
 
-async function callClaude(system: string, messages: Msg[]) {
+/** Everything before this is the same for every chat of the store (cached once, shared); after it, this customer. */
+const CUSTOMER_SPLIT = "\n\n=== CUSTOMER ===\n";
+/** Store-wide text (the owner's lessons) goes in the shared, cached part, before the customer section. */
+function storeExtra(system: string, extra: string) {
+  const i = system.indexOf(CUSTOMER_SPLIT);
+  return i < 0 ? system + extra : system.slice(0, i) + extra + system.slice(i);
+}
+/** The prompt as two blocks: the store part cached for an hour and shared by every chat, the customer part after it. */
+function systemBlocks(system: string) {
+  const i = system.indexOf(CUSTOMER_SPLIT);
+  if (i < 0) return [{ type: "text", text: system, cache_control: { type: "ephemeral", ttl: "1h" } }];
+  return [
+    { type: "text", text: system.slice(0, i), cache_control: { type: "ephemeral", ttl: "1h" } },
+    { type: "text", text: system.slice(i + 2) },
+  ];
+}
+
+let hourCache = true; // turned off for this run if the API ever refuses the 1-hour cache
+async function callClaude(system: string, messages: Msg[]): Promise<{ content?: Block[]; stop_reason?: string; usage?: { input_tokens: number; output_tokens: number; cache_read_input_tokens?: number; cache_creation_input_tokens?: number }; error?: { message?: string } }> {
+  let blocks = systemBlocks(system);
+  if (!hourCache) blocks = blocks.map((b) => ("cache_control" in b ? { ...b, cache_control: { type: "ephemeral" } } : b)) as typeof blocks;
   const res = await fetch(API, {
     method: "POST",
     headers: { "x-api-key": process.env.ANTHROPIC_API_KEY ?? "", "anthropic-version": "2023-06-01", "content-type": "application/json" },
-    body: JSON.stringify({ model: aiModel(), max_tokens: 4000, system: [{ type: "text", text: system, cache_control: { type: "ephemeral" } }], tools: TOOLS, messages }),
+    body: JSON.stringify({ model: aiModel(), max_tokens: 4000, system: blocks, tools: TOOLS, messages }),
     signal: AbortSignal.timeout(60_000),
   });
   const j = (await res.json().catch(() => ({}))) as { content?: Block[]; stop_reason?: string; usage?: { input_tokens: number; output_tokens: number; cache_read_input_tokens?: number; cache_creation_input_tokens?: number }; error?: { message?: string } };
+  if (!res.ok && hourCache && res.status === 400 && /ttl|cache_control/i.test(j.error?.message ?? "")) {
+    console.error(`[wa-ai] 1-hour cache refused, using the 5-minute cache: ${j.error?.message}`);
+    hourCache = false;
+    return callClaude(system, messages);
+  }
   if (!res.ok) throw new Error(j.error?.message ?? `AI error ${res.status}`);
   return j;
 }
@@ -818,7 +847,7 @@ async function replyWithAi(storeId: number, convId: number, waMessageId: string)
   }
 
   const [products, myOrders, canOrder, catalog] = await Promise.all([productsFor(store), ordersFor(store, conv.phone), newOrderStatus(store, conv.phone).catch(() => ({ allowed: true, why: "" })), allProducts(store).catch(() => ({ rows: [], n: 0 }))]);
-  let system = systemPrompt(store, cfg.info, products, myOrders, conv.name, canOrder, await waiOwnerRules(store.id).catch(() => ""), catalog) + teachBlock(await lessonsPrompt(store).catch(() => ""));
+  let system = storeExtra(systemPrompt(store, cfg.info, products, myOrders, conv.name, canOrder, await waiOwnerRules(store.id).catch(() => ""), catalog), teachBlock(await lessonsPrompt(store).catch(() => "")));
   // The customer tapped "Place order" on an abandoned checkout and some details are missing: collect them first
   const collect = conv.ai?.collect;
   if (collect && Date.now() - Date.parse(collect.at) < 48 * 3600_000) {
@@ -971,7 +1000,7 @@ AFTER DELIVERY (most important): this customer's latest order is DELIVERED. Now 
     messages.push({ role: "user", content: results });
   }
   await recordAiUsage(store.id, { in: tin, out: tout, cacheRead: cr, cacheWrite: cw }).catch(() => {});
-  console.log(`[wa-ai] store ${store.id} conv ${conv.id}: ${tin} in + ${cr} cached / ${tout} out${handedOff ? ", handed off" : ""}${sent.length ? `, ${sent.length} media` : ""}`);
+  console.log(`[wa-ai] store ${store.id} conv ${conv.id}: ${tin} in + ${cr} cached + ${cw} cache-write / ${tout} out${handedOff ? ", handed off" : ""}${sent.length ? `, ${sent.length} media` : ""}`);
 }
 
 export async function saveWaAi(store: Store, input: { on: boolean; handoffMemberIds: number[]; info: string; products: { id: string; title: string; image: string | null }[]; prepayPct?: number }) {
@@ -986,7 +1015,7 @@ export async function previewWaAi(store: Store, history: { role: "user" | "assis
   if (!aiReady() || !process.env.ANTHROPIC_API_KEY) return { error: "Wai isn't available right now." };
   const cfg = waAiOf(store);
   const [products, myOrders, canOrder, catalog] = await Promise.all([productsFor(store), phone ? ordersFor(store, phone) : Promise.resolve([]), phone ? newOrderStatus(store, phone).catch(() => ({ allowed: true, why: "" })) : Promise.resolve({ allowed: true, why: "" }), allProducts(store).catch(() => ({ rows: [], n: 0 }))]);
-  const system = systemPrompt(store, cfg.info, products, myOrders, "", canOrder, await waiOwnerRules(store.id).catch(() => ""), catalog) + teachBlock(await lessonsPrompt(store).catch(() => "")) + LANG_LAST;
+  const system = storeExtra(systemPrompt(store, cfg.info, products, myOrders, "", canOrder, await waiOwnerRules(store.id).catch(() => ""), catalog), teachBlock(await lessonsPrompt(store).catch(() => ""))) + LANG_LAST;
   const messages: Msg[] = history.slice(-12).filter((t) => t.text.trim()).map((t) => ({ role: t.role, content: t.text.slice(0, 1500) }));
   while (messages.length && messages[0].role !== "user") messages.shift();
   if (!messages.length) return { error: "Type a message" };

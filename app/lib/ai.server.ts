@@ -39,7 +39,7 @@ export const aiStoreIds = () => (process.env.AI_STORES ?? "8").split(",").map((x
 export const aiReady = () => aiProvider() !== null;
 export const aiEnabledFor = (store: Pick<Store, "id" | "aiSettings">) => aiReady() && (store.aiSettings?.on ?? aiStoreIds().includes(store.id));
 
-const MAX_STEPS = 8;
+const MAX_STEPS = 6;
 const PLACED = ["paid", "cod_placed", "cancelled"];
 const LIVE = ["paid", "cod_placed"];
 
@@ -320,6 +320,7 @@ function systemPrompt(store: Store, opts: Opts = {}) {
   const today = todayIST();
   return `You are Wai, the AI assistant inside Growpefy, the dashboard for the online store "${store.name}" (India).${opts.avatar ? "" : " If asked who you are, say you are Wai, this store's assistant in Growpefy."}
 Today is ${today} (India time, Asia/Kolkata). Weeks start on Monday. Money is in Indian rupees (₹).
+SAVE COST: use as few tool calls as you can (usually 1–2, at most 4 per question). A list or overview tool already gives each order's details: answer from it, and never call order_info one by one for orders that a list already returned. Don't repeat a tool call with the same input. Keep answers short unless the user asks for detail.
 The user can attach files (photos, PDFs, Excel, CSV, Word, PowerPoint, text, ZIP). Read them carefully and use them: e.g. a price list to update products, a product photo to create a product (use the saved photo URL), a design reference for the website. Uploaded photos can be used anywhere store photos are allowed.
 Each question may start with "[I'm on: …]" — the dashboard page the user has open right now (for "kis page par hain", "ye order", "is page ka data"). Use it; don't repeat it back unless asked.
 Write Hindi / Hinglish in Latin letters only (no Devanagari). You are male. In Hindi / Hinglish always speak as a man: "main bata sakta hoon", "maine dekha", "main karunga", "mujhe mila" — never feminine forms like "sakti", "karungi", "dekhi".
@@ -369,18 +370,25 @@ function withCacheMark(messages: Msg[]): Msg[] {
   });
 }
 
-async function callClaude(store: Store, messages: Msg[], opts: Opts = {}) {
+let hourCache = true; // turned off for this run if the API ever refuses the 1-hour cache
+async function callClaude(store: Store, messages: Msg[], opts: Opts = {}): Promise<{ content?: Block[]; stop_reason?: string; usage?: { input_tokens: number; output_tokens: number; cache_read_input_tokens?: number; cache_creation_input_tokens?: number }; error?: { message?: string } }> {
   const res = await fetch(API, {
     method: "POST",
     headers: { "x-api-key": process.env.ANTHROPIC_API_KEY ?? "", "anthropic-version": "2023-06-01", "content-type": "application/json" },
     body: JSON.stringify({
       model: aiModel(), max_tokens: 4000,
-      system: [{ type: "text", text: systemPrompt(store, opts), cache_control: { type: "ephemeral" } }],
+      // The instructions stay cached for an hour, so a question asked 10 minutes after the last one doesn't write them again
+      system: [{ type: "text", text: systemPrompt(store, opts), cache_control: hourCache ? { type: "ephemeral", ttl: "1h" } : { type: "ephemeral" } }],
       tools: toolsFor(opts), messages: withCacheMark(messages),
     }),
     signal: AbortSignal.timeout(60_000),
   });
   const j = (await res.json().catch(() => ({}))) as { content?: Block[]; stop_reason?: string; usage?: { input_tokens: number; output_tokens: number; cache_read_input_tokens?: number; cache_creation_input_tokens?: number }; error?: { message?: string } };
+  if (!res.ok && hourCache && res.status === 400 && /ttl|cache_control/i.test(j.error?.message ?? "")) {
+    console.error(`[ai] 1-hour cache refused, using the 5-minute cache: ${j.error?.message}`);
+    hourCache = false;
+    return callClaude(store, messages, opts);
+  }
   if (!res.ok) throw new Error(j.error?.message ?? `AI error ${res.status}`);
   return j;
 }
@@ -402,7 +410,7 @@ function questionWithFiles(question: string, files: AiPart[]): Block[] {
 }
 
 const trimHistory = (h: ChatTurn[]) => h.slice(-8).filter((t) => t.text.trim()).map((t) => ({ role: t.role, text: t.text.slice(0, 1500) }));
-const RESULT_MAX = 12_000;
+const RESULT_MAX = 8_000;
 
 export async function askStoreAI(store: Store, history: ChatTurn[], questionIn: string, opts: Opts = {}) {
   // The page the user is on, as context for "this order" / "is page par"
