@@ -46,6 +46,8 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
   return json({
     range, pay, view, label: rangeLabel(range), ...rem, list: delivered.rows, deliveredPage: { ...delivered, rows: undefined },
     pnl: { ...money, list: orders.rows }, ordersPage: { ...orders, rows: undefined },
+    // Every shipped order in the period, for the "which orders" list behind the shipped / delivered / RTO numbers
+    shipList: money.list.map((o) => ({ id: o.id, name: o.name, status: o.status, product: o.items, customer: o.customer, city: o.city, paise: o.price, method: o.method, at: o.deliveredAt ?? o.at })),
     cod, owner, products, today: istDay(new Date()), costAction: `${storePath(store.id)}/product-costs`,
   });
 }
@@ -264,20 +266,25 @@ function Kpi({ i, label, paise, sub, tone }: { i: number; label: string; paise: 
 function Funnel({ d }: { d: LD }) {
   const p = d.pnl;
   const n = p.shipped || 1;
-  const parts = [{ l: "Delivered", v: p.delivered, c: "#12b76a" }, { l: "RTO", v: p.rto, c: "#f04438" }, { l: "In transit", v: p.inTransit, c: "#98a2b3" }];
-  return (
+  const parts = [{ l: "Delivered", v: p.delivered, c: "#12b76a", k: "delivered" }, { l: "RTO", v: p.rto, c: "#f04438", k: "rto" }, { l: "In transit", v: p.inTransit, c: "#98a2b3", k: "transit" }] as const;
+  const [open, setOpen] = useState<null | "all" | "delivered" | "rto" | "transit">(null);
+  const isRto = (st: string | null) => st === "rto" || st === "rto_transit" || st === "returned";
+  const rows = d.shipList.filter((o) => open === "all" || (open === "delivered" ? o.status === "delivered" : open === "rto" ? isRto(o.status) : o.status !== "delivered" && !isRto(o.status)));
+  const title = open === "all" ? "Shipped orders" : open === "delivered" ? "Delivered orders" : open === "rto" ? "RTO orders" : "In transit";
+  return (<>
+    {open && <OrderSheet title={`${title} · ${/\d/.test(d.label) ? d.label : d.label.toLowerCase()}`} rows={rows} onClose={() => setOpen(null)} />}
     <section className="panel rise px-4 py-3.5 sm:px-5 sm:py-4" style={{ animationDelay: "240ms" }}>
       <div className="flex flex-wrap items-baseline justify-between gap-3">
-        <p className="text-[13px] text-ink-soft"><b className="num text-[20px] font-semibold text-ink">{p.shipped.toLocaleString("en-IN")}</b> shipped {/\d/.test(d.label) ? d.label : d.label.toLowerCase()}</p>
+        <button type="button" onClick={() => setOpen("all")} className="text-left text-[13px] text-ink-soft hover:text-ink"><b className="num text-[20px] font-semibold text-ink underline decoration-dotted underline-offset-4">{p.shipped.toLocaleString("en-IN")}</b> shipped {/\d/.test(d.label) ? d.label : d.label.toLowerCase()}</button>
         <div className="flex flex-wrap gap-x-4 gap-y-1 text-[12.5px]">
-          {parts.map((x) => <span key={x.l} className="flex items-center gap-1.5"><i className="h-2 w-2 rounded-full" style={{ background: x.c }} /><span className="text-ink-soft">{x.l}</span><b className="num">{x.v.toLocaleString("en-IN")}</b><span className="num text-ink-faint">{Math.round((x.v / n) * 100)}%</span></span>)}
+          {parts.map((x) => <button type="button" key={x.l} onClick={() => setOpen(x.k)} title={`See ${x.l.toLowerCase()} orders`} className="flex items-center gap-1.5 rounded-md px-1 hover:bg-paper"><i className="h-2 w-2 rounded-full" style={{ background: x.c }} /><span className="text-ink-soft">{x.l}</span><b className="num underline decoration-dotted underline-offset-4">{x.v.toLocaleString("en-IN")}</b><span className="num text-ink-faint">{Math.round((x.v / n) * 100)}%</span></button>)}
         </div>
       </div>
       <div className="mt-3 flex h-2 overflow-hidden rounded-full bg-paper-sunk">
         {parts.map((x, i) => x.v > 0 && <div key={x.l} className="grow h-full" title={`${x.l}: ${x.v}`} style={{ width: `${(x.v / n) * 100}%`, background: x.c, animationDelay: `${300 + i * 120}ms` }} />)}
       </div>
     </section>
-  );
+  </>);
 }
 
 /** Team pay by person: hover (or tap) the Team pay line. */
@@ -367,7 +374,11 @@ function CodComing({ d }: { d: LD }) {
   if (!c.days.length) return null;
   const day = (s: string) => s === c.today ? "Today" : new Date(`${s}T00:00:00Z`).toLocaleDateString("en-IN", { timeZone: "UTC", weekday: "short", day: "numeric", month: "short" });
   const total = c.days.reduce((a, x) => a + x.paise, 0);
-  return (
+  const [open, setOpen] = useState<string | null>(null);
+  const pick = c.days.find((x) => x.day === open);
+  return (<>
+    {pick && <OrderSheet title={`COD coming ${day(pick.day)} · ${rp(pick.paise)}`} note={`Delivered COD orders whose cash the courier should pay out on this day (delivery + ${c.cycle} day${c.cycle === 1 ? "" : "s"}; Sunday moves to Monday). Prepaid orders aren't here: that money already came online.`}
+      rows={pick.list.map((o) => ({ id: o.id, name: o.name, status: "delivered", product: o.product, customer: o.customer, city: o.city, paise: o.paise, method: "COD", at: o.deliveredAt, tag: o.tag }))} onClose={() => setOpen(null)} />}
     <section className="panel rise p-5" style={{ animationDelay: "420ms" }}>
       <div className="mb-3 flex items-baseline justify-between gap-2">
         <h2 className="text-[15px] font-semibold">COD coming</h2>
@@ -375,15 +386,55 @@ function CodComing({ d }: { d: LD }) {
       </div>
       <ul className="space-y-1.5 text-[13px]">
         {c.days.slice(0, 5).map((x) => (
-          <li key={x.day} className="flex items-center justify-between rounded-lg px-2 py-1.5 transition hover:bg-paper">
-            <span className={x.day === c.today ? "font-semibold text-[#067647]" : "text-ink-soft"}>{day(x.day)}</span>
-            <span className="text-[12px] text-ink-faint">{x.orders} order{x.orders === 1 ? "" : "s"}</span>
-            <span className="num font-semibold">{rp(x.paise)}</span>
+          <li key={x.day}>
+            <button type="button" onClick={() => setOpen(x.day)} className="flex w-full items-center justify-between rounded-lg px-2 py-1.5 text-left transition hover:bg-paper">
+              <span className={x.day === c.today ? "font-semibold text-[#067647]" : "text-ink-soft"}>{day(x.day)}</span>
+              <span className="text-[12px] text-[#005bd3] underline decoration-dotted underline-offset-4">{x.orders} order{x.orders === 1 ? "" : "s"}</span>
+              <span className="num font-semibold">{rp(x.paise)}</span>
+            </button>
           </li>
         ))}
       </ul>
-      <p className="mt-2 text-[11px] text-ink-faint">Delivered COD, expected {c.cycle} day{c.cycle === 1 ? "" : "s"} after delivery.</p>
+      <p className="mt-2 text-[11px] text-ink-faint">Delivered COD, expected {c.cycle} day{c.cycle === 1 ? "" : "s"} after delivery. Tap a day to see its orders.</p>
     </section>
+  </>);
+}
+
+type SheetRow = { id: string; name: string; status: string | null; product: string; customer: string; city: string; paise: number; method: string; at: string | null; tag?: string | null };
+
+/** A side sheet listing orders: number (opens the order), product, customer, price, status. */
+function OrderSheet({ title, note, rows, onClose }: { title: string; note?: string; rows: SheetRow[]; onClose: () => void }) {
+  useEffect(() => { const k = (e: KeyboardEvent) => e.key === "Escape" && onClose(); window.addEventListener("keydown", k); return () => window.removeEventListener("keydown", k); }, [onClose]);
+  const st = (s: string | null) => s === "delivered" ? ["Delivered", "bg-[#ecfdf3] text-[#067647]"] : s === "rto" || s === "rto_transit" || s === "returned" ? ["RTO", "bg-[#fef3f2] text-[#b42318]"] : ["On the way", "bg-paper-sunk text-ink-soft"];
+  const when = (iso: string | null) => iso ? new Date(iso).toLocaleString("en-IN", { timeZone: "Asia/Kolkata", day: "numeric", month: "short", hour: "numeric", minute: "2-digit" }) : "";
+  const sum = rows.reduce((a, r) => a + (r.paise || 0), 0);
+  return (
+    <div className="fixed inset-0 z-[60] flex justify-end">
+      <button type="button" aria-label="Close" onClick={onClose} className="pnl-dim absolute inset-0 bg-black/30" />
+      <aside className="pnl-sheet relative flex h-full w-full max-w-[560px] flex-col bg-surface shadow-2xl" role="dialog" aria-label={title}>
+        <div className="flex items-start justify-between gap-3 border-b border-rule px-5 py-3.5">
+          <div className="min-w-0"><h2 className="text-[16px] font-semibold">{title}</h2><p className="text-[12px] text-ink-soft">{rows.length} order{rows.length === 1 ? "" : "s"} · {rp(sum)}</p>{note && <p className="mt-1 text-[11.5px] text-ink-faint">{note}</p>}</div>
+          <button type="button" onClick={onClose} aria-label="Close" className="grid h-9 w-9 shrink-0 place-items-center rounded-lg text-ink-soft transition hover:bg-paper hover:text-ink"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden><path d="M6 6l12 12M18 6 6 18" /></svg></button>
+        </div>
+        <ul className="flex-1 divide-y divide-rule overflow-y-auto">
+          {rows.length === 0 && <li className="px-5 py-10 text-center text-[13px] text-ink-faint">No orders</li>}
+          {rows.map((o) => { const [label, tone] = st(o.status); return (
+            <li key={o.id} className="px-5 py-3">
+              <div className="flex items-center justify-between gap-2">
+                <span className="flex min-w-0 items-center gap-2">
+                  <Link to={`/dashboard/orders/${encodeURIComponent(o.id)}`} className="num truncate font-semibold text-[#005bd3] hover:underline">{o.name}</Link>
+                  {o.tag && <span className="shrink-0 rounded bg-[#111827] px-1.5 py-0.5 text-[10px] font-bold text-white">{o.tag}</span>}
+                  <span className={`shrink-0 rounded-full px-2 py-0.5 text-[11px] font-semibold ${tone}`}>{label}</span>
+                </span>
+                <span className="num shrink-0 font-semibold">{rp(o.paise)}</span>
+              </div>
+              <p className="mt-0.5 text-[12.5px] text-ink">{o.product || "—"}</p>
+              <p className="mt-0.5 truncate text-[11.5px] text-ink-faint">{[o.customer, o.city, o.method, when(o.at)].filter(Boolean).join(" · ")}</p>
+            </li>
+          ); })}
+        </ul>
+      </aside>
+    </div>
   );
 }
 

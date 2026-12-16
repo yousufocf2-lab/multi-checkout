@@ -45,7 +45,8 @@ export default function TeamReport() {
   const selectedId = Number(sp.get("member")) || null;
   const selected = d.members.find((m) => m.id === selectedId) ?? null;
   const link = (id: number | "wai" | null) => { const p = new URLSearchParams(sp); if (id) p.set("member", String(id)); else p.delete("member"); return `?${p}`; };
-  const totals = useMemo(() => sum(d.members), [d.members]);
+  // Delivered / RTO / worked: each order once for the whole team (two people can work on the same order)
+  const totals = useMemo(() => ({ ...sum(d.members), ...(d.team ?? {}) }), [d.members, d.team]);
 
   return (
     <div className="mx-auto w-full max-w-6xl space-y-5 pb-10">

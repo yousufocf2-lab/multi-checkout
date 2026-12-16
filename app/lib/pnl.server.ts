@@ -15,6 +15,7 @@ import { stockCostsFor } from "./stock.server";
 import { addDays, type Range } from "./dates";
 import { fetchSpend } from "./meta.server";
 import { codAmount } from "./store-fulfil.server";
+import { tagsFor } from "./served.server";
 
 const RTO = new Set(["rto", "rto_transit", "returned"]);
 const daysIn = (r: Range) => Math.max(1, Math.round((new Date(`${addDays(r.until, 1)}T00:00:00Z`).getTime() - new Date(`${r.since}T00:00:00Z`).getTime()) / 86400_000));
@@ -220,7 +221,7 @@ export async function pnl(store: Store, range: Range, opts: { all?: boolean; exc
     const packing = packOfOrder(o.id);
     const total = Math.round(adsEach + salaryEach + packing + (ship ?? 0) + pc.paise);
     return {
-      id: o.id, name: o.name ?? `#${o.id.slice(-6).toUpperCase()}`, status: o.ship, method: o.method === "prepaid" ? "Prepaid" : "COD",
+      id: o.id, name: o.name ?? `#${o.id.slice(-6).toUpperCase()}`, status: o.ship, method: o.method === "prepaid" ? "Prepaid" : "COD", price: o.total,
       customer: `${o.customer.firstName} ${o.customer.lastName}`.trim(), city: o.customer.city, pin: o.customer.pincode, awb: o.awb, courier: o.courier,
       deliveredAt: o.deliveredAt?.toISOString() ?? null, items: o.items.map((l) => `${l.title}${l.variantTitle ? ` (${l.variantTitle})` : ""} × ${l.quantity}`).join("; "), revenue: value, product: isDel ? (pc.missing ? null : pc.paise) : 0,
       ads: Math.round(adsEach), shipping: ship, salary: Math.round(salaryEach), packing: Math.round(packing), net: value - total, costError: ship == null ? o.costError : null,
@@ -251,21 +252,30 @@ export async function pnl(store: Store, range: Range, opts: { all?: boolean; exc
 /** COD the courier should pay out: delivered COD orders by expected payout day (delivery + the store's COD cycle). */
 export async function codIncoming(store: Store) {
   const cycle = store.pnl?.codDays ?? 2;
-  const rows = await db.select({ method: orders.paymentMethod, total: orders.total, advance: orders.advance, at: orders.deliveredAt, courier: orders.courier })
-    .from(orders).where(and(eq(orders.storeId, store.id), eq(orders.shipStatus, "delivered"), inArray(orders.paymentMethod, ["cod", "partial"]),
+  // Stores this one ships for on its own courier account: their COD lands in this store's courier payout too
+  const tags = await tagsFor(store.id);
+  const ids = [store.id, ...tags.keys()];
+  const rows = await db.select({ id: orders.id, storeId: orders.storeId, name: orders.shopifyOrderName, items: orders.items, customer: orders.customer,
+      method: orders.paymentMethod, total: orders.total, advance: orders.advance, at: orders.deliveredAt, courier: orders.courier })
+    .from(orders).where(and(inArray(orders.storeId, ids), eq(orders.shipStatus, "delivered"), inArray(orders.paymentMethod, ["cod", "partial"]),
       gte(orders.deliveredAt, new Date(Date.now() - (cycle + 7) * 86400_000)))).limit(5000);
   const ist = (d: Date) => new Date(d.getTime() + 5.5 * 3600_000).toISOString().slice(0, 10);
   const today = ist(new Date());
-  const byDay = new Map<string, { day: string; paise: number; orders: number }>();
+  type CodOrder = { id: string; name: string; product: string; customer: string; city: string; paise: number; deliveredAt: string; tag: string | null };
+  const byDay = new Map<string, { day: string; paise: number; orders: number; list: CodOrder[] }>();
   for (const r of rows) {
     if (!r.at) continue;
     // The courier pays nothing on Sunday: what falls on Sunday comes on Monday (Friday's and Saturday's together)
     let due = addDays(ist(r.at), cycle);
     if (new Date(`${due}T12:00:00Z`).getUTCDay() === 0) due = addDays(due, 1);
     if (due < today) continue;
-    const b = byDay.get(due) ?? { day: due, paise: 0, orders: 0 };
-    b.paise += codAmount({ paymentMethod: r.method, total: r.total, advance: r.advance } as Parameters<typeof codAmount>[0]); b.orders++;
+    const b = byDay.get(due) ?? { day: due, paise: 0, orders: 0, list: [] };
+    const cash = codAmount({ paymentMethod: r.method, total: r.total, advance: r.advance } as Parameters<typeof codAmount>[0]);
+    b.paise += cash; b.orders++;
+    b.list.push({ id: r.id, name: r.name ?? `#${r.id.slice(-6).toUpperCase()}`, product: r.items.map((l) => `${l.title}${l.variantTitle ? ` (${l.variantTitle})` : ""} × ${l.quantity}`).join("; "),
+      customer: `${r.customer.firstName ?? ""} ${r.customer.lastName ?? ""}`.trim(), city: r.customer.city ?? "", paise: cash, deliveredAt: r.at.toISOString(), tag: tags.get(r.storeId) ?? null });
     byDay.set(due, b);
   }
+  for (const b of byDay.values()) b.list.sort((x, y) => y.deliveredAt.localeCompare(x.deliveredAt));
   return { cycle, today, days: [...byDay.values()].sort((a, b) => a.day.localeCompare(b.day)) };
 }

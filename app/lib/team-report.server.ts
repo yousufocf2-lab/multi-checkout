@@ -46,11 +46,11 @@ export async function teamReport(store: Store, from: Date, to: Date) {
   });
   const by = new Map(members.map((m) => [m.id, blank(m)]));
   const wai = await waiStats(store, from, to).catch(() => null);
-  if (!ids.length) return { members: [] as MemberStats[], daily: [] as { day: string; member: number; kind: string; n: number }[], wai };
+  if (!ids.length) return { members: [] as MemberStats[], daily: [] as { day: string; member: number; kind: string; n: number }[], wai, team: null as null | { deliveredOrders: number; deliveredRevenue: number; rtoOrders: number; workedOrders: number } };
   const idList = sql.join(ids.map((id) => sql`${id}`), sql`, `);
   const F = from.toISOString(), T = to.toISOString();
 
-  const [confirm, assigned, attempts, aband, abAssigned, ofd, delivered, daily] = await Promise.all([
+  const [confirm, assigned, attempts, aband, abAssigned, ofd, delivered, daily, whole] = await Promise.all([
     rows(sql`select assigned_to m, call_status s, count(*)::int c,
         count(*) filter (where ship_status = 'delivered')::int d,
         count(*) filter (where ship_status in ('rto','rto_transit','returned'))::int r,
@@ -90,6 +90,13 @@ export async function teamReport(store: Store, from: Date, to: Date) {
         union all select call_at, call_assigned_to, 'abandoned' from checkout_sessions where store_id = ${S} and call_assigned_to in (${idList}) and call_at >= ${F}::timestamptz and call_at < ${T}::timestamptz and call_status is not null
         union all select created_at, member_id, 'ofd' from ofd_call_events where store_id = ${S} and member_id in (${idList}) and created_at >= ${F}::timestamptz and created_at < ${T}::timestamptz
       ) x group by 1, 2, 3 order by 1`),
+    // The whole team, each order counted once (a caller's confirmation and the delivery manager's OFD call are the same order)
+    rows(sql`select count(*) filter (where o.ship_status = 'delivered')::int c, coalesce(sum(o.total) filter (where o.ship_status = 'delivered'), 0)::bigint rev,
+        count(*) filter (where o.ship_status in ('rto','rto_transit','returned'))::int r, count(*)::int w from (
+        select id oid from orders where store_id = ${S} and assigned_to in (${idList}) and call_status = 'confirmed' and call_at >= ${F}::timestamptz and call_at < ${T}::timestamptz
+        union select call_order_id from checkout_sessions where store_id = ${S} and call_assigned_to in (${idList}) and call_order_id is not null and call_order_id <> 'pending' and call_at >= ${F}::timestamptz and call_at < ${T}::timestamptz
+        union select order_id from ofd_call_events where store_id = ${S} and member_id in (${idList}) and created_at >= ${F}::timestamptz and created_at < ${T}::timestamptz
+      ) t join orders o on o.id = t.oid`),
   ]);
 
   for (const r of confirm) {
@@ -121,7 +128,9 @@ export async function teamReport(store: Store, from: Date, to: Date) {
   const dailyOut = daily.map((r) => ({ day: String(r.day), member: n(r.m), kind: String(r.kind), n: n(r.n) }));
   for (const d of dailyOut) { const x = by.get(d.member); if (x) x.actions += d.n; }
   const list = [...by.values()].filter((m) => members.find((x) => x.id === m.id)?.active || m.actions > 0);
-  return { members: list, daily: dailyOut, wai };
+  const w = whole[0];
+  const team = { deliveredOrders: n(w?.c), deliveredRevenue: n(w?.rev), rtoOrders: n(w?.r), workedOrders: n(w?.w) };
+  return { members: list, daily: dailyOut, wai, team };
 }
 
 /** What Wai did in the period: chats answered, orders it confirmed or cancelled (and what happened to them), chats handed to a person. */

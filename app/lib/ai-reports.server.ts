@@ -92,6 +92,8 @@ export async function teamPerformance(store: Store, i: In) {
   const wai = r.wai;
   return {
     range: { since: w.since, until: w.until }, members: r.members,
+    // The whole team with each order counted once (don't add up members: two people can work on one order)
+    wholeTeam: r.team,
     // Wai (you) on WhatsApp: orders you confirmed / cancelled yourself, and how they went
     wai: wai ? {
       confirmedByYou: wai.confirmed, cancelledByYou: wai.cancelled, ofThoseDelivered: wai.delivered, ofThoseRto: wai.rto, ofThoseStillOpen: wai.open,
