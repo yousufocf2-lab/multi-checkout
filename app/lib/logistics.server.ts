@@ -587,3 +587,31 @@ export function startShipmentWatcher() {
 }
 
 export type { CourierAccount };
+
+export type ActivityKind = "shipped" | "delivered" | "rto" | "transit" | "ofd" | "ndr";
+
+/** The orders behind one number on the Shipments card: the same rules as shipmentActivity, as a list. */
+export async function shipmentActivityOrders(storeId: number, w: DateWindow, kind: ActivityKind) {
+  const shippedCol = sql`coalesce(${orders.shippedAt}, ${orders.createdAt})`;
+  const inWin = (expr: SQL | AnyColumn) => sql`(${w.from ? sql`${expr} >= ${w.from.toISOString()}::timestamptz` : sql`true`} and ${w.to ? sql`${expr} < ${w.to.toISOString()}::timestamptz` : sql`true`})`;
+  const cond = {
+    shipped: sql`${orders.shipStatus} <> 'cancelled' and ${inWin(shippedCol)}`,
+    delivered: sql`${orders.shipStatus} = 'delivered' and ${inWin(orders.deliveredAt)}`,
+    rto: sql`${orders.shipStatus} in ('rto', 'rto_transit', 'returned') and ${inWin(orders.shipStatusAt)}`,
+    transit: sql`${orders.shipStatus} = 'in_transit'`,
+    ofd: sql`${orders.ofdAt} is not null and ${inWin(orders.ofdAt)}`,
+    ndr: sql`${orders.ndrAt} is not null and ${inWin(orders.ndrAt)}`,
+  }[kind];
+  const at = { shipped: shippedCol, delivered: orders.deliveredAt, rto: orders.shipStatusAt, transit: orders.shipStatusAt, ofd: orders.ofdAt, ndr: orders.ndrAt }[kind];
+  const rows = await db.select({ id: orders.id, name: orders.shopifyOrderName, status: orders.shipStatus, items: orders.items, customer: orders.customer,
+      total: orders.total, method: orders.paymentMethod, at: sql<string | null>`${at}` })
+    .from(orders)
+    .where(and(eq(orders.storeId, storeId), isNotNull(orders.shipStatus), gt(orders.createdAt, new Date(Date.now() - 400 * 86400_000)), cond))
+    .orderBy(sql`${at} desc nulls last`).limit(1000);
+  return rows.map((r) => ({
+    id: r.id, name: r.name ?? `#${r.id.slice(-6).toUpperCase()}`, status: r.status,
+    product: r.items.map((l) => `${l.title}${l.variantTitle ? ` (${l.variantTitle})` : ""} × ${l.quantity}`).join("; "),
+    customer: `${r.customer.firstName ?? ""} ${r.customer.lastName ?? ""}`.trim(), city: r.customer.city ?? "",
+    paise: r.total, method: r.method === "prepaid" ? "Prepaid" : r.method === "partial" ? "Part COD" : "COD", at: r.at ? new Date(r.at).toISOString() : null,
+  }));
+}

@@ -15,6 +15,7 @@ import { isPrincipal } from "~/lib/auth.server";
 import { codIncoming, pnl } from "~/lib/pnl.server";
 import { RevenueChart } from "~/components/charts";
 import { Icon } from "~/components/Icons";
+import { OrderSheet } from "~/components/OrderSheet";
 import { RangePicker } from "~/components/Overview";
 import { PageHeader } from "~/components/ui";
 import { requireStore, requireViewer } from "~/lib/auth.server";
@@ -275,9 +276,9 @@ function Funnel({ d }: { d: LD }) {
     {open && <OrderSheet title={`${title} · ${/\d/.test(d.label) ? d.label : d.label.toLowerCase()}`} rows={rows} onClose={() => setOpen(null)} />}
     <section className="panel rise px-4 py-3.5 sm:px-5 sm:py-4" style={{ animationDelay: "240ms" }}>
       <div className="flex flex-wrap items-baseline justify-between gap-3">
-        <button type="button" onClick={() => setOpen("all")} className="text-left text-[13px] text-ink-soft hover:text-ink"><b className="num text-[20px] font-semibold text-ink underline decoration-dotted underline-offset-4">{p.shipped.toLocaleString("en-IN")}</b> shipped {/\d/.test(d.label) ? d.label : d.label.toLowerCase()}</button>
+        <button type="button" onClick={() => setOpen("all")} className="text-left text-[13px] text-ink-soft"><b className="num text-[20px] font-semibold text-ink">{p.shipped.toLocaleString("en-IN")}</b> shipped {/\d/.test(d.label) ? d.label : d.label.toLowerCase()}</button>
         <div className="flex flex-wrap gap-x-4 gap-y-1 text-[12.5px]">
-          {parts.map((x) => <button type="button" key={x.l} onClick={() => setOpen(x.k)} title={`See ${x.l.toLowerCase()} orders`} className="flex items-center gap-1.5 rounded-md px-1 hover:bg-paper"><i className="h-2 w-2 rounded-full" style={{ background: x.c }} /><span className="text-ink-soft">{x.l}</span><b className="num underline decoration-dotted underline-offset-4">{x.v.toLocaleString("en-IN")}</b><span className="num text-ink-faint">{Math.round((x.v / n) * 100)}%</span></button>)}
+          {parts.map((x) => <button type="button" key={x.l} onClick={() => setOpen(x.k)} title={`See ${x.l.toLowerCase()} orders`} className="flex items-center gap-1.5"><i className="h-2 w-2 rounded-full" style={{ background: x.c }} /><span className="text-ink-soft">{x.l}</span><b className="num">{x.v.toLocaleString("en-IN")}</b><span className="num text-ink-faint">{Math.round((x.v / n) * 100)}%</span></button>)}
         </div>
       </div>
       <div className="mt-3 flex h-2 overflow-hidden rounded-full bg-paper-sunk">
@@ -389,54 +390,17 @@ function CodComing({ d }: { d: LD }) {
           <li key={x.day}>
             <button type="button" onClick={() => setOpen(x.day)} className="flex w-full items-center justify-between rounded-lg px-2 py-1.5 text-left transition hover:bg-paper">
               <span className={x.day === c.today ? "font-semibold text-[#067647]" : "text-ink-soft"}>{day(x.day)}</span>
-              <span className="text-[12px] text-[#005bd3] underline decoration-dotted underline-offset-4">{x.orders} order{x.orders === 1 ? "" : "s"}</span>
+              <span className="text-[12px] text-ink-faint">{x.orders} order{x.orders === 1 ? "" : "s"}</span>
               <span className="num font-semibold">{rp(x.paise)}</span>
             </button>
           </li>
         ))}
       </ul>
-      <p className="mt-2 text-[11px] text-ink-faint">Delivered COD, expected {c.cycle} day{c.cycle === 1 ? "" : "s"} after delivery. Tap a day to see its orders.</p>
+      <p className="mt-2 text-[11px] text-ink-faint">Delivered COD, expected {c.cycle} day{c.cycle === 1 ? "" : "s"} after delivery.</p>
     </section>
   </>);
 }
 
-type SheetRow = { id: string; name: string; status: string | null; product: string; customer: string; city: string; paise: number; method: string; at: string | null; tag?: string | null };
-
-/** A side sheet listing orders: number (opens the order), product, customer, price, status. */
-function OrderSheet({ title, note, rows, onClose }: { title: string; note?: string; rows: SheetRow[]; onClose: () => void }) {
-  useEffect(() => { const k = (e: KeyboardEvent) => e.key === "Escape" && onClose(); window.addEventListener("keydown", k); return () => window.removeEventListener("keydown", k); }, [onClose]);
-  const st = (s: string | null) => s === "delivered" ? ["Delivered", "bg-[#ecfdf3] text-[#067647]"] : s === "rto" || s === "rto_transit" || s === "returned" ? ["RTO", "bg-[#fef3f2] text-[#b42318]"] : ["On the way", "bg-paper-sunk text-ink-soft"];
-  const when = (iso: string | null) => iso ? new Date(iso).toLocaleString("en-IN", { timeZone: "Asia/Kolkata", day: "numeric", month: "short", hour: "numeric", minute: "2-digit" }) : "";
-  const sum = rows.reduce((a, r) => a + (r.paise || 0), 0);
-  return (
-    <div className="fixed inset-0 z-[60] flex justify-end">
-      <button type="button" aria-label="Close" onClick={onClose} className="pnl-dim absolute inset-0 bg-black/30" />
-      <aside className="pnl-sheet relative flex h-full w-full max-w-[560px] flex-col bg-surface shadow-2xl" role="dialog" aria-label={title}>
-        <div className="flex items-start justify-between gap-3 border-b border-rule px-5 py-3.5">
-          <div className="min-w-0"><h2 className="text-[16px] font-semibold">{title}</h2><p className="text-[12px] text-ink-soft">{rows.length} order{rows.length === 1 ? "" : "s"} · {rp(sum)}</p>{note && <p className="mt-1 text-[11.5px] text-ink-faint">{note}</p>}</div>
-          <button type="button" onClick={onClose} aria-label="Close" className="grid h-9 w-9 shrink-0 place-items-center rounded-lg text-ink-soft transition hover:bg-paper hover:text-ink"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden><path d="M6 6l12 12M18 6 6 18" /></svg></button>
-        </div>
-        <ul className="flex-1 divide-y divide-rule overflow-y-auto">
-          {rows.length === 0 && <li className="px-5 py-10 text-center text-[13px] text-ink-faint">No orders</li>}
-          {rows.map((o) => { const [label, tone] = st(o.status); return (
-            <li key={o.id} className="px-5 py-3">
-              <div className="flex items-center justify-between gap-2">
-                <span className="flex min-w-0 items-center gap-2">
-                  <Link to={`/dashboard/orders/${encodeURIComponent(o.id)}`} className="num truncate font-semibold text-[#005bd3] hover:underline">{o.name}</Link>
-                  {o.tag && <span className="shrink-0 rounded bg-[#111827] px-1.5 py-0.5 text-[10px] font-bold text-white">{o.tag}</span>}
-                  <span className={`shrink-0 rounded-full px-2 py-0.5 text-[11px] font-semibold ${tone}`}>{label}</span>
-                </span>
-                <span className="num shrink-0 font-semibold">{rp(o.paise)}</span>
-              </div>
-              <p className="mt-0.5 text-[12.5px] text-ink">{o.product || "—"}</p>
-              <p className="mt-0.5 truncate text-[11.5px] text-ink-faint">{[o.customer, o.city, o.method, when(o.at)].filter(Boolean).join(" · ")}</p>
-            </li>
-          ); })}
-        </ul>
-      </aside>
-    </div>
-  );
-}
 
 /** Product costs, packing, team pay and COD payout days, in a side sheet (owner only). */
 function CostsSheet({ d, onClose }: { d: LD; onClose: () => void }) {

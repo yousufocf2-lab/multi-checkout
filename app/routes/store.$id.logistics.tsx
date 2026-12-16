@@ -6,6 +6,7 @@ import { Form, Link, useActionData, useFetcher, useLoaderData, useNavigation, us
 import { useEffect, useState } from "react";
 import { CourierLogo } from "~/components/CourierLogo";
 import { Icon } from "~/components/Icons";
+import { OrderSheet, type SheetRow } from "~/components/OrderSheet";
 import { Notice, PasswordInput, Spinner, SubmitButton } from "~/components/ui";
 import { isPrincipal, requireStore, requireViewer } from "~/lib/auth.server";
 import { labelSummary } from "~/lib/labels-batch.server";
@@ -237,15 +238,22 @@ function Overview({ d, total, canBook, onGear }: { d: D; total: number; canBook:
   const nav = useNavigation();
   const syncing = nav.state === "submitting" && nav.formData?.get("intent") === "sync";
   void sp; void setSp; void total;
-  const showNdr = () => { const n = new URLSearchParams(sp); n.set("ship", "ndr"); n.delete("page"); setSp(n, { preventScrollReset: true }); document.getElementById("shipments")?.scrollIntoView({ behavior: "smooth" }); };
   const n = (x: number) => x.toLocaleString("en-IN");
+  // Tap a number: the orders behind it, in a side sheet (the card itself looks the same)
+  const list = useFetcher<{ rows: SheetRow[] }>();
+  const [open, setOpen] = useState<null | { kind: string; title: string }>(null);
+  const show = (kind: string, title: string) => () => {
+    setOpen({ kind, title });
+    const q = new URLSearchParams(sp); q.set("kind", kind);
+    list.load(`${base}/ship-list?${q.toString()}`);
+  };
   const cells = [
-    { label: "Shipped", value: n(a.shipped), sub: a.shipped ? `${n(a.picked)} picked up${a.shipped > a.picked ? ` · ${n(a.shipped - a.picked)} not yet` : ""} · ${d.rangeText}` : `Got an AWB · ${d.rangeText}` },
-    { label: "Delivered", value: n(a.delivered), sub: a.delivered ? `₹${Math.round(a.deliveredPaise / 100).toLocaleString("en-IN")} · ${rate(a.delivered)} of finished` : "None on these dates", tone: a.delivered ? "text-[#067647]" : "" },
-    { label: "RTO", value: n(a.rto), sub: a.rto ? `${rate(a.rto)} of finished` : "None on these dates", tone: done && a.rto / done > 0.2 ? "text-[#b42318]" : "" },
-    { label: "In transit", value: n(a.inTransit), sub: a.pickup ? `Right now · +${n(a.pickup)} awaiting pickup` : "Right now" },
-    { label: "Out for delivery", value: n(a.ofd), sub: a.outNow ? `${n(a.outNow)} still out right now` : "Went out on these dates", tone: a.ofd ? "text-[#3538cd]" : "" },
-    { label: "NDR", value: n(a.ndr), sub: a.ndrNow ? `${n(a.ndrNow)} waiting for re-attempt now` : "Failed deliveries on these dates", tone: a.ndr ? "text-[#b54708]" : "", onClick: a.ndrNow ? showNdr : undefined },
+    { label: "Shipped", value: n(a.shipped), sub: a.shipped ? `${n(a.picked)} picked up${a.shipped > a.picked ? ` · ${n(a.shipped - a.picked)} not yet` : ""} · ${d.rangeText}` : `Got an AWB · ${d.rangeText}`, onClick: show("shipped", "Shipped") },
+    { label: "Delivered", value: n(a.delivered), sub: a.delivered ? `₹${Math.round(a.deliveredPaise / 100).toLocaleString("en-IN")} · ${rate(a.delivered)} of finished` : "None on these dates", tone: a.delivered ? "text-[#067647]" : "", onClick: show("delivered", "Delivered") },
+    { label: "RTO", value: n(a.rto), sub: a.rto ? `${rate(a.rto)} of finished` : "None on these dates", tone: done && a.rto / done > 0.2 ? "text-[#b42318]" : "", onClick: show("rto", "RTO") },
+    { label: "In transit", value: n(a.inTransit), sub: a.pickup ? `Right now · +${n(a.pickup)} awaiting pickup` : "Right now", onClick: show("transit", "In transit") },
+    { label: "Out for delivery", value: n(a.ofd), sub: a.outNow ? `${n(a.outNow)} still out right now` : "Went out on these dates", tone: a.ofd ? "text-[#3538cd]" : "", onClick: show("ofd", "Out for delivery") },
+    { label: "NDR", value: n(a.ndr), sub: a.ndrNow ? `${n(a.ndrNow)} waiting for re-attempt now` : "Failed deliveries on these dates", tone: a.ndr ? "text-[#b54708]" : "", onClick: show("ndr", "NDR") },
   ];
   const accById = new Map(d.accounts.map((a) => [a.id, a]));
   return (
@@ -282,11 +290,11 @@ function Overview({ d, total, canBook, onGear }: { d: D; total: number; canBook:
             <p className={`num mt-0.5 text-[22px] font-semibold leading-tight tracking-tight ${c.tone || "text-ink"}`}>{c.value}</p>
             <p className="text-[11.5px] text-ink-faint">{c.sub}</p>
           </>;
-          return "onClick" in c && c.onClick
-            ? <button key={c.label} type="button" onClick={c.onClick} className="bg-surface px-5 py-3.5 text-left hover:bg-[#fafafa]">{body}</button>
-            : <div key={c.label} className="bg-surface px-5 py-3.5">{body}</div>;
+          return <button key={c.label} type="button" onClick={c.onClick} className="bg-surface px-5 py-3.5 text-left">{body}</button>;
         })}
       </div>
+      {open && <OrderSheet title={`${open.title} · ${d.rangeText}`} loading={list.state !== "idle"} note={open.kind === "transit" ? "In transit right now." : undefined}
+        rows={list.state === "idle" ? list.data?.rows ?? [] : []} onClose={() => setOpen(null)} />}
       {total > 0 && (
         <div className="border-t border-rule px-5 py-3">
           <div className="flex h-2 w-full overflow-hidden rounded-full bg-paper-sunk" role="img" aria-label="Shipments by status">
