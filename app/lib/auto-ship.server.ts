@@ -323,3 +323,51 @@ export async function reshipOrders(store: Store, ids: string[]) {
   }
   return { error: null, results };
 }
+
+/**
+ * "Ship all" (store owner): every confirmed order of this store (and of stores it serves, like A One Market) that has
+ * no tracking number yet goes to the courier now: no 30-minute retry wait, no shipping-time rule. Each order is
+ * claimed first, so the timer can never book it a second time. Couriers in the store's order; a failure tries the next.
+ */
+export async function shipAllConfirmed(store: Store) {
+  const { servedIds, serveLinks } = await import("./served.server");
+  const ids = await servedIds(store.id);
+  const links = await serveLinks();
+  const couriersOf = async (storeId: number) => (await db.select().from(courierAccounts).where(and(eq(courierAccounts.storeId, storeId), inArray(courierAccounts.courier, BOOKS)))
+    .orderBy(asc(courierAccounts.priority), asc(courierAccounts.createdAt))).filter(bookable);
+  const list = await db.select().from(orders).where(and(
+    inArray(orders.storeId, ids), inArray(orders.status, ["paid", "cod_placed"]), isNull(orders.awb), isNull(orders.courierRef),
+    eq(orders.callStatus, "confirmed"), like(orders.shopifyOrderId, "gp:%"),
+    or(isNull(orders.deliverOn), sql`${orders.deliverOn} <= (now() at time zone 'Asia/Kolkata')::date + 11`),
+  )).orderBy(asc(orders.createdAt)).limit(200);
+  const results: { id: string; name: string; ok: boolean; message: string }[] = [];
+  const storeCache = new Map<number, { s: Store; couriers: CourierAccount[] }>();
+  for (const o of list.filter((x) => !shipsNothing(x))) {
+    if (!storeCache.has(o.storeId)) {
+      const [s] = o.storeId === store.id ? [store] : await db.select().from(stores).where(eq(stores.id, o.storeId)).limit(1);
+      const host = links.find((l) => l.client === o.storeId)?.host ?? o.storeId; // a served store books on the host's couriers
+      storeCache.set(o.storeId, { s, couriers: await couriersOf(host) });
+    }
+    const { s, couriers } = storeCache.get(o.storeId)!;
+    const name = o.shopifyOrderName ?? `#${o.id.slice(-6).toUpperCase()}`;
+    if (!s || !couriers.length) { results.push({ id: o.id, name, ok: false, message: "No courier connected" }); continue; }
+    // Claim it (skips one the timer is booking this very second)
+    const claimed = await db.update(orders).set({ shipBookAt: new Date() }).where(and(eq(orders.id, o.id), isNull(orders.awb), isNull(orders.courierRef))).returning({ id: orders.id });
+    if (!claimed.length) continue;
+    const errors: string[] = [];
+    let done: { ok: boolean; awb?: string } = { ok: false };
+    for (const acc of couriers) {
+      const r = await bookOrder(s, o, acc);
+      if (r.ok) { done = { ok: true, awb: "awb" in r ? (r.awb as string | undefined) : undefined }; break; }
+      errors.push(r.error ?? "failed");
+    }
+    if (done.ok) results.push({ id: o.id, name, ok: true, message: done.awb ? `AWB ${done.awb}` : "Booked" });
+    else {
+      const msg = errors.length > 1 && errors.every(isPinError) ? `None of your couriers deliver to pincode ${o.customer.pincode}. Book it by hand.` : errors[errors.length - 1] || "Couldn't book";
+      await db.update(orders).set({ shipError: msg.slice(0, 500) }).where(eq(orders.id, o.id));
+      results.push({ id: o.id, name, ok: false, message: msg });
+    }
+  }
+  console.log(`[ship-all] ${store.name}: ${results.filter((r) => r.ok).length} booked, ${results.filter((r) => !r.ok).length} failed`);
+  return results;
+}

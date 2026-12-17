@@ -111,6 +111,15 @@ export async function action({ request, params }: ActionFunctionArgs) {
   const intent = String(fd.get("intent") ?? "");
   const id = String(fd.get("orderId") ?? "");
   const by = byName(viewer);
+  // Store owner: book every confirmed order without a tracking number now (no retry wait)
+  if (intent === "ship-all") {
+    if (!isPrincipal(viewer)) return json({ ok: null, error: "Only the store owner can do this" }, { status: 403 });
+    const { shipAllConfirmed } = await import("~/lib/auto-ship.server");
+    const r = await shipAllConfirmed(store);
+    const booked = r.filter((x) => x.ok).length, failed = r.filter((x) => !x.ok);
+    return json({ ok: r.length ? `${booked} booked${failed.length ? `, ${failed.length} failed` : ""}` : "No confirmed orders waiting", error: null,
+      shipAll: { booked, failed: failed.map((x) => ({ id: x.id, name: x.name, message: x.message })) } });
+  }
   // Customer complaints from WhatsApp (Wai): ticket copied → Wai tells the customer; done
   if (intent === "issue-copied" || intent === "issue-done") {
     if (!can(viewer, "ofd_calls") && !can(viewer, "orders")) return json({ ok: null, error: "Not allowed" }, { status: 403 });

@@ -178,6 +178,8 @@ export function OrdersPage({ d }: { d: D }) {
       }[d.tab]}</p>}
       {d.tab !== "team" && d.rule.mode === "confirmed" && d.rule.by !== "whatsapp" && <p className="px-1 text-[12px] text-ink-faint">Orders you confirm go to the courier automatically{d.rule.prepaidNow ? "; prepaid orders ship without a call" : ""}.</p>}
 
+      {d.tab === "confirmed" && !d.capped && <ShipAll />}
+
       {d.tab === "team" ? <Team d={d} /> : d.board.orders.length === 0 ? (
         <div className="panel flex flex-col items-center px-6 py-12 text-center">
           <span className="flex h-12 w-12 items-center justify-center rounded-full bg-pine-tint text-pine"><Icon name="check" className="h-5 w-5" /></span>
@@ -749,5 +751,41 @@ function CallerPicker({ d, onDone }: { d: D; onDone: (r: Res) => void }) {
         </move.Form>
       )}
     </section>
+  );
+}
+
+type ShipAllRes = Res & { shipAll?: { booked: number; failed: { id: string; name: string; message: string }[] } };
+/** Store owner only: sends every confirmed order that has no tracking number to the courier right now. */
+function ShipAll() {
+  const f = useFetcher<ShipAllRes>();
+  const busy = f.state !== "idle";
+  const r = f.data;
+  return (
+    <div className="panel px-4 py-3">
+      <div className="flex flex-wrap items-center gap-3">
+        <div className="min-w-0 flex-1">
+          <p className="text-[13.5px] font-semibold">Ship all confirmed orders now</p>
+          <p className="text-[12px] text-ink-faint">Books every confirmed order that has no tracking number yet, without waiting for the next automatic try.</p>
+        </div>
+        <f.Form method="post">
+          <input type="hidden" name="intent" value="ship-all" />
+          <button type="submit" disabled={busy} className="btn-primary h-9">
+            <Icon name="box" className="h-4 w-4" /> {busy ? "Booking…" : "Ship all"}
+          </button>
+        </f.Form>
+      </div>
+      {!busy && r && (r.error || r.ok) && (
+        <div className="mt-3 border-t border-rule pt-3 text-[12.5px]">
+          <p className={r.error ? "font-medium text-[#b42318]" : "font-medium"}>{r.error ?? r.ok}</p>
+          {r.shipAll && r.shipAll.failed.length > 0 && (
+            <ul className="mt-2 max-h-64 space-y-1 overflow-y-auto">
+              {r.shipAll.failed.map((x) => (
+                <li key={x.id} className="flex gap-2"><Link to={`/dashboard/orders/${x.id}`} className="shrink-0 font-semibold">{x.name}</Link><span className="text-ink-soft">{x.message}</span></li>
+              ))}
+            </ul>
+          )}
+        </div>
+      )}
+    </div>
   );
 }
