@@ -6,9 +6,10 @@ import { Form, Link, useActionData, useLoaderData, useNavigation, useSearchParam
 import { useEffect, useMemo, useState } from "react";
 import { requireViewer } from "~/lib/auth.server";
 import {
-  addItem, addModel, addPurchase, checkInReturns, deleteItem, deleteModel, deletePurchase, linkableProducts, recheckReturn, renameItem, setLinks, setRate, setStyle, stockPage,
+  addItem, addModel, addPurchase, checkInReturns, deleteItem, deleteModel, deletePurchase, linkableProducts, recheckReturn, renameItem, setBill, setLinks, setRate, setStyle, stockPage,
+  type BillInput, type PackLine,
 } from "~/lib/stock.server";
-import { CONDITION_LABEL, LOT_STATES, STYLE_LABEL, conditionsFor } from "~/lib/stock";
+import { CONDITION_LABEL, LOT_STATES, PACK_KEYS, STYLE_LABEL, conditionsFor } from "~/lib/stock";
 import type { LotState, PackKey, PackStyle, ReturnCondition } from "~/db/schema";
 
 export const meta: MetaFunction = () => [{ title: "Stock · Growpefy" }];
@@ -18,20 +19,30 @@ async function owner(request: Request) {
   if (v.role === "admin") {
     const id = Number(new URL(request.url).searchParams.get("owner"));
     if (!id || v.staff) throw new Response("Not found", { status: 404 });
-    return { ownerId: id, by: v.name };
+    return { ownerId: id, by: v.name, readOnly: false };
   }
   if (v.role !== "owner") throw new Response("Not found", { status: 404 });
-  return { ownerId: v.userId, by: v.member?.name ?? v.name };
+  // A team member opens it with Stock (or Accounts view: read only; the dashboard guard refuses their saves)
+  return { ownerId: v.userId, by: v.member?.name ?? v.name, readOnly: !!v.member && !v.member.perms.includes("stock") };
 }
 
 export async function loader({ request }: LoaderFunctionArgs) {
   const o = await owner(request);
   const tab = new URL(request.url).searchParams.get("tab") ?? "stock";
   const [page, products] = await Promise.all([stockPage(o.ownerId), tab === "setup" ? linkableProducts(o.ownerId) : Promise.resolve([])]);
-  return json({ ...page, products });
+  return json({ ...page, products, readOnly: o.readOnly });
 }
 
 const paise = (v: FormDataEntryValue | null) => Math.round(Number(String(v ?? "").replace(/[^0-9.]/g, "")) * 100);
+const maybePaise = (v: FormDataEntryValue | null) => String(v ?? "").trim() === "" ? null : paise(v);
+function billFrom(fd: FormData): BillInput {
+  const t = (k: string) => String(fd.get(k) ?? "");
+  return {
+    supplier: t("supplier"), gstin: t("gstin"), invoiceNo: t("invoiceNo"), invoiceDate: t("invoiceDate"),
+    taxablePaise: maybePaise(fd.get("taxable")), gstPaise: maybePaise(fd.get("gst")), billTotalPaise: maybePaise(fd.get("billTotal")),
+    sharePct: Number(fd.get("share")) || 100, pending: fd.get("pending") === "on",
+  };
+}
 const DAY = /^\d{4}-\d{2}-\d{2}$/;
 
 export async function action({ request }: ActionFunctionArgs) {
@@ -50,8 +61,13 @@ export async function action({ request }: ActionFunctionArgs) {
   }
   if (intent === "purchase") {
     const lines = fd.getAll("line").map((x) => { const [item, model, qty, rate, state] = String(x).split("|"); return { itemId: Number(item), modelId: Number(model), qty: Math.round(Number(qty)), unitPaise: Math.round(Number(rate) * 100), state: (state || "raw") as LotState }; });
-    const r = await addPurchase(o.ownerId, { receivedOn: day("receivedOn"), courierPaise: paise(fd.get("courier")), note: String(fd.get("note") ?? ""), lines }, o.by);
-    return json("error" in r ? { error: r.error } : { ok: `Stock added. Courier per piece: ₹${((r.each ?? 0) / 100).toFixed(2)}` });
+    const packs: PackLine[] = fd.getAll("pack").map((x) => { const [key, name, qty, per, amount] = String(x).split("|"); return { key: key as PackLine["key"], name, qty: Math.round(Number(qty)), perUnit: Math.round(Number(per) || 1), costPaise: Math.round(Number(amount) * 100) }; });
+    const r = await addPurchase(o.ownerId, { receivedOn: day("receivedOn"), courierPaise: paise(fd.get("courier")), note: String(fd.get("note") ?? ""), lines, packs, bill: billFrom(fd) }, o.by);
+    return json("error" in r ? { error: r.error } : { ok: "Stock added. Packing rates and orders since that day were worked out again." });
+  }
+  if (intent === "bill") {
+    await setBill(o.ownerId, Number(fd.get("id")), billFrom(fd));
+    return json({ ok: "Bill saved." });
   }
   if (intent === "delete-purchase") { await deletePurchase(o.ownerId, Number(fd.get("id"))); return json({ ok: "Purchase removed. Orders were worked out again." }); }
   if (intent === "rate") { await setRate(o.ownerId, String(fd.get("key")) as PackKey, paise(fd.get("rate")), day("from"), o.by); return json({ ok: "Rate saved." }); }
@@ -164,7 +180,7 @@ function Overview({ d, go }: { d: D; go: (t: string) => void }) {
         <div key={it.id} className="panel p-4">
           <div className="flex flex-wrap items-baseline justify-between gap-2">
             <h2 className="text-[17px] font-bold">{it.name}</h2>
-            <span className="text-[12.5px] text-ink-soft">{it.shipped} pieces sent out since stock began</span>
+            <span className="text-[12.5px] text-ink-soft">{it.shipped} pieces sent out since stock began{it.perDay > 0 ? ` · ${it.perDay}/day lately${it.daysLeft != null ? ` · lasts ~${it.daysLeft} days` : ""}` : ""}</span>
           </div>
           <div className="mt-3 grid gap-2 sm:grid-cols-2 lg:grid-cols-5">
             <Stat label="New stock in hand" value={String(it.newLeft)} note={`${it.newRaw} not packed · ${it.newBox} box · ${it.newPanni} panni${it.startRto ? ` · ${it.startRto} RTO` : ""} · ${inr(it.newValue)}`} tone="pine" />
@@ -314,58 +330,112 @@ function CheckIn({ d }: { d: D }) {
   );
 }
 
+const PACK_CHOICES: { key: string; label: string; per: number }[] = [
+  ...PACK_KEYS.map((k) => ({ key: k.key as string, label: k.label, per: k.key === "label" ? 400 : 1 })),
+  { key: "other", label: "Other (tape etc., not a per-parcel cost)", per: 1 },
+];
+const num = (v: string) => Number(v) || 0;
+
 function Purchases({ d }: { d: D }) {
   const busy = useNavigation().state !== "idle";
   const first = d.models[0];
   type L = { key: number; model: string; qty: string; rate: string; state: LotState };
+  type K = { key: number; kind: string; name: string; qty: string; per: string; amount: string };
   const blank = (k: number): L => ({ key: k, model: first ? `${first.itemId}|${first.id}` : "", qty: "", rate: "", state: "raw" });
-  const [lines, setLines] = useState<L[]>([blank(1)]);
+  const blankK = (k: number): K => ({ key: k, kind: "meesho_panni", name: "Courier panni (Meesho)", qty: "", per: "1", amount: "" });
+  const [lines, setLines] = useState<L[]>([]);
+  const [packs, setPacks] = useState<K[]>([]);
   const [courier, setCourier] = useState("");
+  const [billOpen, setBillOpen] = useState(false);
   const [confirmDel, setConfirmDel] = useState<number | null>(null);
-  const pieces = lines.reduce((a, l) => a + (Number(l.qty) || 0), 0);
-  const each = pieces ? (Number(courier) || 0) / pieces : 0;
-  const total = lines.reduce((a, l) => a + (Number(l.qty) || 0) * (Number(l.rate) || 0), 0) + (Number(courier) || 0);
-  useEffect(() => { setLines([blank(Date.now())]); setCourier(""); }, [d.purchases.length]); // eslint-disable-line react-hooks/exhaustive-deps
+  const [editBill, setEditBill] = useState<number | null>(null);
+  const goods = lines.reduce((a, l) => a + num(l.qty) * num(l.rate), 0);
+  const packValue = packs.reduce((a, x) => a + num(x.amount), 0);
+  const value = goods + packValue;
+  const tr = num(courier);
+  const share = (v: number) => (value > 0 ? (tr * v) / value : 0);
+  const any = lines.some((l) => num(l.qty) > 0) || packs.some((x) => num(x.qty) > 0);
+  useEffect(() => { setLines([]); setPacks([]); setCourier(""); setBillOpen(false); }, [d.purchases.length]); // eslint-disable-line react-hooks/exhaustive-deps
   const itemName = (id: number) => d.items.find((i) => i.id === id)?.name ?? "";
+  const input = "mt-1 h-10 w-full rounded-lg border border-rule px-2 text-[14px]";
   return (
     <div className="space-y-4">
-      <Form method="post" className="panel space-y-3 p-4">
-        <input type="hidden" name="intent" value="purchase" />
-        <h2 className="text-[15px] font-bold">Add new stock</h2>
-        <p className="text-[12.5px] text-ink-soft">One entry for one delivery from the manufacturer. Several models can come together; the courier charge is shared equally on every piece. For the stock you have today, add it once as "Opening stock" with today's date.</p>
-        {!d.models.length && <p className="text-[13px] text-[#b42318]">Add a product and its models in Products first.</p>}
-        <div className="grid gap-3 sm:grid-cols-3">
-          <label className="text-[12.5px] font-semibold">Received on<input type="date" name="receivedOn" defaultValue={d.today} max={d.today} className="mt-1 h-10 w-full rounded-lg border border-rule px-2 text-[14px]" required /></label>
-          <label className="text-[12.5px] font-semibold">Courier charge (₹)<input name="courier" inputMode="decimal" value={courier} onChange={(e) => setCourier(e.target.value)} placeholder="0" className="mt-1 h-10 w-full rounded-lg border border-rule px-2 text-[14px]" /></label>
-          <label className="text-[12.5px] font-semibold">Note<input name="note" placeholder="e.g. Opening stock" className="mt-1 h-10 w-full rounded-lg border border-rule px-2 text-[14px]" /></label>
-        </div>
-        <div className="space-y-2">
-          {lines.map((l, i) => (
-            <div key={l.key} className="grid grid-cols-[1fr_80px_100px_32px] items-end gap-2 sm:grid-cols-[1fr_200px_80px_100px_32px]">
-              <label className="text-[12px] font-semibold">Model
-                <select value={l.model} onChange={(e) => setLines((x) => x.map((y, j) => j === i ? { ...y, model: e.target.value } : y))} className="mt-1 h-10 w-full rounded-lg border border-rule px-2 text-[14px]">
-                  {d.models.map((m) => <option key={m.id} value={`${m.itemId}|${m.id}`}>{itemName(m.itemId)} · {m.name}</option>)}
-                </select>
-              </label>
-              <label className="col-span-4 text-[12px] font-semibold sm:col-span-1">Condition
-                <select value={l.state} onChange={(e) => setLines((x) => x.map((y, j) => j === i ? { ...y, state: e.target.value as LotState } : y))} className="mt-1 h-10 w-full rounded-lg border border-rule px-2 text-[13px]">
-                  {LOT_STATES.map((st) => <option key={st.id} value={st.id}>{st.label}</option>)}
-                </select>
-              </label>
-              <label className="text-[12px] font-semibold">Qty<input inputMode="numeric" value={l.qty} onChange={(e) => setLines((x) => x.map((y, j) => j === i ? { ...y, qty: e.target.value.replace(/\D/g, "") } : y))} className="mt-1 h-10 w-full rounded-lg border border-rule px-2 text-[14px]" /></label>
-              <label className="text-[12px] font-semibold">Rate (₹/pc)<input inputMode="decimal" value={l.rate} onChange={(e) => setLines((x) => x.map((y, j) => j === i ? { ...y, rate: e.target.value.replace(/[^0-9.]/g, "") } : y))} className="mt-1 h-10 w-full rounded-lg border border-rule px-2 text-[14px]" /></label>
-              <button type="button" onClick={() => setLines((x) => x.length > 1 ? x.filter((_, j) => j !== i) : x)} className="h-10 text-[18px] text-ink-faint" title="Remove">×</button>
-              {Number(l.qty) > 0 && l.model && <input type="hidden" name="line" value={`${l.model}|${Number(l.qty)}|${Number(l.rate) || 0}|${l.state}`} />}
-            </div>
-          ))}
-          <button type="button" onClick={() => setLines((x) => [...x, blank(Date.now())])} className="text-[13px] font-semibold text-pine">+ Another model</button>
-        </div>
-        <div className="rounded-lg bg-paper px-3 py-2 text-[13px]">
-          {pieces} pieces · courier {each ? `₹${each.toFixed(2)} per piece` : "—"} · total ₹{total.toLocaleString("en-IN", { maximumFractionDigits: 2 })}
-          {lines.filter((l) => Number(l.qty) > 0).map((l) => { const m = d.models.find((x) => `${x.itemId}|${x.id}` === l.model); return <span key={l.key} className="block text-[12px] text-ink-soft">{m?.name}: ₹{(Number(l.rate) || 0).toFixed(2)} + ₹{each.toFixed(2)} courier = <b>₹{((Number(l.rate) || 0) + each).toFixed(2)}</b> per piece</span>; })}
-        </div>
-        <button disabled={busy || !pieces} className="btn-primary h-10 px-5">{busy ? "Saving…" : "Add stock"}</button>
-      </Form>
+      {!d.readOnly && (
+        <Form method="post" className="panel space-y-3 p-4">
+          <input type="hidden" name="intent" value="purchase" />
+          <h2 className="text-[15px] font-bold">Add new stock</h2>
+          <p className="text-[12.5px] text-ink-soft">One entry for one delivery: products and/or packing material. Prices are your share, <b>before GST</b> (the GST is claimed back). The transport charge is shared by value, so a watch takes more of it than a panni. Packing material sets the packing rate from this day.</p>
+          <div className="grid gap-3 sm:grid-cols-3">
+            <label className="text-[12.5px] font-semibold">Received on<input type="date" name="receivedOn" defaultValue={d.today} max={d.today} className={input} required /></label>
+            <label className="text-[12.5px] font-semibold">Transport (₹, your share)<input name="courier" inputMode="decimal" value={courier} onChange={(e) => setCourier(e.target.value.replace(/[^0-9.]/g, ""))} placeholder="Porter + courier" className={input} /></label>
+            <label className="text-[12.5px] font-semibold">Note<input name="note" placeholder="e.g. Half of the bill, other half in the other account" className={input} /></label>
+          </div>
+
+          <div className="space-y-2">
+            <p className="text-[12.5px] font-bold uppercase tracking-wide text-ink-faint">Products</p>
+            {lines.map((l, i) => (
+              <div key={l.key} className="grid grid-cols-[1fr_80px_100px_32px] items-end gap-2 sm:grid-cols-[1fr_200px_80px_100px_32px]">
+                <label className="text-[12px] font-semibold">Model
+                  <select value={l.model} onChange={(e) => setLines((x) => x.map((y, j) => j === i ? { ...y, model: e.target.value } : y))} className={input}>
+                    {d.models.map((m) => <option key={m.id} value={`${m.itemId}|${m.id}`}>{itemName(m.itemId)} · {m.name}</option>)}
+                  </select>
+                </label>
+                <label className="col-span-4 text-[12px] font-semibold sm:col-span-1">Condition
+                  <select value={l.state} onChange={(e) => setLines((x) => x.map((y, j) => j === i ? { ...y, state: e.target.value as LotState } : y))} className={`${input} text-[13px]`}>
+                    {LOT_STATES.map((st) => <option key={st.id} value={st.id}>{st.label}</option>)}
+                  </select>
+                </label>
+                <label className="text-[12px] font-semibold">Qty<input inputMode="numeric" value={l.qty} onChange={(e) => setLines((x) => x.map((y, j) => j === i ? { ...y, qty: e.target.value.replace(/\D/g, "") } : y))} className={input} /></label>
+                <label className="text-[12px] font-semibold">Rate (₹/pc)<input inputMode="decimal" value={l.rate} onChange={(e) => setLines((x) => x.map((y, j) => j === i ? { ...y, rate: e.target.value.replace(/[^0-9.]/g, "") } : y))} className={input} /></label>
+                <button type="button" onClick={() => setLines((x) => x.filter((_, j) => j !== i))} className="h-10 text-[18px] text-ink-faint" title="Remove">×</button>
+                {num(l.qty) > 0 && l.model && <input type="hidden" name="line" value={`${l.model}|${num(l.qty)}|${num(l.rate)}|${l.state}`} />}
+              </div>
+            ))}
+            {d.models.length > 0
+              ? <button type="button" onClick={() => setLines((x) => [...x, blank(Date.now())])} className="text-[13px] font-semibold text-pine">+ Product model</button>
+              : <p className="text-[12.5px] text-ink-soft">Add a product and its models in Products to enter product stock.</p>}
+          </div>
+
+          <div className="space-y-2">
+            <p className="text-[12.5px] font-bold uppercase tracking-wide text-ink-faint">Packing material</p>
+            {packs.map((x, i) => {
+              const set = (patch: Partial<K>) => setPacks((a) => a.map((y, j) => j === i ? { ...y, ...patch } : y));
+              const pieces = num(x.qty) * Math.max(1, num(x.per));
+              const each = pieces ? (num(x.amount) + share(num(x.amount))) / pieces : 0;
+              return (
+                <div key={x.key} className="grid grid-cols-2 items-end gap-2 sm:grid-cols-[1fr_1fr_80px_90px_110px_32px]">
+                  <label className="text-[12px] font-semibold">Material
+                    <select value={x.kind} onChange={(e) => { const c = PACK_CHOICES.find((k) => k.key === e.target.value)!; set({ kind: c.key, name: c.key === "other" ? "" : c.label, per: String(c.per) }); }} className={`${input} text-[13px]`}>
+                      {PACK_CHOICES.map((k) => <option key={k.key} value={k.key}>{k.label}</option>)}
+                    </select>
+                  </label>
+                  <label className="text-[12px] font-semibold">Name on bill<input value={x.name} onChange={(e) => set({ name: e.target.value })} placeholder="e.g. Self adhesive tape" className={input} /></label>
+                  <label className="text-[12px] font-semibold">Qty<input inputMode="numeric" value={x.qty} onChange={(e) => set({ qty: e.target.value.replace(/\D/g, "") })} placeholder="rolls / pcs" className={input} /></label>
+                  <label className="text-[12px] font-semibold">Pcs per unit<input inputMode="numeric" value={x.per} onChange={(e) => set({ per: e.target.value.replace(/\D/g, "") })} title="A label roll has 400 labels" className={input} /></label>
+                  <label className="text-[12px] font-semibold">Amount (₹)<input inputMode="decimal" value={x.amount} onChange={(e) => set({ amount: e.target.value.replace(/[^0-9.]/g, "") })} placeholder="before GST" className={input} /></label>
+                  <button type="button" onClick={() => setPacks((a) => a.filter((_, j) => j !== i))} className="h-10 text-[18px] text-ink-faint" title="Remove">×</button>
+                  {pieces > 0 && x.kind !== "other" && <p className="col-span-2 -mt-1 text-[11.5px] text-ink-soft sm:col-span-6">{pieces.toLocaleString("en-IN")} pcs · ₹{each.toFixed(2)} each with transport → new {PACK_CHOICES.find((k) => k.key === x.kind)?.label.toLowerCase()} rate</p>}
+                  {num(x.qty) > 0 && x.name.trim() && <input type="hidden" name="pack" value={`${x.kind}|${x.name.replace(/\|/g, " ")}|${num(x.qty)}|${Math.max(1, num(x.per))}|${num(x.amount)}`} />}
+                </div>
+              );
+            })}
+            <button type="button" onClick={() => setPacks((a) => [...a, blankK(Date.now())])} className="text-[13px] font-semibold text-pine">+ Packing material</button>
+          </div>
+
+          <div className="rounded-lg border border-rule">
+            <button type="button" onClick={() => setBillOpen((o) => !o)} className="flex w-full items-center justify-between px-3 py-2.5 text-left text-[13.5px] font-semibold">
+              Supplier's bill (for your CA, input tax credit) <span className="text-ink-faint">{billOpen ? "−" : "+"}</span>
+            </button>
+            {billOpen && <BillFields />}
+          </div>
+
+          <div className="rounded-lg bg-paper px-3 py-2 text-[13px]">
+            Goods ₹{value.toLocaleString("en-IN", { maximumFractionDigits: 2 })} + transport ₹{tr.toLocaleString("en-IN")} = <b>₹{(value + tr).toLocaleString("en-IN", { maximumFractionDigits: 2 })}</b> (before GST)
+            {lines.filter((l) => num(l.qty) > 0).map((l) => { const m = d.models.find((x) => `${x.itemId}|${x.id}` === l.model); const t = share(num(l.qty) * num(l.rate)) / num(l.qty); return <span key={l.key} className="block text-[12px] text-ink-soft">{m?.name}: ₹{num(l.rate).toFixed(2)} + ₹{t.toFixed(2)} transport = <b>₹{(num(l.rate) + t).toFixed(2)}</b> per piece</span>; })}
+          </div>
+          <button disabled={busy || !any} className="btn-primary h-10 px-5">{busy ? "Saving…" : "Add stock"}</button>
+        </Form>
+      )}
       <div className="panel p-4">
         <h2 className="text-[15px] font-bold">Stock received</h2>
         {!d.purchases.length && <p className="mt-1 text-[13px] text-ink-soft">Nothing yet.</p>}
@@ -373,18 +443,33 @@ function Purchases({ d }: { d: D }) {
           {d.purchases.map((p) => (
             <li key={p.id} className="py-2.5 text-[13px]">
               <div className="flex flex-wrap items-baseline justify-between gap-2">
-                <p className="font-semibold">{dayLabel(p.receivedOn)} · {p.pieces} pieces · {inr(p.value)}{p.note ? <span className="font-normal text-ink-soft"> · {p.note}</span> : ""}</p>
-                <Form method="post" className="inline">
-                  <input type="hidden" name="intent" value="delete-purchase" /><input type="hidden" name="id" value={p.id} />
-                  {confirmDel === p.id
-                    ? <span className="inline-flex gap-1"><button disabled={busy} className="h-7 rounded-md bg-[#b42318] px-2 text-[12px] font-semibold text-white">Yes, remove</button><button type="button" onClick={() => setConfirmDel(null)} className="btn-secondary h-7 px-2 text-[12px]">No</button></span>
-                    : <button type="button" onClick={() => setConfirmDel(p.id)} className="text-[12px] text-ink-faint hover:text-[#b42318]">Remove</button>}
-                </Form>
+                <p className="font-semibold">{dayLabel(p.receivedOn)}{p.pieces ? ` · ${p.pieces} pieces` : ""} · {inr(p.value)}{p.note ? <span className="font-normal text-ink-soft"> · {p.note}</span> : ""}</p>
+                {!d.readOnly && (
+                  <Form method="post" className="inline">
+                    <input type="hidden" name="intent" value="delete-purchase" /><input type="hidden" name="id" value={p.id} />
+                    {confirmDel === p.id
+                      ? <span className="inline-flex gap-1"><button disabled={busy} className="h-7 rounded-md bg-[#b42318] px-2 text-[12px] font-semibold text-white">Yes, remove</button><button type="button" onClick={() => setConfirmDel(null)} className="btn-secondary h-7 px-2 text-[12px]">No</button></span>
+                      : <button type="button" onClick={() => setConfirmDel(p.id)} className="text-[12px] text-ink-faint hover:text-[#b42318]">Remove</button>}
+                  </Form>
+                )}
               </div>
               {p.lines.map((l, i) => (
-                <p key={i} className="text-[12.5px] text-ink-soft">{l.item} · <b className="text-ink">{l.model}</b> · {LOT_STATES.find((x) => x.id === l.state)?.label ?? ""} · {l.qty} × {inr(l.unitPaise)} + {inr(l.courierEachPaise)} courier · <b className="text-ink">{l.left} left</b></p>
+                <p key={i} className="text-[12.5px] text-ink-soft">{l.item} · <b className="text-ink">{l.model}</b> · {LOT_STATES.find((x) => x.id === l.state)?.label ?? ""} · {l.qty} × {inr(l.unitPaise)} + {inr(l.courierEachPaise)} transport · <b className="text-ink">{l.left} left</b></p>
               ))}
-              <p className="text-[11.5px] text-ink-faint">Courier {inr(p.courierPaise)}{p.by ? ` · added by ${p.by}` : ""}</p>
+              {p.packs.map((x, i) => (
+                <p key={`k${i}`} className="text-[12.5px] text-ink-soft">{x.name} · {x.qty}{x.perUnit > 1 ? ` × ${x.perUnit} pcs` : ""} · {inr(x.costPaise)} + {inr(x.transportPaise)} transport{x.key !== "other" ? <> · <b className="text-ink">{inr(x.eachPaise)} each</b></> : " · not a per-parcel cost"}</p>
+              ))}
+              <BillLine b={p.bill} />
+              <p className="text-[11.5px] text-ink-faint">Transport {inr(p.courierPaise)}{p.by ? ` · added by ${p.by}` : ""}
+                {!d.readOnly && <button type="button" onClick={() => setEditBill(editBill === p.id ? null : p.id)} className="ml-2 font-semibold text-pine">{p.bill.invoiceNo ? "Edit bill" : "Add bill details"}</button>}
+              </p>
+              {editBill === p.id && (
+                <Form method="post" className="mt-2 rounded-lg border border-rule" onSubmit={() => setEditBill(null)}>
+                  <input type="hidden" name="intent" value="bill" /><input type="hidden" name="id" value={p.id} />
+                  <BillFields b={p.bill} />
+                  <div className="px-3 pb-3"><button disabled={busy} className="btn-primary h-9 px-4 text-[13px]">Save bill</button></div>
+                </Form>
+              )}
             </li>
           ))}
         </ul>
@@ -393,11 +478,61 @@ function Purchases({ d }: { d: D }) {
   );
 }
 
+type Bill = D["purchases"][number]["bill"];
+const rs = (p: number | null | undefined) => (p == null ? "" : String(p / 100));
+function BillFields({ b }: { b?: Bill }) {
+  const input = "mt-1 h-9 w-full rounded-lg border border-rule px-2 text-[13.5px]";
+  return (
+    <div className="grid gap-2 p-3 sm:grid-cols-3">
+      <label className="text-[12px] font-semibold">Supplier<input name="supplier" defaultValue={b?.supplier ?? ""} className={input} /></label>
+      <label className="text-[12px] font-semibold">Supplier GSTIN<input name="gstin" defaultValue={b?.gstin ?? ""} className={input} /></label>
+      <label className="text-[12px] font-semibold">Invoice no.<input name="invoiceNo" defaultValue={b?.invoiceNo ?? ""} className={input} /></label>
+      <label className="text-[12px] font-semibold">Invoice date<input type="date" name="invoiceDate" defaultValue={b?.invoiceDate ?? ""} className={input} /></label>
+      <label className="text-[12px] font-semibold">Full bill total (₹, with GST)<input name="billTotal" inputMode="decimal" defaultValue={rs(b?.total)} className={input} /></label>
+      <label className="text-[12px] font-semibold">Your share (%)<input name="share" inputMode="numeric" defaultValue={b?.share ?? 100} className={input} /></label>
+      <label className="text-[12px] font-semibold">Your taxable value (₹)<input name="taxable" inputMode="decimal" defaultValue={rs(b?.taxable)} className={input} /></label>
+      <label className="text-[12px] font-semibold">Your GST (₹)<input name="gst" inputMode="decimal" defaultValue={rs(b?.gst)} className={input} /></label>
+      <label className="flex items-center gap-2 self-end pb-2 text-[12.5px] font-semibold"><input type="checkbox" name="pending" defaultChecked={b?.pending ?? false} /> Bill not received yet</label>
+    </div>
+  );
+}
+function BillLine({ b }: { b: Bill }) {
+  if (!b.invoiceNo && !b.supplier && !b.pending) return null;
+  return (
+    <p className={`mt-0.5 rounded-md px-2 py-1 text-[12px] ${b.pending ? "bg-[#fffaeb] text-[#93370d]" : "bg-[#f0f9ff] text-[#065986]"}`}>
+      {b.pending ? "Bill pending · " : "Bill · "}{[b.supplier, b.gstin && `GSTIN ${b.gstin}`, b.invoiceNo && `Inv ${b.invoiceNo}`, b.invoiceDate && dayLabel(b.invoiceDate)].filter(Boolean).join(" · ")}
+      {b.taxable != null && <> · taxable {inr(b.taxable)}</>}{b.gst != null && <> · GST {inr(b.gst)}</>}
+      {b.total != null && <> · full bill {inr(b.total)}{b.share < 100 ? ` (your share ${b.share}%)` : ""}</>}
+    </p>
+  );
+}
+
 function Packing({ d }: { d: D }) {
   const busy = useNavigation().state !== "idle";
   const P = d.pack;
   return (
     <div className="space-y-4">
+      {P.runway.length > 0 && (
+        <div className="panel p-4">
+          <h2 className="text-[15px] font-bold">Packing material left</h2>
+          <p className="text-[12.5px] text-ink-soft">Worked out from the parcels shipped since it was bought (nobody counts). Use per day = last 14 days. When you buy more, add it in New stock.</p>
+          <table className="mt-2 w-full text-[13px]">
+            <thead><tr className="text-left text-[11.5px] uppercase tracking-wide text-ink-faint"><th className="py-1.5">Material</th><th className="py-1.5 text-right">Bought</th><th className="py-1.5 text-right">Used</th><th className="py-1.5 text-right">Left</th><th className="py-1.5 text-right">Lasts</th></tr></thead>
+            <tbody className="divide-y divide-rule">
+              {P.runway.map((m) => (
+                <tr key={m.key}>
+                  <td className="py-1.5 font-semibold">{m.label}<span className="block text-[11px] font-normal text-ink-faint">since {dayLabel(m.since)} · {m.perDay}/day</span></td>
+                  <td className="py-1.5 text-right">{m.bought.toLocaleString("en-IN")}</td>
+                  <td className="py-1.5 text-right">{m.used.toLocaleString("en-IN")}</td>
+                  <td className={`py-1.5 text-right font-semibold ${m.left <= 0 ? "text-[#b42318]" : ""}`}>{m.left.toLocaleString("en-IN")}</td>
+                  <td className={`py-1.5 text-right ${m.daysLeft != null && m.daysLeft <= 7 ? "font-semibold text-[#b54708]" : ""}`}>{m.left <= 0 ? "Finished" : m.daysLeft == null ? "—" : `~${m.daysLeft} days`}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+
       <div className="panel p-4">
         <h2 className="text-[15px] font-bold">How new pieces are packed</h2>
         <p className="mt-1 text-[13px]">Now: <b>{STYLE_LABEL[P.style as PackStyle]}</b> · new piece costs <b>{inr(P.newCost[P.style as PackStyle])}</b></p>

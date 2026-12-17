@@ -2,7 +2,10 @@
 //
 // • Item = the owner's name for a product ("CiberModa Watch"); models = the manufacturer's models behind it (T500,
 //   S8 Pro…). Store products are linked to an item: every shipped order line of a linked product takes pieces.
-// • A purchase brings lots (model × qty × rate). Its courier charge is shared equally per piece of that purchase.
+// • A purchase brings lots (model × qty × rate) and/or packing material. Its transport charge is shared by value
+//   (a ₹1,000 watch takes more of it than a ₹1.5 panni). Purchases before this rule shared it equally per piece.
+// • Packing material bought sets the packing rate from that day: (price + transport share) ÷ pieces, before GST
+//   (the GST is claimed back as input tax credit). The bill's details are kept for the CA.
 // • Pieces go out in this order: RTO pieces back at the warehouse and checked by the stock manager (oldest first),
 //   then new stock, oldest purchase first. RTO in transit is not back yet.
 // • Packing: new pieces are packed in the style of the day (box or panni) at the material rates of the day. An RTO
@@ -11,7 +14,7 @@
 // • A damaged product or a stolen RTO is a loss of that piece's cost, on the day the stock manager marks it.
 import { and, asc, desc, eq, gte, inArray, isNotNull, isNull, lt, sql } from "drizzle-orm";
 import {
-  catalogItems, db, orders, stockItems, stockLinks, stockLots, stockModels, stockMoves, stockPackRates, stockPackStyles, stockPurchases, stockReturns, stores,
+  catalogItems, db, orders, stockItems, stockLinks, stockLots, stockModels, stockMoves, stockPackBuys, stockPackRates, stockPackStyles, stockPurchases, stockReturns, stores,
   type LotState, type PackKey, type PackStyle, type ReturnCondition,
 } from "~/db.server";
 import { istDay, productCosts } from "./costs.server";
@@ -282,20 +285,60 @@ export async function setLinks(ownerId: number, itemId: number, picks: { storeId
   }
 }
 
-/** A purchase: lots of models with their rate; the courier charge is shared equally per piece. */
-export async function addPurchase(ownerId: number, p: { receivedOn: string; courierPaise: number; note?: string; lines: { itemId: number; modelId: number; qty: number; unitPaise: number; state?: LotState }[] }, by: string) {
+export type BillInput = { supplier?: string; gstin?: string; invoiceNo?: string; invoiceDate?: string; taxablePaise?: number | null; gstPaise?: number | null; billTotalPaise?: number | null; sharePct?: number; pending?: boolean };
+export type PackLine = { key: PackKey | "other"; name: string; qty: number; perUnit: number; costPaise: number };
+
+/** A purchase: lots of models with their rate, and packing material with its cost (this account's share, before GST).
+ *  The transport charge is shared by value across every line. */
+export async function addPurchase(ownerId: number, p: { receivedOn: string; courierPaise: number; note?: string; lines: { itemId: number; modelId: number; qty: number; unitPaise: number; state?: LotState }[]; packs?: PackLine[]; bill?: BillInput }, by: string) {
   const lines = p.lines.filter((l) => l.qty > 0 && l.unitPaise >= 0);
-  if (!lines.length) return { error: "Add at least one model with a quantity." };
+  const packs = (p.packs ?? []).filter((x) => x.qty > 0 && x.costPaise >= 0 && x.name.trim());
+  if (!lines.length && !packs.length) return { error: "Add at least one model or packing item with a quantity." };
   const models = await db.select({ id: stockModels.id, itemId: stockModels.itemId }).from(stockModels).innerJoin(stockItems, eq(stockItems.id, stockModels.itemId)).where(eq(stockItems.ownerId, ownerId));
   for (const l of lines) if (!models.some((m) => m.id === l.modelId && m.itemId === l.itemId)) return { error: "Pick a model for every line." };
-  const pieces = lines.reduce((a, l) => a + l.qty, 0);
-  const each = pieces ? Math.round(Math.max(0, p.courierPaise) / pieces) : 0;
-  const [pu] = await db.insert(stockPurchases).values({ ownerId, receivedOn: p.receivedOn, courierPaise: Math.max(0, p.courierPaise), note: p.note?.trim().slice(0, 200) || null, createdBy: by }).returning();
+  const transport = Math.max(0, p.courierPaise);
+  const value = lines.reduce((a, l) => a + l.qty * l.unitPaise, 0) + packs.reduce((a, x) => a + x.costPaise, 0);
+  const pieces = lines.reduce((a, l) => a + l.qty, 0) + packs.reduce((a, x) => a + x.qty, 0);
+  // Transport share of a line: by value (equally per piece if nothing has a price)
+  const shareOf = (lineValue: number, lineQty: number) => value > 0 ? (transport * lineValue) / value : pieces ? (transport * lineQty) / pieces : 0;
+  const b = p.bill ?? {};
+  const clean = (v: string | undefined, n: number) => v?.trim().slice(0, n) || null;
+  const [pu] = await db.insert(stockPurchases).values({
+    ownerId, receivedOn: p.receivedOn, courierPaise: transport, note: p.note?.trim().slice(0, 200) || null, createdBy: by,
+    supplier: clean(b.supplier, 120), supplierGstin: clean(b.gstin?.toUpperCase(), 20), invoiceNo: clean(b.invoiceNo, 60),
+    invoiceDate: b.invoiceDate && /^\d{4}-\d{2}-\d{2}$/.test(b.invoiceDate) ? b.invoiceDate : null,
+    taxablePaise: b.taxablePaise ?? null, gstPaise: b.gstPaise ?? null, billTotalPaise: b.billTotalPaise ?? null,
+    sharePct: Math.min(100, Math.max(1, Math.round(b.sharePct ?? 100))), billPending: !!b.pending,
+  }).returning();
   const STATES: LotState[] = ["raw", "box", "panni", "rto_box", "rto_panni", "rto_label"];
-  for (const l of lines) await db.insert(stockLots).values({ purchaseId: pu.id, ownerId, itemId: l.itemId, modelId: l.modelId, qty: l.qty, unitPaise: l.unitPaise, courierEachPaise: each, state: STATES.includes(l.state as LotState) ? l.state : "raw" });
-  // Orders shipped since this purchase's date may have gone out with "no stock": work them out again
+  for (const l of lines) {
+    const each = l.qty ? Math.round(shareOf(l.qty * l.unitPaise, l.qty) / l.qty) : 0;
+    await db.insert(stockLots).values({ purchaseId: pu.id, ownerId, itemId: l.itemId, modelId: l.modelId, qty: l.qty, unitPaise: l.unitPaise, courierEachPaise: each, state: STATES.includes(l.state as LotState) ? l.state : "raw" });
+  }
+  for (const x of packs) {
+    const tr = Math.round(shareOf(x.costPaise, x.qty));
+    const per = Math.max(1, Math.round(x.perUnit || 1));
+    const isPack = PACK_KEYS.some((k) => k.key === x.key);
+    // The packing rate from this day: landed cost of one piece
+    const [rate] = isPack
+      ? await db.insert(stockPackRates).values({ ownerId, key: x.key as PackKey, paise: Math.round((x.costPaise + tr) / (x.qty * per)), fromDate: p.receivedOn, createdBy: `${by} · purchase` }).returning({ id: stockPackRates.id })
+      : [];
+    await db.insert(stockPackBuys).values({ purchaseId: pu.id, ownerId, key: isPack ? x.key : "other", name: x.name.trim().slice(0, 80), qty: x.qty, perUnit: per, costPaise: x.costPaise, transportPaise: tr, rateId: rate?.id ?? null });
+  }
+  // Orders shipped since this purchase's date may have gone out with "no stock" or old packing rates: work them out again
   await reallocateFrom(ownerId, p.receivedOn);
-  return { ok: true, id: pu.id, each };
+  return { ok: true, id: pu.id };
+}
+
+/** Fill in a bill that came later (invoice no., GST…), without touching the stock. */
+export async function setBill(ownerId: number, id: number, b: BillInput) {
+  const clean = (v: string | undefined, n: number) => v?.trim().slice(0, n) || null;
+  await db.update(stockPurchases).set({
+    supplier: clean(b.supplier, 120), supplierGstin: clean(b.gstin?.toUpperCase(), 20), invoiceNo: clean(b.invoiceNo, 60),
+    invoiceDate: b.invoiceDate && /^\d{4}-\d{2}-\d{2}$/.test(b.invoiceDate) ? b.invoiceDate : null,
+    taxablePaise: b.taxablePaise ?? null, gstPaise: b.gstPaise ?? null, billTotalPaise: b.billTotalPaise ?? null,
+    sharePct: Math.min(100, Math.max(1, Math.round(b.sharePct ?? 100))), billPending: !!b.pending,
+  }).where(and(eq(stockPurchases.id, id), eq(stockPurchases.ownerId, ownerId)));
 }
 
 export async function deletePurchase(ownerId: number, id: number) {
@@ -303,6 +346,9 @@ export async function deletePurchase(ownerId: number, id: number) {
   if (!pu) return;
   const lotIds = (await db.select({ id: stockLots.id }).from(stockLots).where(eq(stockLots.purchaseId, id))).map((l) => l.id);
   const firstUse = lotIds.length ? await db.select({ at: sql<string | null>`min(${stockMoves.at})::text` }).from(stockMoves).where(inArray(stockMoves.lotId, lotIds)) : [];
+  // The packing rates this purchase set go with it
+  const rateIds = (await db.select({ id: stockPackBuys.rateId }).from(stockPackBuys).where(eq(stockPackBuys.purchaseId, id))).map((r) => r.id).filter((x): x is number => x != null);
+  if (rateIds.length) await db.delete(stockPackRates).where(inArray(stockPackRates.id, rateIds));
   await db.delete(stockPurchases).where(eq(stockPurchases.id, id));
   const from = firstUse[0]?.at ? istDay(new Date(firstUse[0].at)) : pu.receivedOn;
   await reallocateFrom(ownerId, from < pu.receivedOn ? from : pu.receivedOn);
@@ -317,10 +363,82 @@ export async function setStyle(ownerId: number, style: PackStyle, fromDate: stri
   await db.insert(stockPackStyles).values({ ownerId, style, fromDate, createdBy: by });
 }
 
+// ---------- how long it lasts ----------
+const DAYS_SEEN = 14; // daily use = the average of the last 14 days
+
+/** Packing material bought vs. used (worked out from the parcels shipped, nobody counts), and how many days it lasts. */
+export type PackRunway = { key: PackKey; label: string; bought: number; used: number; left: number; perDay: number; daysLeft: number | null; since: string };
+async function packRunway(ownerId: number, pack: Awaited<ReturnType<typeof packBook>>): Promise<PackRunway[]> {
+  const buys = await db.select({ b: stockPackBuys, on: stockPurchases.receivedOn }).from(stockPackBuys)
+    .innerJoin(stockPurchases, eq(stockPurchases.id, stockPackBuys.purchaseId)).where(and(eq(stockPackBuys.ownerId, ownerId), sql`${stockPackBuys.key} <> 'other'`));
+  if (!buys.length) return [];
+  const today = istDay(new Date());
+  const recent = istDay(new Date(Date.now() - DAYS_SEEN * 86400_000));
+  const first = buys.reduce((a, x) => (x.on < a ? x.on : a), today);
+  const from = first < recent ? first : recent;
+  const own = (await db.select({ id: stores.id }).from(stores).where(eq(stores.ownerId, ownerId))).map((x) => x.id);
+  const day = sql<string>`to_char(${orders.shippedAt} at time zone 'Asia/Kolkata', 'YYYY-MM-DD')`;
+  const mday = sql<string>`to_char(${stockMoves.at} at time zone 'Asia/Kolkata', 'YYYY-MM-DD')`;
+  const [parcels, moves] = await Promise.all([
+    own.length ? db.select({ d: day, n: sql<number>`count(*)::int` }).from(orders)
+      .where(and(inArray(orders.storeId, own), isNotNull(orders.awb), gte(orders.shippedAt, new Date(`${from}T00:00:00+05:30`)), sql`coalesce(${orders.shipStatus}, '') <> 'cancelled'`)).groupBy(day) : Promise.resolve([]),
+    db.select({ d: mday, style: stockMoves.packStyle, source: stockMoves.source, n: sql<number>`count(*)::int` }).from(stockMoves)
+      .where(and(eq(stockMoves.ownerId, ownerId), inArray(stockMoves.source, ["lot", "short", "return"]), gte(stockMoves.at, new Date(`${from}T00:00:00+05:30`)))).groupBy(mday, stockMoves.packStyle, stockMoves.source),
+  ]);
+  // Pieces of one material used on a day
+  const usedOn = (key: PackKey, d: string) => {
+    const all = parcels.find((x) => x.d === d)?.n ?? 0;
+    const mv = moves.filter((x) => x.d === d);
+    const fresh = mv.filter((x) => x.source !== "return");
+    const n = (rows: typeof mv, style?: PackStyle) => rows.filter((x) => !style || x.style === style).reduce((a, x) => a + x.n, 0);
+    if (key === "label") return all; // every parcel
+    if (key === "inner_box" || key === "heat_panni") return n(fresh); // every new piece
+    if (key === "meesho_panni") return pack.styleOn(d) === "panni" ? Math.max(all - n(mv, "box"), n(mv, "panni")) : n(mv, "panni");
+    return n(mv, "box"); // outer box
+  };
+  const days = (a: string, b: string) => { const out: string[] = []; for (let t = new Date(`${a}T12:00:00Z`); istDay(t) <= b; t = new Date(t.getTime() + 86400_000)) out.push(istDay(t)); return out; };
+  return PACK_KEYS.filter((k) => buys.some((x) => x.b.key === k.key)).map((k) => {
+    const mine = buys.filter((x) => x.b.key === k.key);
+    const since = mine.reduce((a, x) => (x.on < a ? x.on : a), today);
+    const bought = mine.reduce((a, x) => a + x.b.qty * x.b.perUnit, 0);
+    const used = days(since, today).reduce((a, d) => a + usedOn(k.key, d), 0);
+    const perDay = days(recent, today).slice(1).reduce((a, d) => a + usedOn(k.key, d), 0) / DAYS_SEEN;
+    const left = bought - used;
+    return { key: k.key, label: k.label, bought, used, left, perDay: Math.round(perDay * 10) / 10, daysLeft: perDay > 0 ? Math.floor(Math.max(0, left) / perDay) : null, since };
+  });
+}
+
+/** Products: new pieces in hand + checked RTO ready to go, and how many days that lasts at the last 14 days' pace. */
+async function itemRunway(ownerId: number) {
+  const since = new Date(Date.now() - DAYS_SEEN * 86400_000);
+  const rows = await db.select({ itemId: stockMoves.itemId, n: sql<number>`count(*)::int` }).from(stockMoves)
+    .where(and(eq(stockMoves.ownerId, ownerId), inArray(stockMoves.source, ["lot", "short", "return"]), gte(stockMoves.at, since))).groupBy(stockMoves.itemId);
+  return new Map(rows.map((r) => [r.itemId, Math.round((r.n / DAYS_SEEN) * 10) / 10]));
+}
+
+/** Low-stock alerts for the home page: products and packing material running out (orders never stop for it). */
+export async function stockAlerts(ownerId: number) {
+  const out: { text: string; tone: "bad" | "warn" }[] = [];
+  const [first] = await db.select({ n: sql<number>`count(*)::int` }).from(stockPurchases).where(eq(stockPurchases.ownerId, ownerId));
+  if (!first?.n) return out;
+  const page = await stockPage(ownerId);
+  for (const it of page.items) {
+    const left = it.newLeft + it.readyBox + it.readyPanni;
+    if (it.perDay <= 0) continue;
+    if (left <= 0) out.push({ text: `${it.name}: stock finished (orders keep coming; add the new stock when it arrives)`, tone: "bad" });
+    else if (it.daysLeft != null && it.daysLeft <= 10) out.push({ text: `${it.name}: ${left} left, about ${it.daysLeft} day${it.daysLeft === 1 ? "" : "s"} at ${it.perDay}/day`, tone: it.daysLeft <= 4 ? "bad" : "warn" });
+  }
+  for (const m of page.pack.runway) {
+    if (m.left <= 0) out.push({ text: `${m.label}: finished by the count (buy more)`, tone: "bad" });
+    else if (m.daysLeft != null && m.daysLeft <= 7) out.push({ text: `${m.label}: about ${m.left} left, ~${m.daysLeft} day${m.daysLeft === 1 ? "" : "s"}`, tone: m.daysLeft <= 3 ? "bad" : "warn" });
+  }
+  return out;
+}
+
 // ---------- the page ----------
 export async function stockPage(ownerId: number) {
   await allocate(ownerId).catch((e) => console.error("[stock] allocate", e));
-  const [items, models, links, purchases, lots, used, shelf, moves, pending, pack, courier, ownStores] = await Promise.all([
+  const [items, models, links, purchases, lots, used, shelf, moves, pending, pack, courier, ownStores, packBuys, pace] = await Promise.all([
     db.select().from(stockItems).where(eq(stockItems.ownerId, ownerId)).orderBy(asc(stockItems.id)),
     db.select({ m: stockModels }).from(stockModels).innerJoin(stockItems, eq(stockItems.id, stockModels.itemId)).where(eq(stockItems.ownerId, ownerId)).orderBy(asc(stockModels.id)),
     db.select({ l: stockLinks, title: catalogItems.title, store: stores.name }).from(stockLinks).innerJoin(stockItems, eq(stockItems.id, stockLinks.itemId))
@@ -338,7 +456,10 @@ export async function stockPage(ownerId: number) {
       .where(and(eq(stockMoves.ownerId, ownerId), inArray(stockMoves.source, ["lot", "return", "short", "legacy"]), isNull(orders.deliveredAt),
         sql`coalesce(${orders.shipStatus}, '') not in ('delivered', 'rto', 'returned', 'cancelled')`)).groupBy(stockMoves.itemId),
     db.select({ id: stores.id, name: stores.name }).from(stores).where(and(eq(stores.ownerId, ownerId), eq(stores.active, true))).orderBy(asc(stores.id)),
+    db.select().from(stockPackBuys).where(eq(stockPackBuys.ownerId, ownerId)),
+    itemRunway(ownerId),
   ]);
+  const runway: PackRunway[] = await packRunway(ownerId, pack).catch((e) => { console.error("[stock] runway", e); return []; });
   const usedOf = new Map(used.map((u) => [u.lot, u.n]));
   const today = istDay(new Date());
   const modelName = new Map(models.map(({ m }) => [m.id, m.name]));
@@ -370,15 +491,20 @@ export async function stockPage(ownerId: number) {
       shipped: mv.filter((x) => x.source !== "short" && x.source !== "legacy").reduce((a, x) => a + x.n, 0), short: mv.filter((x) => x.source === "short").reduce((a, x) => a + x.n, 0),
       waiting: pending.reduce((a, p) => a + p.pieces.filter((x) => x.itemId === it.id).length, 0),
       links: links.filter((l) => l.l.itemId === it.id).map((l) => ({ storeId: l.l.storeId, catalogItemId: l.l.catalogItemId, title: l.title, store: l.store })),
+      perDay: pace.get(it.id) ?? 0,
+      daysLeft: (() => { const r = pace.get(it.id) ?? 0; const left = byModel.reduce((a, m) => a + m.left, 0) + ready.length; return r > 0 ? Math.floor(left / r) : null; })(),
     };
   });
 
   const purchaseRows = purchases.map((p) => {
     const ls = lotRows.filter((l) => l.purchaseId === p.id);
+    const pk = packBuys.filter((x) => x.purchaseId === p.id);
     return {
       id: p.id, receivedOn: p.receivedOn, courierPaise: p.courierPaise, note: p.note, by: p.createdBy,
       lines: ls.map((l) => ({ item: items.find((i) => i.id === l.itemId)?.name ?? "?", model: l.model, state: l.state, qty: l.qty, unitPaise: l.unitPaise, courierEachPaise: l.courierEachPaise, left: l.left })),
-      pieces: ls.reduce((a, l) => a + l.qty, 0), value: ls.reduce((a, l) => a + l.qty * l.unitPaise, 0) + p.courierPaise,
+      packs: pk.map((x) => ({ key: x.key, name: x.name, qty: x.qty, perUnit: x.perUnit, costPaise: x.costPaise, transportPaise: x.transportPaise, eachPaise: Math.round((x.costPaise + x.transportPaise) / Math.max(1, x.qty * x.perUnit)) })),
+      pieces: ls.reduce((a, l) => a + l.qty, 0), value: ls.reduce((a, l) => a + l.qty * l.unitPaise, 0) + pk.reduce((a, x) => a + x.costPaise, 0) + p.courierPaise,
+      bill: { supplier: p.supplier, gstin: p.supplierGstin, invoiceNo: p.invoiceNo, invoiceDate: p.invoiceDate, taxable: p.taxablePaise, gst: p.gstPaise, total: p.billTotalPaise, share: p.sharePct, pending: p.billPending },
     };
   });
 
@@ -396,6 +522,7 @@ export async function stockPage(ownerId: number) {
       styles: pack.styles.map((s) => ({ style: s.style, from: s.fromDate, by: s.createdBy })).reverse(),
       rates: PACK_KEYS.map((k) => ({ ...k, now: pack.rate(k.key, today), history: pack.rates.filter((r) => r.key === k.key).map((r) => ({ paise: r.paise, from: r.fromDate })).reverse() })),
       newCost: { box: pack.sum(NEW_PACK.box, today), panni: pack.sum(NEW_PACK.panni, today) },
+      runway,
       repack: {
         box_ok: pack.sum(["label"], today), box_outer: pack.sum(["outer_box", "label"], today),
         panni_ok: pack.sum(["meesho_panni", "label"], today), panni_inner: pack.sum(["outer_box", "label"], today),

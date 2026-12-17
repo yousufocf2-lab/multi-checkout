@@ -1002,6 +1002,13 @@
       "when": 1799204403000,
       "tag": "0142_wa_message_error",
       "breakpoints": true
+    },
+    {
+      "idx": 143,
+      "version": "7",
+      "when": 1799204404000,
+      "tag": "0143_stock_bills",
+      "breakpoints": true
     }
   ]
 }

@@ -2226,6 +2226,17 @@ export const stockPurchases = pgTable("stock_purchases", {
   receivedOn: date("received_on", { mode: "string" }).notNull(),
   courierPaise: integer("courier_paise").notNull().default(0),
   note: text("note"),
+  // The supplier's bill, for the CA (input tax credit). Amounts are this account's share of the bill.
+  supplier: text("supplier"),
+  supplierGstin: text("supplier_gstin"),
+  invoiceNo: text("invoice_no"),
+  invoiceDate: date("invoice_date", { mode: "string" }),
+  taxablePaise: integer("taxable_paise"),
+  gstPaise: integer("gst_paise"),
+  /** The full bill when it is shared with another account (e.g. half each) */
+  billTotalPaise: integer("bill_total_paise"),
+  sharePct: integer("share_pct").notNull().default(100),
+  billPending: boolean("bill_pending").notNull().default(false),
   createdBy: text("created_by"),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
 }, (t) => [index("stock_purchases_owner_idx").on(t.ownerId, t.receivedOn)]);
@@ -2243,6 +2254,22 @@ export const stockLots = pgTable("stock_lots", {
    *  rto_box / rto_panni / rto_label = RTO pieces at the start that go out first (outer box + label / courier panni + label / label only) */
   state: text("state").$type<LotState>().notNull().default("raw"),
 }, (t) => [index("stock_lots_owner_idx").on(t.ownerId)]);
+
+/** Packing material bought in a purchase. Its landed cost per piece (price + transport share, before GST) becomes the
+ *  packing rate from the purchase date. key "other" (tape and the like) is only a bill line, not a per-parcel cost. */
+export const stockPackBuys = pgTable("stock_pack_buys", {
+  id: serial("id").primaryKey(),
+  purchaseId: integer("purchase_id").notNull().references(() => stockPurchases.id, { onDelete: "cascade" }),
+  ownerId: integer("owner_id").notNull(),
+  key: text("key").$type<PackKey | "other">().notNull(),
+  name: text("name").notNull(),
+  /** Units on the bill (rolls, pieces) and pieces per unit (a label roll = 400 labels) */
+  qty: integer("qty").notNull(),
+  perUnit: integer("per_unit").notNull().default(1),
+  costPaise: integer("cost_paise").notNull(),
+  transportPaise: integer("transport_paise").notNull().default(0),
+  rateId: integer("rate_id"),
+}, (t) => [index("stock_pack_buys_owner_idx").on(t.ownerId)]);
 
 /** Packing material rates from a date (label ₹0.40, outer box ₹12.5 …). */
 export const stockPackRates = pgTable("stock_pack_rates", {
