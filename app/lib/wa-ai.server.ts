@@ -64,7 +64,11 @@ export const HANDOFF_REASONS: Record<string, string> = {
   offtopic: "Keeps asking off-topic things",
   repeat: "Repeating the same question",
   other: "Needs a person",
+  not_confirmed: "Order not confirmed yet: call to confirm and answer",
+  after_delivery: "Wrote after delivery (photos asked)",
 };
+/** Reasons only the system uses (not offered to the AI). */
+const SYSTEM_REASONS = ["not_confirmed", "after_delivery"];
 
 type Conv = typeof waConversations.$inferSelect;
 type Block = { type: "text"; text: string } | { type: "tool_use"; id: string; name: string; input: Record<string, unknown> } | { type: "tool_result"; tool_use_id: string; content: string; is_error?: boolean };
@@ -243,7 +247,7 @@ const TOOLS = [
     input_schema: {
       type: "object",
       properties: {
-        reason: { type: "string", enum: Object.keys(HANDOFF_REASONS) },
+        reason: { type: "string", enum: Object.keys(HANDOFF_REASONS).filter((k) => !SYSTEM_REASONS.includes(k)) },
         note: { type: "string", description: "One line for the team: what the customer wants (product, variant, problem)." },
       },
       required: ["reason", "note"],
@@ -525,6 +529,8 @@ const DELIVERY_PUSH = `- GETTING A PARCEL DELIVERED (an order already with the c
 
 const LANG_LAST = `
 
+LENGTH: keep every reply short: 1–3 short lines, no long lists, no repeating what they already know.
+
 LANGUAGE CHECK (before you send): the customer's latest message decides the language. Hindi (even typed in English letters, like "mujhe vapas karna hai", "order kab aayega") → write your WHOLE reply in Hindi in देवनागरी script, including every fixed line from these rules (translate them; keep numbers, order numbers and AWB as they are). English → English. Never send Hindi in English letters.`;
 
 function systemPrompt(store: Store, info: string, products: unknown, myOrders: unknown, customerName: string, canOrder: { allowed: boolean; why: string } = { allowed: true, why: "" }, ownerRules = "", catalog: { rows: unknown[]; n: number } = { rows: [], n: 0 }) {
@@ -679,7 +685,7 @@ async function callClaude(system: string, messages: Msg[]): Promise<{ content?: 
   const res = await fetch(API, {
     method: "POST",
     headers: { "x-api-key": process.env.ANTHROPIC_API_KEY ?? "", "anthropic-version": "2023-06-01", "content-type": "application/json" },
-    body: JSON.stringify({ model: aiModel(), max_tokens: 4000, system: blocks, tools: TOOLS, messages }),
+    body: JSON.stringify({ model: aiModel(), max_tokens: 1500, system: blocks, tools: TOOLS, messages }),
     signal: AbortSignal.timeout(60_000),
   });
   const j = (await res.json().catch(() => ({}))) as { content?: Block[]; stop_reason?: string; usage?: { input_tokens: number; output_tokens: number; cache_read_input_tokens?: number; cache_creation_input_tokens?: number }; error?: { message?: string } };
@@ -760,6 +766,32 @@ const isCloser = (t: string) => {
   return /^((ok+|okay|okey|k|kk|no|nope|nahi|nahin|nhi|na|nai|thik|theek|thk|thik h|thik hai|theek hai|thanks|thank you|thanku|thnx|thx|ty|shukriya|dhanyawad|dhanyavad|done|ji|ji nahi|ji ok|ji thik hai|acha|achha|accha|alright|fine|no thanks|nahi chahiye kuch|kuch nahi)\s*(sir|ji|bhai|hai|h)?\s*)+$/i.test(norm(raw));
 };
 
+/** "Order kab aayega?", "tracking", "status", "kahan hai": a plain status question, nothing wrong reported. */
+const isStatusAsk = (t: string) => {
+  const x = norm(t);
+  if (!x || x.length > 80) return false;
+  if (/(nahi|nahin|nhi|not|cancel|wapas|vapas|return|problem|issue|call|refund|kharab|galat|wrong|fraud|abhi tak|ab tak|still|delay|late|kyu|kyon|why|paisa|paise|money|complain|shikayat|address|pata badal)/.test(x)) return false;
+  return /(kab (tak )?(aa|a|mil)|kab aayega|kab ayega|kab aaega|kab milega|kab tak|kaha(n)? (hai|h|tak)|kaha(n)? pahu|status|track|tracking|awb|where is|when will|delivery date|kab deliver|order (kab|kaha))/.test(x)
+    || /(कब (तक )?(आ|मिल)|कहाँ (है|तक)|ट्रैक|स्टेटस)/.test(t);
+};
+const DELIVERED_TEXT = (lang: "en" | "hi", order: string) => lang === "en"
+  ? `Hello 🙏 Your order ${order} has been delivered. If anything is wrong with the product, please send these 3 photos:
+1. The label slip on the parcel, showing your name and the AWB number.
+2. The product inside.
+3. A close-up photo of the label that is easy to read.
+Our team will help you as soon as we get them.`
+  : `नमस्ते 🙏 आपका ऑर्डर ${order} डिलीवर हो चुका है। अगर प्रोडक्ट में कोई भी परेशानी है, तो कृपया ये 3 फोटो भेज दीजिए:
+1. पार्सल के ऊपर वाली लेबल स्लिप, जिसमें आपका नाम और AWB नंबर दिखे।
+2. अंदर का प्रोडक्ट।
+3. लेबल की एक क्लोज़-अप फोटो, जो आसानी से पढ़ी जा सके।
+फोटो मिलते ही हमारी टीम आपकी मदद करेगी।`;
+const HOLD_TEXT = (lang: "en" | "hi", order: string) => lang === "en"
+  ? `Hello 🙏 Your order ${order} is yet to be confirmed. Our team will call you shortly to confirm it and answer your question.`
+  : `नमस्ते 🙏 आपका ऑर्डर ${order} अभी कन्फर्म होना बाकी है। हमारी टीम आपको जल्द ही कॉल करके इसे कन्फर्म करेगी और आपके सवाल का जवाब भी देगी।`;
+const STATUS_TEXT = (lang: "en" | "hi", order: string, status: string, edd: string | undefined, link: string) => lang === "en"
+  ? `Your order ${order}: ${status}${edd ? `. Expected delivery: ${edd}` : ""}.\nTrack it here: ${link} 🙏`
+  : `आपका ऑर्डर ${order}: ${status}${edd ? `। अनुमानित डिलीवरी: ${edd}` : ""}।\nयहाँ ट्रैक करें: ${link} 🙏`;
+
 /** Status-only view of an order the customer names by number (no items, amount, name or address). */
 async function lookupOrder(store: Store, num: string) {
   const n = String(num).replace(/[^\dA-Za-z]/g, "").slice(0, 20);
@@ -821,17 +853,62 @@ async function replyWithAi(storeId: number, convId: number, waMessageId: string)
     if (r.id) await logOutbound(store.id, conv.phone, { ...log, waMessageId: r.id, sentBy: WAI_SENDER, chargedPaise: charged, ...(gp ? { line: "growpefy" as const } : {}) });
     return r;
   };
-  // After the customer's latest order is delivered, Wai only takes PRODUCT COMPLAINTS (3 photos, then "3 working days");
-  // anything else stays with the team
-  const [latest] = await db.select({ ship: orders.shipStatus, delivered: orders.deliveredAt }).from(orders)
+  // The customer's latest order decides whether the AI is needed at all (saves most of Wai's cost)
+  const [latest] = await db.select().from(orders)
     .where(and(eq(orders.storeId, store.id), sql`right(regexp_replace(${orders.customer}->>'phone', '\\D', '', 'g'), 10) = ${conv.phone.slice(-10)}`))
     .orderBy(desc(orders.createdAt)).limit(1);
-  const afterDelivery = !!latest && (latest.ship === "delivered" || !!latest.delivered);
+  const afterDelivery = !!latest && !latest.cancelledAt && (latest.shipStatus === "delivered" || !!latest.deliveredAt);
+  const recentAt = (at?: string | null) => !!at && Date.now() - Date.parse(at) < 72 * 3600_000;
+  // A Wai conversation that needs the AI's judgement is running: confirming on chat, collecting details, a message Wai sent first
+  const waiFlow = (!!conv.ai?.confirmAsk && recentAt(conv.ai.confirmAsk.at)) || (!!conv.ai?.collect && recentAt(conv.ai.collect.at)) || (!!conv.ai?.reach && recentAt(conv.ai.reach.at)) || !!conv.ai?.issue;
+  const held = conv.ai?.held;
+  const hold = async (o: typeof orders.$inferSelect, kind: "unconfirmed" | "delivered", text: string, note: string) => {
+    if (held?.orderId === o.id && held.kind === kind) return; // already told once: the team answers from here
+    const patch: ConvAi = { held: { orderId: o.id, kind, at: new Date().toISOString() } };
+    await db.update(waConversations).set({ ai: sql`coalesce(${waConversations.ai}, '{}'::jsonb) || ${JSON.stringify(patch)}::jsonb` }).where(eq(waConversations.id, conv.id));
+    await out({ type: "text", text: { body: text } }, { kind: "text", body: text });
+    await setHandoff(store.id, conv.id, kind === "delivered" ? "after_delivery" : "not_confirmed", note, handoffFor(cfg, conv.id), true);
+    console.log(`[wa-ai] store ${store.id} conv ${conv.id}: ${kind}, fixed message sent, no AI`);
+  };
+  const orderName = (o: typeof orders.$inferSelect) => o.shopifyOrderName ?? `#${o.id.slice(-6).toUpperCase()}`;
 
-  // The customer only closed the chat ("ok", "no", "nahi", "thanks", 👍) after Wai's "anything else?" or a plain
-  // statement: no reply, wait for their next message (endless "koi sawal ho to poochiye" irritates people)
+  // 1. Delivered: Wai doesn't talk any more. Once, a fixed message asking for the 3 photos if anything is wrong; the team does the rest.
+  if (afterDelivery && latest && !conv.ai?.issue) {
+    if (isCloser(lastIn.body)) return;
+    const lang = await chatLanguage(conv.id);
+    await hold(latest, "delivered", DELIVERED_TEXT(lang, orderName(latest)), `After delivery, customer wrote: "${lastIn.body.slice(0, 120)}"`);
+    return;
+  }
+  // 2. An order nobody has confirmed yet (not on a call, not with Wai): no AI chat, the caller confirms and answers
+  const unconfirmed = !!latest && !latest.cancelledAt && ["paid", "cod_placed"].includes(latest.status) && latest.paymentMethod !== "prepaid"
+    && !latest.awb && !latest.courierRef && latest.callStatus !== "confirmed" && latest.callStatus !== "cancelled" && latest.confirmStatus !== "confirmed";
+  if (unconfirmed && latest && !waiFlow) {
+    if (isCloser(lastIn.body)) return;
+    const lang = await chatLanguage(conv.id);
+    await hold(latest, "unconfirmed", HOLD_TEXT(lang, orderName(latest)), `Order not confirmed yet, customer wrote: "${lastIn.body.slice(0, 120)}"`);
+    return;
+  }
+  // 3. "ok", "thanks", 👍 with nothing pending: no reply
+  if (isCloser(lastIn.body) && !waiFlow) {
+    console.log(`[wa-ai] store ${store.id} conv ${conv.id}: "${lastIn.body.slice(0, 20)}" closes the chat, staying quiet`);
+    return;
+  }
+  // 4. "Kab aayega / tracking / status" on a parcel moving normally: answered from the courier data, no AI
+  if (latest?.awb && !latest.cancelledAt && !afterDelivery && isStatusAsk(lastIn.body)
+    && !["ndr", "rto", "rto_transit", "returned", "lost", "damaged"].includes(String(latest.shipStatus ?? ""))) {
+    const st = await lookupOrder(store, orderName(latest)).catch(() => null);
+    if (st && !("error" in st) && "trackingLink" in st && st.trackingLink) {
+      const lang = await chatLanguage(conv.id);
+      const text = STATUS_TEXT(lang, orderName(latest), String(st.status), "expectedDelivery" in st ? st.expectedDelivery : undefined, String(st.trackingLink));
+      await out({ type: "text", text: { body: text, preview_url: true } }, { kind: "text", body: text });
+      console.log(`[wa-ai] store ${store.id} conv ${conv.id}: status answered from courier data, no AI`);
+      return;
+    }
+  }
+
+  // A closer ("ok", 👍) inside a running Wai flow: after a plain statement or "anything else?", still no reply
   const prevOut = recent.find((m) => m.direction === "out" && m.id < lastIn.id);
-  if (prevOut && (!prevOut.sentBy || prevOut.sentBy === WAI_SENDER) && isCloser(lastIn.body)
+  if (prevOut && (!prevOut.sentBy || prevOut.sentBy === WAI_SENDER) && isCloser(lastIn.body) && !conv.ai?.confirmAsk
     && (/(koi (aur )?(sawal|sawaal|question)|aur kuch|madad|help|p[ou]o?chh?i?(ye|yega|ega)|bata(i|y)iye(ga)?)/i.test(prevOut.body) || !prevOut.body.includes("?"))) {
     console.log(`[wa-ai] store ${store.id} conv ${conv.id}: "${lastIn.body.slice(0, 20)}" closes the chat, staying quiet`);
     return;
@@ -904,8 +981,8 @@ AFTER DELIVERY (most important): this customer's latest order is DELIVERED. Now 
   let tin = 0, tout = 0, cr = 0, cw = 0;
   let handedOff = false;
   const sent: string[] = [];
-  const messages = turns.slice(-16);
-  for (let step = 0; step < 5; step++) {
+  const messages = turns.slice(-10);
+  for (let step = 0; step < 4; step++) {
     const r = await callClaude(system, messages);
     tin += r.usage?.input_tokens ?? 0; tout += r.usage?.output_tokens ?? 0; cr += r.usage?.cache_read_input_tokens ?? 0; cw += r.usage?.cache_creation_input_tokens ?? 0;
     const content = r.content ?? [];
