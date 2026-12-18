@@ -188,7 +188,7 @@ export function OrdersPage({ d }: { d: D }) {
         </div>
       ) : (
         <>
-          <CallList d={d} onOpen={openFromList} />
+          <CallList d={d} onOpen={openFromList} onDone={setToast} />
           {pages > 1 && <nav aria-label="Order pages" className="panel flex items-center justify-between gap-3 rounded-xl px-4 py-3">
             <p className="text-xs tabular-nums text-ink-soft">{offset + 1}–{offset + d.board.orders.length} of {total}</p>
             <div className="flex items-center gap-2">
@@ -237,13 +237,37 @@ function via(o: O) {
 }
 
 /** Each row opens the order's detail panel. */
-function CallList({ d, onOpen }: { d: D; onOpen: (id: string) => void }) {
+function CallList({ d, onOpen, onDone }: { d: D; onOpen: (id: string) => void; onDone: (r: Res) => void }) {
   const now = Date.now();
+  const [sel, setSel] = useState<Set<string>>(new Set());
+  const [to, setTo] = useState("");
+  const move = useFetcher<Res>();
+  useEffect(() => { if (move.state === "idle" && move.data) { onDone(move.data); if (!move.data.error) setSel(new Set()); } }, [move.state, move.data]); // eslint-disable-line react-hooks/exhaustive-deps
+  const ids = d.board.orders.map((o) => o.id);
+  const allOn = ids.length > 0 && ids.every((id) => sel.has(id));
+  const toggle = (id: string) => setSel((cur) => { const n = new Set(cur); if (n.has(id)) n.delete(id); else n.add(id); return n; });
   const columns = d.manager
     ? "md:grid-cols-[minmax(0,2fr)_minmax(0,1.1fr)_minmax(0,1.2fr)_minmax(0,1.05fr)_1.75rem]"
     : "md:grid-cols-[minmax(0,2fr)_minmax(0,1.1fr)_minmax(0,1.2fr)_1.75rem]";
   return <div className="panel overflow-hidden rounded-xl p-0">
-    <div aria-hidden="true" className={`hidden items-center gap-4 border-b border-rule bg-paper px-5 py-3 text-xs font-semibold text-ink-soft md:grid ${columns}`}>
+    {d.manager && <div className="flex flex-wrap items-center gap-3 border-b border-rule bg-surface px-4 py-2.5 text-[13px]">
+      <label className="flex items-center gap-2 font-medium">
+        <input type="checkbox" className="h-4 w-4 accent-[var(--pine,#1f6f4a)]" checked={allOn} onChange={() => setSel(allOn ? new Set() : new Set(ids))} aria-label="Select every order on this page" />
+        {sel.size ? `${sel.size} selected` : "Select orders to move"}
+      </label>
+      {sel.size > 0 && <>
+        <select value={to} onChange={(e) => setTo(e.target.value)} className="input h-9 w-auto" aria-label="Move to">
+          <option value="">Move to…</option>
+          {d.board.team.map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}
+        </select>
+        <button type="button" disabled={!to || move.state !== "idle"} className="btn-primary h-9"
+          onClick={() => move.submit({ intent: "move-selected", ids: [...sel].join(","), to }, { method: "post" })}>
+          {move.state !== "idle" ? "Moving…" : `Move ${sel.size}`}
+        </button>
+        <button type="button" onClick={() => setSel(new Set())} className="text-[12.5px] text-ink-soft hover:text-ink">Clear</button>
+      </>}
+    </div>}
+    <div aria-hidden="true" className={`hidden items-center gap-4 border-b border-rule bg-paper px-5 py-3 text-xs font-semibold text-ink-soft md:grid ${d.manager ? "md:pl-12" : ""} ${columns}`}>
       <span>Customer / Order</span>
       <span>Payment</span>
       <span>Status</span>
@@ -256,8 +280,11 @@ function CallList({ d, onOpen }: { d: D; onOpen: (id: string) => void }) {
         const meta = o.followUpAt && o.tab === "follow_up" ? (due ? "Call now" : at(o.followUpAt))
           : o.tab === "to_call" ? `Placed ${ago(o.at)}` : via(o);
         const payment = o.method === "prepaid" ? "Prepaid" : o.method === "partial" ? "Partial COD" : "COD";
-        return <li key={o.id}>
-          <button type="button" onClick={() => onOpen(o.id)} className={`group grid w-full grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-2 px-4 py-3.5 text-left transition hover:bg-paper focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-pine md:gap-4 md:px-5 ${columns}`}>
+        return <li key={o.id} className={d.manager ? `flex items-stretch ${sel.has(o.id) ? "bg-pine-tint/40" : ""}` : undefined}>
+          {d.manager && <label className="flex shrink-0 cursor-pointer items-center pl-4 pr-1">
+            <input type="checkbox" className="h-4 w-4 accent-[var(--pine,#1f6f4a)]" checked={sel.has(o.id)} onChange={() => toggle(o.id)} aria-label={`Select ${o.name}`} />
+          </label>}
+          <button type="button" onClick={() => onOpen(o.id)} className={`group grid min-w-0 flex-1 w-full grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-2 px-4 py-3.5 text-left transition hover:bg-paper focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-pine md:gap-4 md:px-5 ${columns}`}>
             <span className="flex min-w-0 items-center gap-3">
               <span aria-hidden="true" className="grid h-9 w-9 shrink-0 place-items-center rounded-lg border border-rule bg-paper text-xs font-semibold text-ink-soft">
                 {(o.customer.firstName[0] ?? "?").toUpperCase()}{(o.customer.lastName[0] ?? "").toUpperCase()}
@@ -739,10 +766,10 @@ function CallerPicker({ d, onDone }: { d: D; onDone: (r: Res) => void }) {
       </label>
       {who ? <span className="text-[12.5px] text-ink-soft">Showing {who.name}'s orders and numbers, as they see them.</span> : <span className="text-[12.5px] text-ink-soft">Showing every caller's orders.</span>}
       {who && (
-        <move.Form method="post" className="ml-auto flex flex-wrap items-center gap-2" onSubmit={(e) => { if (!to || !confirm(`Move all of ${who.name}'s open orders (to call and follow-up) to ${d.board.team.find((t) => String(t.id) === to)?.name}?`)) e.preventDefault(); }}>
+        <move.Form method="post" className="ml-auto flex flex-wrap items-center gap-2" onSubmit={(e) => { if (!to || !confirm(`Move all of ${who.name}'s orders not called yet (follow-ups stay with ${who.name}) to ${d.board.team.find((t) => String(t.id) === to)?.name}?`)) e.preventDefault(); }}>
           <input type="hidden" name="intent" value="move-open" />
           <input type="hidden" name="from" value={who.id} />
-          <span className="text-[13px]">Move {who.name}'s open orders to</span>
+          <span className="text-[13px]">Move {who.name}'s not-called orders to</span>
           <select name="to" value={to} onChange={(e) => setTo(e.target.value)} className="input h-9 w-auto">
             <option value="">Choose</option>
             {d.board.team.filter((t) => t.id !== who.id).map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}

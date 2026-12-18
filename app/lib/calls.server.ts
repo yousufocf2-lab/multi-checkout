@@ -66,7 +66,7 @@ export async function assignCalls(store: Store) {
   // This team also calls the orders of stores it serves (e.g. A One Market)
   const served = await servedIds(store.id);
   // Every order of the last 14 days gets a caller, also ones already shipped or prepaid, so the team sees all of them
-  const rows = await db.select({ id: orders.id, assignedTo: orders.assignedTo, callStatus: orders.callStatus, callBy: orders.callBy, items: orders.items, createdAt: orders.createdAt,
+  const rows = await db.select({ id: orders.id, assignedTo: orders.assignedTo, assignPinned: orders.assignPinned, callStatus: orders.callStatus, callBy: orders.callBy, items: orders.items, createdAt: orders.createdAt,
     name: orders.shopifyOrderName, customer: orders.customer, total: orders.total, paymentMethod: orders.paymentMethod, awb: orders.awb }).from(orders)
     .where(and(inArray(orders.storeId, served), inArray(orders.status, ["paid", "cod_placed"]), gte(orders.createdAt, new Date(Date.now() - WINDOW_DAYS * 86400_000))))
     .orderBy(asc(orders.createdAt)).limit(1000);
@@ -75,6 +75,8 @@ export async function assignCalls(store: Store) {
   const waiting = rows.flatMap((o) => {
     // Confirmed by Wai on WhatsApp: no caller needed
     if (o.callStatus === "confirmed" && o.callBy === "Wai" && o.assignedTo == null) return [];
+    // A follow-up stays with the caller who set it, and an order the owner / a manager moved stays where they put it
+    if (o.assignedTo != null && (o.callStatus === "follow_up" || o.assignPinned)) return [];
     const pool = limited ? eligibleFor(o.items, team) : team;
     if (!pool.length) {
       // Nobody may call it (only product-limited callers, and it isn't their product): take it off their list until called
@@ -326,18 +328,31 @@ export async function recordCall(store: Store, orderId: string, me: number | nul
 export async function reassign(store: Store, orderId: string, memberId: number) {
   const team = await callersFor(store);
   if (!team.some((t) => t.id === memberId)) return { error: "Choose someone from the calling team." };
-  await db.update(orders).set({ assignedTo: memberId, assignedAt: new Date() }).where(and(eq(orders.id, orderId), inArray(orders.storeId, await servedIds(store.id))));
+  await db.update(orders).set({ assignedTo: memberId, assignedAt: new Date(), assignPinned: true }).where(and(eq(orders.id, orderId), inArray(orders.storeId, await servedIds(store.id))));
   return { ok: "Order reassigned." };
 }
 
-/** Owner / manager: every order of one caller that nobody has acted on yet (to call, follow-up) goes to another caller. */
+/** Owner / manager: move the orders they ticked to one caller. They stay with that caller (auto-assign won't move them back). */
+export async function moveOrders(store: Store, ids: string[], toId: number) {
+  const team = await callersFor(store);
+  const to = team.find((t) => t.id === toId);
+  if (!to) return { error: "Choose someone from the calling team." };
+  const list = [...new Set(ids)].filter(Boolean).slice(0, 500);
+  if (!list.length) return { error: "Tick the orders to move." };
+  const moved = await db.update(orders).set({ assignedTo: toId, assignedAt: new Date(), assignPinned: true }).where(and(
+    inArray(orders.id, list), inArray(orders.storeId, await servedIds(store.id)),
+  )).returning({ id: orders.id });
+  return { ok: `Moved ${moved.length} order${moved.length === 1 ? "" : "s"} to ${to.name}.` };
+}
+
+/** Owner / manager: every order of one caller not called yet goes to another caller (follow-ups stay). */
 export async function moveOpenOrders(store: Store, fromId: number, toId: number) {
   const team = await callersFor(store);
   if (!team.some((t) => t.id === toId)) return { error: "Choose someone from the calling team to move the orders to." };
   if (!fromId || fromId === toId) return { error: "Choose two different callers." };
-  const moved = await db.update(orders).set({ assignedTo: toId, assignedAt: new Date() }).where(and(
-    eq(orders.storeId, store.id), eq(orders.assignedTo, fromId), inArray(orders.status, ["paid", "cod_placed"]),
-    or(isNull(orders.callStatus), eq(orders.callStatus, "follow_up")), isNull(orders.awb), isNull(orders.courierRef),
+  const moved = await db.update(orders).set({ assignedTo: toId, assignedAt: new Date(), assignPinned: true }).where(and(
+    inArray(orders.storeId, await servedIds(store.id)), eq(orders.assignedTo, fromId), inArray(orders.status, ["paid", "cod_placed"]),
+    isNull(orders.callStatus), isNull(orders.awb), isNull(orders.courierRef), // follow-ups stay with the caller who set them
   )).returning({ id: orders.id });
   const to = team.find((t) => t.id === toId)!.name;
   return { ok: moved.length ? `Moved ${moved.length} order${moved.length === 1 ? "" : "s"} to ${to}.` : "No open orders to move." };

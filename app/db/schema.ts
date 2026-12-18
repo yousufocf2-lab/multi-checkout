@@ -1111,6 +1111,7 @@ export const orders = pgTable(
     // Calling team (order confirmation by phone)
     assignedTo: integer("assigned_to"), // team_members.id
     assignedAt: timestamp("assigned_at", { withTimezone: true }),
+    assignPinned: boolean("assign_pinned").notNull().default(false), // moved by the owner / a manager: auto-assign leaves it with that caller
     callStatus: text("call_status").$type<"confirmed" | "follow_up" | "cancelled" | "wai">(), // wai = caller couldn't reach them, Wai is talking on WhatsApp
     callAt: timestamp("call_at", { withTimezone: true }),
     callBy: text("call_by"),
