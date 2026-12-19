@@ -518,6 +518,9 @@ export { SHIP_FILTERS, type ShipFilter };
 /** Shipped orders for the logistics page, newest first, with a status filter and search (order / AWB / phone). */
 export const PAGE_SIZES = [10, 20, 30, 50, 100] as const;
 export async function shipmentList(storeId: number, opts: { filter: ShipFilter; q: string; page: number; window: DateWindow; per?: number }) {
+  // Parcels of the stores this one ships for (A One Market on Fusion's courier) are packed here too
+  const { servedIds } = await import("./served.server");
+  const ids = await servedIds(storeId);
   const PAGE = (PAGE_SIZES as readonly number[]).includes(opts.per ?? 0) ? opts.per! : 10;
   const q = opts.q.trim().replace(/[%_]/g, "").slice(0, 40);
   // "Delivered, then RTO": the courier marked it delivered and later turned it into RTO / returned
@@ -525,7 +528,7 @@ export async function shipmentList(storeId: number, opts: { filter: ShipFilter; 
   // Confirmed by Wai on WhatsApp (no call): to watch how those orders turn out
   const byWai = sql`(${orders.callBy} = 'Wai' and ${orders.callStatus} = 'confirmed')`;
   const where = and(
-    eq(orders.storeId, storeId), isNotNull(orders.awb),
+    inArray(orders.storeId, ids), isNotNull(orders.awb),
     inWindow(opts.window),
     opts.filter === "flipped" ? flipped : opts.filter === "wai" ? byWai : opts.filter !== "all" ? eq(orders.shipStatus, opts.filter) : undefined,
     q ? or(sql`${orders.awb} ilike ${`%${q}%`}`, sql`${orders.shopifyOrderName} ilike ${`%${q}%`}`, sql`regexp_replace(coalesce(${orders.customer}->>'phone', ''), '\\D', '', 'g') like ${`%${q.replace(/\D/g, "").slice(-10) || q}%`}`) : undefined,
@@ -543,12 +546,12 @@ export async function shipmentList(storeId: number, opts: { filter: ShipFilter; 
     sql`${orders.shipStatusAt} desc nulls last`, sql`${orders.createdAt} desc`).limit(PAGE + 1).offset((Math.max(1, opts.page) - 1) * PAGE);
   const [[t], [f], [w]] = await Promise.all([
     db.select({ n: count() }).from(orders).where(where),
-    db.select({ n: count() }).from(orders).where(and(eq(orders.storeId, storeId), isNotNull(orders.awb), inWindow(opts.window), flipped)),
+    db.select({ n: count() }).from(orders).where(and(inArray(orders.storeId, ids), isNotNull(orders.awb), inWindow(opts.window), flipped)),
     db.select({
       n: count(),
       delivered: sql<number>`count(*) filter (where ${orders.shipStatus} = 'delivered')::int`,
       rto: sql<number>`count(*) filter (where ${orders.shipStatus} in ('rto','rto_transit','returned'))::int`,
-    }).from(orders).where(and(eq(orders.storeId, storeId), isNotNull(orders.awb), inWindow(opts.window), byWai)),
+    }).from(orders).where(and(inArray(orders.storeId, ids), isNotNull(orders.awb), inWindow(opts.window), byWai)),
   ]);
   const wai = { shipped: Number(w?.n ?? 0), delivered: Number(w?.delivered ?? 0), rto: Number(w?.rto ?? 0) };
   return { rows: rows.slice(0, PAGE), hasMore: rows.length > PAGE, total: Number(t?.n ?? 0), per: PAGE, flipped: Number(f?.n ?? 0), wai };

@@ -8,23 +8,26 @@ import { delhiveryPackingSlips } from "./couriers/delhivery.server";
 import { mergePdfs, shiprocketLabelsPdf } from "./couriers/shiprocket-orders.server";
 import { resolveLabel, type LabelConfig } from "./label-config";
 import { labelsPdf, loadLogo, type LabelOrder } from "./labels.server";
+import { servedIds } from "./served.server";
 
 const cols = {
   id: orders.id, awb: orders.awb, shopifyOrderName: orders.shopifyOrderName, paymentMethod: orders.paymentMethod, total: orders.total,
   amountPaid: orders.amountPaid, advance: orders.advance, customer: orders.customer, items: orders.items, createdAt: orders.createdAt,
   courierAccountId: orders.courierAccountId, courier: orders.courier, courierRef: orders.courierRef,
 };
-/** Booked with Delhivery or Shiprocket, not picked up, not cancelled, label not printed yet. */
+/** Booked with Delhivery or Shiprocket, not picked up, not cancelled, label not printed yet.
+ *  Includes the stores this one ships for (A One Market on Fusion's courier): their parcels are packed here too. */
 const LABEL_COURIERS = ["delhivery", "shiprocket"];
-const pendingWhere = (storeId: number) => and(
-  eq(orders.storeId, storeId), inArray(orders.courier, LABEL_COURIERS), isNotNull(orders.awb), isNull(orders.labelPrintedAt),
+const pendingWhere = (ids: number[]) => and(
+  inArray(orders.storeId, ids), inArray(orders.courier, LABEL_COURIERS), isNotNull(orders.awb), isNull(orders.labelPrintedAt),
   eq(orders.shipStatus, "pickup_pending"), ne(orders.status, "cancelled"),
 );
 
 export async function labelSummary(storeId: number) {
-  const [p] = await db.select({ n: sql<number>`count(*)::int` }).from(orders).where(pendingWhere(storeId));
+  const ids = await servedIds(storeId);
+  const [p] = await db.select({ n: sql<number>`count(*)::int` }).from(orders).where(pendingWhere(ids));
   const batches = await db.select({ batch: orders.labelBatch, n: sql<number>`count(*)::int`, at: sql<string>`max(${orders.labelPrintedAt})` })
-    .from(orders).where(and(eq(orders.storeId, storeId), isNotNull(orders.labelBatch), sql`${orders.labelPrintedAt} > now() - interval '15 days'`))
+    .from(orders).where(and(inArray(orders.storeId, ids), isNotNull(orders.labelBatch), sql`${orders.labelPrintedAt} > now() - interval '15 days'`))
     .groupBy(orders.labelBatch).orderBy(desc(sql`max(${orders.labelPrintedAt})`)).limit(8);
   return { pending: p?.n ?? 0, batches: batches.map((b) => ({ batch: b.batch!, count: b.n, at: new Date(b.at).toISOString() })) };
 }
@@ -90,7 +93,7 @@ const batchName = (d: Date) => d.toLocaleString("en-IN", { timeZone: "Asia/Kolka
 
 /** Prints every label not printed yet (oldest first) as a new batch. */
 export async function printNewLabels(store: Store) {
-  const list = await db.select(cols).from(orders).where(pendingWhere(store.id)).orderBy(asc(orders.createdAt)).limit(300);
+  const list = await db.select(cols).from(orders).where(pendingWhere(await servedIds(store.id))).orderBy(asc(orders.createdAt)).limit(300);
   if (!list.length) return null;
   const now = new Date();
   const batch = batchName(now);
@@ -102,7 +105,7 @@ export async function printNewLabels(store: Store) {
 
 /** Prints a past batch again (nothing is marked). */
 export async function reprintBatch(store: Store, batch: string) {
-  const list = await db.select(cols).from(orders).where(and(eq(orders.storeId, store.id), eq(orders.labelBatch, batch))).orderBy(asc(orders.createdAt));
+  const list = await db.select(cols).from(orders).where(and(inArray(orders.storeId, await servedIds(store.id)), eq(orders.labelBatch, batch))).orderBy(asc(orders.createdAt));
   if (!list.length) return null;
   return { pdf: await render(store, list, batch), batch, count: list.length };
 }
@@ -110,7 +113,7 @@ export async function reprintBatch(store: Store, batch: string) {
 /** One shipment's label; marks it printed if it wasn't. */
 export async function printOne(store: Store, orderId: string) {
   const [o] = await db.select({ ...cols, labelPrintedAt: orders.labelPrintedAt, labelBatch: orders.labelBatch, courier: orders.courier }).from(orders)
-    .where(and(eq(orders.storeId, store.id), eq(orders.id, orderId))).limit(1);
+    .where(and(inArray(orders.storeId, await servedIds(store.id)), eq(orders.id, orderId))).limit(1);
   if (!o?.awb || !LABEL_COURIERS.includes(o.courier ?? "")) return null;
   const batch = o.labelBatch ?? `Single ${batchName(new Date())}`;
   const pdf = await render(store, [o], batch);
