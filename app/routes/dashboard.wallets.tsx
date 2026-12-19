@@ -3,7 +3,7 @@ import { createGpTemplates, gpTemplateStatus } from "~/lib/wa-gp-templates.serve
 import crypto from "node:crypto";
 import { json } from "@remix-run/node";
 import { Form, Link, useActionData, useLoaderData } from "@remix-run/react";
-import { asc, eq } from "drizzle-orm";
+import { asc, eq, sql } from "drizzle-orm";
 import { useState } from "react";
 import { Icon, type IconName } from "~/components/Icons";
 import { RangePicker } from "~/components/Overview";
@@ -60,6 +60,8 @@ export async function loader({ request }: LoaderFunctionArgs) {
         webhookUrl: `${(process.env.APP_URL ?? "").replace(/\/+$/, "")}/webhooks/whatsapp`,
       },
       payuFromEnv: !p.payuKey && Boolean(process.env.PLATFORM_PAYU_KEY), payuReady: Boolean(creds.payuKey && creds.payuSalt),
+      payuStores: (await db.select({ id: stores.id, name: stores.name, key: stores.payuKey, mode: stores.payuMode }).from(stores).where(sql`${stores.payuKey} is not null and ${stores.payuSalt} is not null`))
+        .map((x) => ({ id: x.id, name: x.name, mode: x.mode, same: Boolean(p.payuKey && x.key === p.payuKey) })),
     },
     gpTemplates: p.messaging?.waBusinessId ? await gpTemplateStatus(p.messaging.waBusinessId).catch((e) => ({ error: e instanceof Error ? e.message : "Couldn't read" } as Record<string, string>)) : null,
     appUrl: (process.env.APP_URL ?? "").replace(/\/+$/, ""),
@@ -99,6 +101,15 @@ export async function action({ request }: ActionFunctionArgs) {
       updatedAt: new Date(),
     }).where(eq(platformSettings.id, 1));
     return json({ ok: "Invoice details saved", error: null });
+  }
+  // Use a store's PayU account (same business, e.g. Fusion Prime → Lovegear) for wallet recharges: copied on the server, never shown
+  if (intent === "payuFromStore") {
+    const from = Number(s("fromStore"));
+    const [src] = await db.select({ name: stores.name, key: stores.payuKey, salt: stores.payuSalt, mode: stores.payuMode }).from(stores).where(eq(stores.id, from)).limit(1);
+    if (!src?.key || !src.salt) return json({ ok: null, error: "That store has no PayU key and salt saved." }, { status: 400 });
+    await db.update(platformSettings).set({ payuKey: src.key, payuSalt: src.salt, payuMode: src.mode === "live" ? "live" : "test", updatedAt: new Date() }).where(eq(platformSettings.id, 1));
+    console.log(`[wallet] recharge PayU now uses ${src.name}'s account (${src.mode})`);
+    return json({ ok: `Recharges now go to ${src.name}'s PayU account (${src.mode === "live" ? "Live" : "Test"}).`, error: null });
   }
   if (intent === "payu") {
     await db.update(platformSettings).set({
@@ -291,6 +302,16 @@ function Settings({ d }: { d: ReturnType<typeof useLoaderData<typeof loader>> })
         <div className="space-y-4 p-5">
           <p className="text-sm text-ink-soft">Your own PayU merchant account. Store owners pay their recharges here (not to their store's PayU).</p>
           {s.payuFromEnv && <Notice>Using PLATFORM_PAYU_KEY / PLATFORM_PAYU_SALT from Railway variables. Saving here overrides them.</Notice>}
+          {s.payuStores.length > 0 && (
+            <Form method="post" className="flex flex-wrap items-end gap-2 rounded-lg border border-rule bg-paper p-3">
+              <label className="block text-sm"><span className="label">Use a store's PayU account (same business)</span>
+                <select name="fromStore" className="input" defaultValue={s.payuStores.find((x) => x.same)?.id ?? s.payuStores[0].id}>
+                  {s.payuStores.map((x) => <option key={x.id} value={x.id}>{x.name} ({x.mode === "live" ? "Live" : "Test"}){x.same ? " · in use" : ""}</option>)}
+                </select></label>
+              <SubmitButton intent="payuFromStore" className="btn-secondary" busyText="Saving">Use this account</SubmitButton>
+              <p className="w-full text-xs text-ink-faint">The key and salt are copied on the server; nobody sees them.</p>
+            </Form>
+          )}
           <Form method="post" className="grid gap-4 sm:grid-cols-3">
             <Field label="Merchant key" name="payuKey" value={s.payuKey} />
             <label className="block"><span className="label">Salt</span><PasswordInput name="payuSalt" autoComplete="new-password" className="input" placeholder={s.hasSalt ? "Saved. Leave blank to keep it." : ""} /></label>
