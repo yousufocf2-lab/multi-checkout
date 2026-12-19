@@ -210,7 +210,7 @@ export default function ProfitShare() {
           <Payments d={d} />
 
           <p className="text-xs text-ink-faint">
-            Profit counts money when PayU settles it to the bank, minus Meta and Google ad spend with 18% GST{d.dropship ? ", minus dropship product, shipping, ₹4 packing per unit and RTO charges (refunds added back)" : ""}. Losses carry forward. Orders include Growpefy checkout and the store's own Shopify checkout{d.nativeSyncedAt ? ` (Shopify checkout updated ${new Date(d.nativeSyncedAt).toLocaleTimeString("en-IN", { timeZone: "Asia/Kolkata", hour: "numeric", minute: "2-digit" })})` : ""}.
+            Profit counts money when PayU settles it to the bank, minus Meta and Google ad spend with 18% GST{d.dropship ? ", minus dropship product, shipping, ₹4 packing per unit and RTO charges (refunds added back)" : ""}. Losses carry forward.
           </p>
         </>
       )}
@@ -299,7 +299,7 @@ function DailyTable({ d }: { d: D }) {
     <section className="panel">
       <div className="border-b border-rule px-5 py-4">
         <h2 className="text-[15px] font-semibold">Day by day</h2>
-        <p className="mt-0.5 text-xs text-ink-faint">Orders by order date (Growpefy + Shopify checkout). Settlements by the day PayU paid the bank.</p>
+        <p className="mt-0.5 text-xs text-ink-faint">Orders by order date. Settlements by the day PayU paid the bank.</p>
       </div>
       {rows.length ? (
         <div className="scroll-thin overflow-x-auto">

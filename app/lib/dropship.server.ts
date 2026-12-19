@@ -209,7 +209,7 @@ export async function fulfilDropship(row: DropshipOrder) {
     : await db.select({ order: orders, store: stores }).from(orders).innerJoin(stores, eq(orders.storeId, stores.id)).where(eq(orders.id, row.orderId)).limit(1).then(([h]) => h ?? null);
   if (!hit) return null;
   if (!hit.order.shopifyOrderId) {
-    await db.update(dropshipOrders).set({ error: "Order isn't in Shopify yet" }).where(eq(dropshipOrders.orderId, row.orderId));
+    await db.update(dropshipOrders).set({ error: "Order isn't on the store website yet" }).where(eq(dropshipOrders.orderId, row.orderId));
     return null;
   }
   let tracking = row.trackingNumber;

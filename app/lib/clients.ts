@@ -2,7 +2,7 @@
 import type { SignupProfile } from "~/db/schema";
 
 export const SITE_PLATFORMS = [
-  { id: "shopify", label: "Shopify" },
+  { id: "shopify", label: "Other platform" },
   { id: "woocommerce", label: "WooCommerce" },
   { id: "other", label: "Other" },
 ] as const;

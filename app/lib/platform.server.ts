@@ -9,7 +9,7 @@ import { catalogLines, catalogSkus, isCatalogVariant, placeCatalogOrder } from "
 const isGpOrder = (id: string) => id.includes("gp:");
 
 export type Platform = "shopify" | "woocommerce";
-export const PLATFORM_NAME: Record<Platform, string> = { shopify: "Shopify", woocommerce: "WooCommerce" };
+export const PLATFORM_NAME: Record<Platform, string> = { shopify: "your store", woocommerce: "WooCommerce" };
 
 export const isWoo = (s: Pick<Store, "platform">) => s.platform === "woocommerce";
 export const platformName = (s: Pick<Store, "platform">) => (s.platform === "growpefy" ? "Growpefy Store" : PLATFORM_NAME[isWoo(s) ? "woocommerce" : "shopify"]);

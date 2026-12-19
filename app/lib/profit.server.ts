@@ -308,7 +308,6 @@ export async function profitReport(store: Store) {
   ]);
   if (settleWarn) warnings.push(settleWarn);
   const native = store.platform === "shopify" ? nativeSyncStatus(store.id) : null;
-  if (native?.error) warnings.push(`Shopify checkout orders: ${native.error}`);
   if (metaResult?.error) warnings.push(`Meta ads: ${metaResult.error}`);
   if (googleResult?.error) warnings.push(`Google Ads: ${googleResult.error}`);
 
@@ -363,7 +362,7 @@ export async function profitReport(store: Store) {
   if (!metaResult && !googleResult) warnings.push("No Meta or Google ad account is connected; ads costs are not included.");
   if (!settlementRows.length && !settleWarn) warnings.push("No PayU settlement records were returned for this period yet.");
   const nativeFloor = addDays(until, -(NATIVE_HISTORY_DAYS - 1));
-  if (store.platform === "shopify" && since < nativeFloor) warnings.push(`Shopify gives orders from its own checkout for the last ${NATIVE_HISTORY_DAYS} days only, so those orders show from ${nativeFloor}. Settlements and ad costs count from ${since}.`);
+  void nativeFloor;
   const last = rows.at(-1);
   const totals = rows.reduce((a, r) => ({ orders: a.orders + r.orders, revenue: a.revenue + r.revenue, settlement: a.settlement + r.settlement, adCostWithGst: a.adCostWithGst + r.adCostWithGst, payments: a.payments + r.payments, advances: a.advances + r.advances }),
     { orders: 0, revenue: 0, settlement: 0, adCostWithGst: 0, payments: 0, advances: 0 });

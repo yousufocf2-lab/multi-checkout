@@ -15,7 +15,7 @@ const PROVIDERS = (host: string, target: string, bare: string, www: string): Pro
     forward: [
       `On the same DNS page scroll to Forwarding and click Add Forwarding next to Domain.`,
       `Forward to: https://${www} · Type: Permanent (301) · Settings: Forward only. Save.`,
-      `GoDaddy removes the old "@" A record by itself. If one is left (for example 23.227.38.32 from Shopify), delete it.`,
+      `GoDaddy removes the old "@" A record by itself. If one is left (for example one left by your old platform), delete it.`,
     ],
   },
   {
@@ -51,7 +51,7 @@ const PROVIDERS = (host: string, target: string, bare: string, www: string): Pro
     ],
     forward: [
       `Still in Advanced DNS, add a URL Redirect Record: Host @ · Value https://${www} · Permanent (301).`,
-      "Delete any A record for @ (for example 23.227.38.32 from Shopify).",
+      "Delete any A record for @ (for example one left by your old platform).",
     ],
   },
   {
@@ -109,10 +109,10 @@ export function DomainGuide({ domain, target, coming }: { domain: string; target
         </Step>
       )}
 
-      <Step n={domain.startsWith("www.") ? 3 : 2} title="Moving from Shopify or another platform?">
+      <Step n={domain.startsWith("www.") ? 3 : 2} title="Moving from another platform?">
         <ul className="space-y-1.5">
-          <li>• In Shopify open Settings → Domains and remove {bare} and {www}, so Shopify stops sending visitors back to it.</li>
-          <li>• Keep the Shopify store itself running while orders still sync to it.</li>
+          <li>• On your old platform, remove {bare} and {www} from its domain settings, so it stops sending visitors back to it.</li>
+          <li>• Keep the old store running until the domain points here.</li>
           <li>• Product links like /products/… keep working on Growpefy.</li>
         </ul>
       </Step>

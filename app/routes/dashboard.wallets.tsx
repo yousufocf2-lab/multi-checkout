@@ -351,7 +351,7 @@ function Settings({ d }: { d: ReturnType<typeof useLoaderData<typeof loader>> })
               <Field label="Approved payment confirmation template name" name="profitOtpTemplate" value={s.msg.profitOtpTemplate} hint="WhatsApp Utility template with 6 variables: {{1}} store, {{2}} who recorded it, {{3}} amount (already has ₹), {{4}} payment type, {{5}} date, {{6}} note; and two Quick reply buttons: I accept, I reject (in that order)." />
               <label className="flex cursor-pointer items-start gap-2.5 sm:col-span-2">
                 <input type="checkbox" name="waButtons" defaultChecked={s.msg.waButtons} className="mt-0.5 h-4 w-4" />
-                <span className="text-sm"><b>Template has Confirm / Cancel buttons</b><span className="block text-xs text-ink-faint">Quick-reply button 1 = Confirm order, button 2 = Cancel order. Replies mark the order and tag it in Shopify.</span></span>
+                <span className="text-sm"><b>Template has Confirm / Cancel buttons</b><span className="block text-xs text-ink-faint">Quick-reply button 1 = Confirm order, button 2 = Cancel order. Replies mark the order.</span></span>
               </label>
             </div>
             <div className="mt-4 rounded-lg border border-rule bg-paper p-4">

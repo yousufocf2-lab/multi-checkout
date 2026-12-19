@@ -11,7 +11,7 @@ import { storePath } from "~/lib/store-code";
 export async function loader({ request, params }: LoaderFunctionArgs) {
   const viewer = await requireViewer(request);
   const s = await requireStore(viewer, params.id);
-  return json({ canSettings: can(viewer, "settings"), store: { id: s.id, name: s.name, active: s.active, logoUrl: s.logoUrl, checkout: storeBaseUrl(s), connected: s.platform === "woocommerce" ? Boolean(s.wooSecret) : s.platform === "growpefy" ? true : Boolean(s.adminToken), platform: s.platform === "woocommerce" ? "WooCommerce" : s.platform === "growpefy" ? "Growpefy" : "Shopify" } });
+  return json({ canSettings: can(viewer, "settings"), store: { id: s.id, name: s.name, active: s.active, logoUrl: s.logoUrl, checkout: storeBaseUrl(s), connected: s.platform === "woocommerce" ? Boolean(s.wooSecret) : true, platform: s.platform === "woocommerce" ? "WooCommerce" : "Growpefy" } });
 }
 
 const TITLES: Record<string, { title: string; description: string; icon: IconName; guide?: string; back?: string }> = {

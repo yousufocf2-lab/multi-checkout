@@ -217,7 +217,7 @@ export default function StoreSettings() {
             <label className="block max-w-xs">
               <span className="label">Partnership start date</span>
               <input name="profitStartDate" type="date" max={new Date(Date.now() + 330 * 60_000).toISOString().slice(0, 10)} defaultValue={profit.start} className="input" />
-              <span className="mt-1 block text-xs text-ink-faint">Can be in the past. Profit, PayU settlements and orders from the store's own Shopify checkout count from this date (Shopify gives the last 60 days of its orders).</span>
+              <span className="mt-1 block text-xs text-ink-faint">Can be in the past. Profit and PayU settlements count from this date.</span>
               {errors.profitStartDate && <span className="error-text">{errors.profitStartDate}</span>}
             </label>
             <label className="block max-w-xs"><span className="label">Growpefy profit share (%)</span><input name="profitSharePct" type="number" min="0" max="100" step="0.01" className="input" defaultValue={(profit.shareBps / 100).toFixed(2)} />
@@ -228,7 +228,7 @@ export default function StoreSettings() {
         </Section>
       )}
 
-      <Section title="Delete store" description="Removes the store, its coupons, discounts and order history from this checkout. Orders already in Shopify stay there.">
+      <Section title="Delete store" description="Removes the store, its coupons, discounts and order history from this checkout. This can't be undone.">
         <Form method="post" className="flex flex-wrap items-end gap-3" onSubmit={(e) => { if (!window.confirm(`Delete ${store.name}? This can't be undone.`)) e.preventDefault(); }}>
           <label className="block min-w-[240px] flex-1">
             <span className="label">Type <b className="text-ink">{store.slug}</b> to confirm</span>
@@ -427,7 +427,7 @@ function OrderIdCard({ p, busy, error }: { p: Profile; busy: boolean; error?: st
           </div>
         </Form>
       ) : (
-        <p className="text-[12.5px] text-ink-soft">Orders for this store are numbered by {p.platform === "woocommerce" ? "WooCommerce" : "Shopify"}. Change the prefix and suffix there; Growpefy shows the same numbers.</p>
+        <p className="text-[12.5px] text-ink-soft">Orders for this store are numbered by WooCommerce. Change the prefix and suffix there; Growpefy shows the same numbers.</p>
       )}
     </Card>
   );

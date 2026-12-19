@@ -137,7 +137,7 @@ export default function Website() {
     if (domain) rows.push({ host: domain, href: `https://${domain}`, kind: "Your domain", note: live ? "Customers see this address" : status === "dns" ? "Waiting for the DNS record" : "Being prepared", status: live ? "connected" : status === "dns" ? "dns" : "pending", primary: live, remove: true });
     rows.push({ host: previewHost, href: preview, kind: "Growpefy address", note: live ? "Free address, opens the same website" : "Free address that always works", status: "connected", primary: !live });
   } else if (d.storeWebsite) {
-    rows.push({ host: d.storeWebsite, href: `https://${d.storeWebsite}`, kind: `${d.platform === "woocommerce" ? "WooCommerce" : "Shopify"} website`, note: "Your online store", status: "connected", primary: true });
+    rows.push({ host: d.storeWebsite, href: `https://${d.storeWebsite}`, kind: "WooCommerce website", note: "Your online store", status: "connected", primary: true });
   }
   if (d.checkoutHost) rows.push({ host: d.checkoutHost, href: `https://${d.checkoutHost}`, kind: d.checkoutDomain ? "Checkout domain" : "Growpefy checkout address", note: "Checkout and payment pages open here", status: "connected" });
 
@@ -181,11 +181,11 @@ export default function Website() {
             ))}
           </ul>
         </div>
-        {!site && <p className="border-t border-rule px-4 py-2.5 text-[12px] text-ink-faint">Your website domain is managed in {d.platform === "woocommerce" ? "WordPress" : "Shopify"} right now.</p>}
+        {!site && <p className="border-t border-rule px-4 py-2.5 text-[12px] text-ink-faint">Your website domain is managed in WordPress right now.</p>}
       </Card>
 
       {!site && (
-        <Card title={`Move your website to Growpefy Store`} description={`Run the whole website on Growpefy instead of ${d.platform === "woocommerce" ? "WooCommerce" : "Shopify"}: same domain, same product links, your products and photos copied over, orders and checkout in one place. Your current website keeps working until you switch the domain.`}>
+        <Card title={`Move your website to Growpefy Store`} description={`Run the whole website on Growpefy instead of WooCommerce: same domain, same product links, your products and photos copied over, orders and checkout in one place. Your current website keeps working until you switch the domain.`}>
           <Form method="post"><button name="intent" value="enableStore" className="btn-primary btn">Start moving</button></Form>
         </Card>
       )}

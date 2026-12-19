@@ -76,7 +76,7 @@ export function OrderPage({ data: d, result, search }: { data: Data; result: Res
               <PaymentPill o={o} /><FulfillPill o={o} /><OutsourceBadge o={o} />
             </div>
             <p className="mt-1 text-[12.5px] text-ink-soft">
-              {longDate(o.createdAt)} from {o.channel === "Shopify History" ? "Shopify" : "Online Store"} · {o.storeName}
+              {longDate(o.createdAt)} from Online Store · {o.storeName}
             </p>
           </div>
           <div className="ml-auto flex items-center gap-1.5">
@@ -185,10 +185,6 @@ function MoreActions({ o }: { o: OrderRow }) {
       <button type="button" onClick={() => setOpen((x) => !x)} aria-expanded={open} className="btn-secondary btn h-8 px-2.5 text-[12.5px]">More actions<Icon name="chevron" className="h-3.5 w-3.5" /></button>
       {open && (
         <div className="absolute right-0 z-40 mt-1 w-56 animate-fadein rounded-xl bg-white p-1 shadow-[0_0_0_1px_rgba(0,0,0,.08),0_12px_32px_-12px_rgba(0,0,0,.3)]">
-          {ok && !o.shopifyOrderId && o.channel !== "Shopify History" && (
-            <Form method="post"><input type="hidden" name="intent" value="retry" /><input type="hidden" name="orderId" value={o.id} /><input type="hidden" name="storeId" value={o.storeId} />
-              <button className={item}><Icon name="send" className="h-4 w-4 text-ink-soft" />Send to Shopify store</button></Form>
-          )}
           {o.paymentMethod !== "cod" && (
             <Form method="post"><input type="hidden" name="intent" value="verify" /><input type="hidden" name="orderId" value={o.id} /><input type="hidden" name="storeId" value={o.storeId} />
               <button className={item}><Icon name="refresh" className="h-4 w-4 text-ink-soft" />Check payment with gateway</button></Form>
@@ -344,7 +340,6 @@ function buildTimeline(d: Data, o: OrderRow & Data["order"]): Ev[] {
   if (o.status === "cod_placed" && o.paymentMethod === "partial") add(o.createdAt, `Advance of ${inr(o.amountPaid ?? o.advance ?? 0)} paid online, ${inr(toCollectPaise(o))} to collect on delivery.`, "good");
   if (o.status === "failed") add(o.updatedAt, "Payment failed.", "bad");
   if (o.manualTags.includes("OTP skipped")) add(o.createdAt, "Mobile OTP was skipped (SMS service problem), order let through.");
-  if (o.shopifyPushAt && o.shopifyOrderName) add(o.shopifyPushAt, `Created in Shopify as ${o.shopifyOrderName}.`);
   if (o.confirmAt) add(o.confirmAt, `WhatsApp order confirmation ${o.confirmStatus === "confirmed" ? "— customer confirmed" : o.confirmStatus === "cancelled" ? "— customer cancelled" : "sent"}.`, o.confirmStatus === "confirmed" ? "good" : o.confirmStatus === "cancelled" ? "bad" : "event");
   for (const c of d.calls) add(c.at, c.kind === "skip" ? "Confirmation call skipped" : "Confirmation call made", "event", c.provider ? `via ${c.provider}` : undefined, c.actor);
   if (o.callAt && o.callStatus) add(o.callAt, o.callStatus === "confirmed" ? "Confirmed on call." : o.callStatus === "cancelled" ? "Cancelled on call." : `Call follow-up${o.followUpAt ? ` set for ${longDate(o.followUpAt)}` : ""}.`, o.callStatus === "confirmed" ? "good" : o.callStatus === "cancelled" ? "bad" : "event", undefined, o.callBy ?? undefined);

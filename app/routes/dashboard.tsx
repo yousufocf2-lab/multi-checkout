@@ -13,7 +13,6 @@ import { startShipmentWatcher } from "~/lib/logistics.server";
 import { dropshipAlertCount, startDropshipWatcher } from "~/lib/dropship.server";
 import { startRecoveryWatcher } from "~/lib/recovery.server";
 import { startWelcomeWatcher } from "~/lib/welcome.server";
-import { startNativeOrdersWatcher } from "~/lib/native-orders.server";
 import { db, mailMessages, stores as storesTable, storeThemes, teamLeaves } from "~/db.server";
 import { myPayThisMonth } from "~/lib/costs.server";
 import { and, eq, inArray, isNotNull, sql } from "drizzle-orm";
@@ -28,7 +27,6 @@ import { packOf } from "~/lib/business-types";
 import { listPasskeys } from "~/lib/passkeys.server";
 import { PasskeyPrompt } from "~/components/Passkey";
 import { startPaymentRecheck } from "~/lib/gateways/index.server";
-import { pendingConnectCount } from "~/lib/connect.server";
 import { DemoBar, type NextDemo } from "~/components/DemoBar";
 import { WaiAlerts } from "~/components/WaiAlerts";
 import { FlipAlert } from "~/components/FlipAlert";
@@ -59,7 +57,6 @@ export async function loader({ request }: LoaderFunctionArgs) {
   startDropshipWatcher();
   startRecoveryWatcher();
   startWelcomeWatcher();
-  startNativeOrdersWatcher();
   startWalletBilling();
   startPaymentRecheck();
   const viewer = await requireViewer(request);
@@ -85,7 +82,6 @@ export async function loader({ request }: LoaderFunctionArgs) {
   const waPending = admin && can(viewer, "clients")
     ? await db.select({ n: sql<number>`count(*)::int` }).from(storesTable).where(sql`${storesTable.waVerify}->>'status' = 'submitted'`).then((r) => Number(r[0]?.n ?? 0)).catch(() => 0)
     : 0;
-  const connectPending = admin && can(viewer, "stores") ? await pendingConnectCount().catch(() => 0) : 0;
   // Growpefy's own WhatsApp inbox: super admin only
   const adminWa = admin && !viewer.staff ? await adminUnread().catch(() => 0) : null;
   const hasPasskey = await listPasskeys(viewer).then((l) => l.length > 0).catch(() => true);
@@ -125,7 +121,7 @@ export async function loader({ request }: LoaderFunctionArgs) {
     inboxUnread, mailUnread,
     leavesPending,
     kycPending: needsKyc(viewer),
-    dropshipAlerts, waPending, connectPending, support, nextDemo, adminWa, hasPasskey, login: nextDemo ? await loginStamp(request) : "",
+    dropshipAlerts, waPending, support, nextDemo, adminWa, hasPasskey, login: nextDemo ? await loginStamp(request) : "",
     viewer: {
       role: viewer.role, name: viewer.name, email: viewer.email,
       person: team?.name ?? (admin ? "Super admin" : viewer.name),
@@ -159,7 +155,7 @@ type StoreItem = ReturnType<typeof useLoaderData<typeof loader>>["stores"][numbe
 const STORE_TOOL = /^\/dashboard(\/?$|\/orders|\/ads$|\/compare$)|^\/store\//;
 
 export default function DashboardLayout() {
-  const { kycPending, viewer, stores, selected, idleMs, dropshipAlerts, waPending, connectPending, support, nextDemo, login, adminWa, hasPasskey, inboxUnread, mailUnread, waiAsks, waHandoffs, leavesPending, remember } = useLoaderData<typeof loader>();
+  const { kycPending, viewer, stores, selected, idleMs, dropshipAlerts, waPending, support, nextDemo, login, adminWa, hasPasskey, inboxUnread, mailUnread, waiAsks, waHandoffs, leavesPending, remember } = useLoaderData<typeof loader>();
   const [open, setOpen] = useState(false);
   // Phones: keep the login's remember token so a reload that loses the cookie logs straight back in (see login.tsx)
   useEffect(() => { try { if (remember) localStorage.setItem("gp:remember", remember); } catch { /* storage off */ } }, [remember]);
@@ -259,8 +255,7 @@ export default function DashboardLayout() {
     { label: "WhatsApp inbox", to: storeHref("inbox"), icon: "inbox", match: /\/inbox$|next=inbox/, show: !ownWa && may("inbox") },
     { label: "Domains", to: storeHref("website"), icon: "globe", match: /\/website$|next=website/, show: may("settings") },
     { label: "Integrations", to: storeHref("integrations"), icon: "plug", match: /\/integrations$|next=integrations/, show: storefront && may("developer") },
-    { label: "Shopify", to: storeHref("shopify"), icon: "plug", match: /\/shopify$|next=shopify\b/, show: may("settings") },
-    { label: "Store connection", to: storeHref("install"), icon: "setup", match: /\/install$|next=install/, show: may("developer") && !own },
+    { label: "Store connection", to: storeHref("install"), icon: "setup", match: /\/install$|next=install/, show: may("developer") && focus?.platform === "woocommerce" },
     { label: "Stores", to: "/dashboard/stores", icon: "layers", match: (p, q) => (p === "/dashboard/stores" && !q.includes("next=")) || p === "/dashboard/stores/new" || p === "/dashboard/stores/create", show: !isAdmin },
     { label: "Login & security", to: "/dashboard/security", icon: "lock", show: true },
     { label: "My account", to: "/dashboard/account", icon: "user", show: viewer.isTeam },
@@ -276,7 +271,6 @@ export default function DashboardLayout() {
     { label: "WhatsApp inbox", to: "/dashboard/whatsapp-inbox", icon: "chat", show: adminWa !== null, badge: adminWa || undefined },
     { label: "Marketing", to: "/dashboard/marketing", icon: "trend", show: may("marketing") },
     { label: "Client stores", to: "/dashboard/stores", icon: "stores", match: (p) => p === "/dashboard/stores", show: may("stores") },
-    { label: "Connect requests", to: "/dashboard/connect-requests", icon: "plus", show: may("stores"), badge: connectPending || undefined },
     { label: "Wallets", to: "/dashboard/wallets", icon: "rupee", show: may("billing") },
     { label: "WhatsApp approvals", to: "/dashboard/wa-verify", icon: "shield", show: may("clients"), badge: waPending || undefined },
     { label: "Dropshipping", to: "/dashboard/dropship", icon: "box", show: may("fulfilment"), badge: dropshipAlerts || undefined },
@@ -541,7 +535,6 @@ function CommandPalette({ items, onClose }: { items: { label: string; to: string
 /** Growpefy loader only for actions that take a moment: connecting APIs, Meta balance, switching store. */
 const BUSY_INTENTS: Record<string, string> = {
   saveStore: "Saving and connecting your store",
-  testShopify: "Connecting to Shopify",
   testGateways: "Checking payment gateways",
   testMeta: "Connecting to Meta ads",
   checkBalance: "Fetching your Meta balance",

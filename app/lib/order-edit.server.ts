@@ -146,5 +146,5 @@ export async function updateOrderItems(o: Order, edit: { lines: ItemEdit[]; ship
   const onShopify = Boolean(o.shopifyOrderId && !o.shopifyOrderId.startsWith("gp:"));
   const e = event(by, `Items changed: ${o.items.map(desc).join(", ")} → ${items.map(desc).join(", ")}. ${o.shipping !== edit.shippingPaise ? `Delivery ₹${o.shipping / 100} → ₹${edit.shippingPaise / 100}. ` : ""}To collect ₹${(o.total / 100).toLocaleString("en-IN")} → ₹${(total / 100).toLocaleString("en-IN")}.`);
   await db.update(orders).set({ items, subtotal, shipping: edit.shippingPaise, total, timeline: withEvent(o, e), updatedAt: new Date() }).where(and(eq(orders.id, o.id), sql`${orders.awb} is null`));
-  return { ok: `Items saved. Collect ₹${(total / 100).toLocaleString("en-IN")} on delivery.${onShopify ? " Change the order in Shopify too." : ""}` };
+  return { ok: `Items saved. Collect ₹${(total / 100).toLocaleString("en-IN")} on delivery.${onShopify ? " Change the order on the store website too." : ""}` };
 }

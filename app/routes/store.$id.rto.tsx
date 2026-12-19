@@ -394,9 +394,9 @@ function BlockCard({ d, msg, blocked }: { d: D; msg: Msg; blocked: number }) {
   );
 }
 
-const SAMPLE: Record<CsvSource, string> = { shopify: "/samples/block-list-shopify.csv", woocommerce: "/samples/block-list-woocommerce.csv", other: "/samples/block-list-other.csv" };
+const SAMPLE: Record<CsvSource, string> = { shopify: "/samples/block-list-orders.csv", woocommerce: "/samples/block-list-woocommerce.csv", other: "/samples/block-list-other.csv" };
 const SOURCE_HINT: Record<CsvSource, string> = {
-  shopify: "Shopify admin → Orders → Export → CSV for Excel. We read email, shipping phone, pincode, city, state and country.",
+  shopify: "Order export CSV (email, shipping phone, pincode, city, state and country columns).",
   woocommerce: "WooCommerce → Orders → Export (CSV). We read billing email & phone and shipping pincode, city, state, country.",
   other: "Columns: A email, B phone, C pincode, D city, E state, F country. 10-digit phones use your store's country.",
 };
@@ -533,7 +533,7 @@ function ConfirmForm({ d, msg }: { d: D; msg: Msg }) {
         {wa && (
           <div className="ml-8 rounded-lg bg-paper px-3 py-2.5 text-xs text-ink-soft">
             {d.confirm.buttons
-              ? <>Customers get <b>✅ Confirm order</b> and <b>❌ Cancel order</b> buttons. Replies show on the order and add a <b>WA Confirmed</b> / <b>WA Cancelled</b> tag in Shopify.</>
+              ? <>Customers get <b>✅ Confirm order</b> and <b>❌ Cancel order</b> buttons. Replies show on the order and add a <b>WA Confirmed</b> / <b>WA Cancelled</b> tag.</>
               : <>Confirm / Cancel buttons aren't switched on in Messaging yet, so customers only get the order details.</>}
             <label className="mt-2 flex cursor-pointer items-start gap-2">
               <input type="checkbox" name="autoCancel" defaultChecked={d.confirm.autoCancel} className="mt-0.5 h-4 w-4" />

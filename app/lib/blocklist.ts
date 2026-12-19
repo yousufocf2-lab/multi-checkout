@@ -12,7 +12,7 @@ export const CALL_UNLOCK_ORDERS = 100;
 
 export const CSV_SOURCES = ["shopify", "woocommerce", "other"] as const;
 export type CsvSource = (typeof CSV_SOURCES)[number];
-export const CSV_SOURCE_LABELS: Record<CsvSource, string> = { shopify: "Shopify orders export", woocommerce: "WooCommerce orders export", other: "Other (our simple format)" };
+export const CSV_SOURCE_LABELS: Record<CsvSource, string> = { shopify: "Orders export (CSV)", woocommerce: "WooCommerce orders export", other: "Other (our simple format)" };
 
 // ---------- normalisation (same rules for the block list and for checkout lookups) ----------
 

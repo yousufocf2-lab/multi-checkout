@@ -209,7 +209,7 @@ function LeadView() {
                 </label>
               )}
               <label className="block"><span className="label">Note (only your team sees this)</span>
-                <textarea name="note" rows={3} className="input" maxLength={1000} placeholder="e.g. Called, uses Shopify, 300 orders a month. Wants the RTO Shield demo." />
+                <textarea name="note" rows={3} className="input" maxLength={1000} placeholder="e.g. Called, 300 orders a month. Wants the RTO Shield demo." />
               </label>
               {around.next && <input type="hidden" name="next" value={around.next} />}
               <div className="flex gap-2">

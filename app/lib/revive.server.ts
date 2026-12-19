@@ -118,7 +118,7 @@ export async function restoreOrder(store: Store, o: Order, by: string): Promise<
   await db.update(waConversations).set({ ai: sql`coalesce(${waConversations.ai}, '{}'::jsonb) || ${JSON.stringify({ blocked: null, allowedAt: now.toISOString() })}::jsonb` })
     .where(and(eq(waConversations.id, o.revive.convId), eq(waConversations.storeId, store.id)));
   const shopify = Boolean(o.shopifyOrderId && !o.shopifyOrderId.startsWith("gp:"));
-  return { ok: true, note: shopify ? `It's active again here. In ${store.platform === "woocommerce" ? "WooCommerce" : "Shopify"} it stays cancelled.` : undefined };
+  return { ok: true, note: shopify ? `It's active again here. On the store website it stays cancelled.` : undefined };
 }
 
 /** The customer doesn't want it after all: the alert goes away. */

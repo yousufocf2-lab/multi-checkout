@@ -63,7 +63,7 @@ export function orderSource(t: TrackingInfo | null | undefined, checkoutChannel?
   const make = (channel: Channel | "unknown", extra: Partial<OrderSource> = {}): OrderSource => ({
     channel, label: SOURCE_META[channel].label, paid: Boolean(SOURCE_META[channel].paid), color: SOURCE_META[channel].color, ...extra,
   });
-  if (checkoutChannel === "shopify_history") return make("unknown", { hint: "Imported from Shopify's order history." });
+  if (checkoutChannel === "shopify_history") return make("unknown", { hint: "Imported from order history." });
   if (!t) return make("unknown", { hint: "This order was placed before source tracking." });
 
   // 1. The website's own record of the visit (utm tags, ad click, referrer)

@@ -8,11 +8,10 @@ import { LearnMore, Notice } from "~/components/ui";
 import { requireStore, requireViewer } from "~/lib/auth.server";
 import { packOf } from "~/lib/business-types";
 import {
-  catalogAllowed, catalogFacets, catalogStats, countByStatus, deleteItems, importFromShopify, listCategories, listItems, setItemsStatus,
+  catalogAllowed, catalogFacets, catalogStats, countByStatus, deleteItems, listCategories, listItems, setItemsStatus,
   type ItemSort, type ItemStatus, type StockFilter,
 } from "~/lib/catalog.server";
 import { importShopifyProductsCsv } from "~/lib/catalog-csv.server";
-import { shopifySide } from "~/lib/shopify-oauth.server";
 import { formatINR } from "~/lib/pricing";
 import { storePath } from "~/lib/store-code";
 
@@ -55,20 +54,12 @@ export async function action({ request, params }: ActionFunctionArgs) {
   const ids = String(fd.get("ids") ?? "").split(",").map(Number).filter(Boolean);
   try {
     switch (fd.get("intent")) {
-      case "import": {
-        const running = imports.get(store.id);
-        if (running && !running.done && !running.error) return json({ ok: "Import is already running.", error: null });
-        const job: { startedAt: number; done?: { items: number; variants: number; categories: number }; error?: string } = { startedAt: Date.now() };
-        imports.set(store.id, job);
-        importFromShopify(shopifySide(store)).then((r) => { job.done = r; }).catch((e) => { job.error = e instanceof Error ? e.message : "Import failed"; console.error("[catalog-import]", store.id, e); });
-        return json({ ok: "Import started. Products appear here as they come in.", error: null });
-      }
       case "import_csv": {
         const file = fd.get("file");
-        if (!(file instanceof File) || !file.size) return json({ ok: null, error: "Choose a Shopify products CSV file first." }, { status: 400 });
+        if (!(file instanceof File) || !file.size) return json({ ok: null, error: "Choose a products CSV file first." }, { status: 400 });
         if (file.size > 15 * 1024 * 1024) return json({ ok: null, error: "CSV file must be smaller than 15 MB." }, { status: 400 });
         const result = await importShopifyProductsCsv(store, await file.text());
-        return json({ ok: `Imported ${result.created} new products and updated ${result.updated} existing Shopify products (${result.variants} variants).`, error: null });
+        return json({ ok: `Imported ${result.created} new products and updated ${result.updated} existing products (${result.variants} variants).`, error: null });
       }
       case "status": {
         const to = String(fd.get("to")) as ItemStatus;
@@ -135,11 +126,10 @@ export default function Catalog() {
           <div className="absolute right-0 z-30 mt-1.5 min-w-[210px] rounded-xl border border-rule bg-paper p-1.5 shadow-xl">
             <Link to={`${base}/reviews`} className="block rounded-lg px-3 py-2 text-left text-[12.5px] hover:bg-paper-sunk">Manage reviews</Link>
             {!empty && <a href={`${base}/catalog/export.csv`} className="block rounded-lg px-3 py-2 text-left text-[12.5px] hover:bg-paper-sunk">Export products CSV</a>}
-            <Form method="post" encType="multipart/form-data" onSubmit={(e) => { if (!confirm("Matching Shopify-imported products will be updated. Continue?")) e.preventDefault(); }}>
+            <Form method="post" encType="multipart/form-data" onSubmit={(e) => { if (!confirm("Matching imported products will be updated. Continue?")) e.preventDefault(); }}>
               <input type="hidden" name="intent" value="import_csv" />
-              <label className="block cursor-pointer rounded-lg px-3 py-2 text-[12.5px] hover:bg-paper-sunk">Import products CSV<input type="file" name="file" accept=".csv,text/csv" required className="sr-only" aria-label="Choose Shopify products CSV" onChange={(e) => { if (e.currentTarget.files?.length) e.currentTarget.form?.requestSubmit(); }} /></label>
+              <label className="block cursor-pointer rounded-lg px-3 py-2 text-[12.5px] hover:bg-paper-sunk">Import products CSV<input type="file" name="file" accept=".csv,text/csv" required className="sr-only" aria-label="Choose products CSV" onChange={(e) => { if (e.currentTarget.files?.length) e.currentTarget.form?.requestSubmit(); }} /></label>
             </Form>
-            {store.shopify && <Form method="post"><input type="hidden" name="intent" value="import" /><button className="block w-full rounded-lg px-3 py-2 text-left text-[12.5px] hover:bg-paper-sunk" disabled={busy}>Import from Shopify</button></Form>}
           </div>
         </details>
         <a href={`/s/${store.slug}`} target="_blank" rel="noreferrer" className="btn-secondary"><Icon name="eye" className="h-4 w-4" />View store</a>
@@ -149,8 +139,8 @@ export default function Catalog() {
       {sp.get("welcome") === "1" && <Notice tone="success">Your store is ready. Add your first {pack.item}, then set up payments and connect your domain.</Notice>}
       {a?.ok && <Notice tone="success">{a.ok}</Notice>}
       {a?.error && <Notice tone="error">{a.error}</Notice>}
-      {importing != null && <Notice tone="info">Importing from Shopify… ({importing}s). Refresh to see new {pack.items.toLowerCase()}.</Notice>}
-      {importError && <Notice tone="error">Shopify import stopped: {importError}</Notice>}
+      {importing != null && <Notice tone="info">Importing… ({importing}s). Refresh to see new {pack.items.toLowerCase()}.</Notice>}
+      {importError && <Notice tone="error">Import stopped: {importError}</Notice>}
       {lastImport && importing == null && <Notice tone="success">Imported {lastImport.items} {pack.items.toLowerCase()}, {lastImport.variants} variants and {lastImport.categories} categories.</Notice>}
 
       {empty ? (
@@ -158,7 +148,7 @@ export default function Catalog() {
           <span className="flex h-20 w-20 items-center justify-center rounded-full bg-paper-sunk"><Icon name="tag" className="h-9 w-9 text-ink-soft" strokeWidth={1.4} /></span>
           <h2 className="mt-5 text-[15px] font-semibold">Add your {pack.items.toLowerCase()}</h2>
           <p className="mt-1 max-w-md text-[13px] text-ink-soft">Start stocking your store with {pack.items.toLowerCase()} your customers will love.</p>
-          <div className="mt-5 flex gap-2"><Link to="new" className="btn-primary"><Icon name="plus" className="h-4 w-4" />Add {pack.item}</Link>{store.shopify && <Form method="post"><input type="hidden" name="intent" value="import" /><button className="btn-secondary">Import from Shopify</button></Form>}</div>
+          <div className="mt-5 flex gap-2"><Link to="new" className="btn-primary"><Icon name="plus" className="h-4 w-4" />Add {pack.item}</Link></div>
         </section>
       ) : (
         <>

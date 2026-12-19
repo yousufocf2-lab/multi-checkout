@@ -83,7 +83,7 @@ export async function orderFilters(scope: Store[], params: URLSearchParams) {
   else if (f.tag === "paid_shipping") push("tag", sql`${orders.shipping} > 0`);
   else if (f.tag === "free_shipping") push("tag", sql`${orders.shipping} = 0`);
   else if (f.tag === "Smart Checkout") push("tag", sql`(${orders.checkoutChannel} = 'premium_checkout' or (${orders.checkoutChannel} is null and ${orders.sessionId} is not null and exists (select 1 from stores st where st.id = ${orders.storeId} and st.smart_checkout = true)))`);
-  else if (f.tag === "Shopify History") push("tag", sql`${orders.checkoutChannel} = 'shopify_history'`);
+  else if (f.tag === "Imported") push("tag", sql`${orders.checkoutChannel} = 'shopify_history'`);
   else if (f.tag === "WhatsApp") push("tag", sql`(${orders.confirmStatus} is not null or ${orders.waMessageId} is not null)`);
   else if (f.tag) push("tag", sql`${orders.manualTags} @> ${JSON.stringify([f.tag])}::jsonb`);
   if (f.q) where.push(searchWhere(f.q));
@@ -169,7 +169,7 @@ export async function loadOrders(scope: Store[], params: URLSearchParams) {
     orders: rows.slice(0, PAGE).map(({ order: o, store }) => {
       const premium = o.checkoutChannel === "premium_checkout" || (!o.checkoutChannel && Boolean(o.sessionId && store.smartCheckout));
       const history = o.checkoutChannel === "shopify_history";
-      return { ...o, storeName: names.get(o.storeId) ?? "", channel: history ? "Shopify History" : premium ? "Premium Checkout" : "Native", tags: [...new Set([...(o.manualTags ?? []), ...(history ? ["Shopify History"] : []), ...(premium ? ["Smart Checkout"] : []), ...(o.confirmStatus || o.waMessageId ? ["WhatsApp"] : []), ...(o.callStatus ? [o.callStatus === "confirmed" ? "Confirmed on call" : o.callStatus === "cancelled" ? "Cancelled on call" : "Call follow-up"] : [])])] };
+      return { ...o, storeName: names.get(o.storeId) ?? "", channel: history ? "Order history" : premium ? "Premium Checkout" : "Native", tags: [...new Set([...(o.manualTags ?? []), ...(history ? ["Shopify History"] : []), ...(premium ? ["Smart Checkout"] : []), ...(o.confirmStatus || o.waMessageId ? ["WhatsApp"] : []), ...(o.callStatus ? [o.callStatus === "confirmed" ? "Confirmed on call" : o.callStatus === "cancelled" ? "Cancelled on call" : "Call follow-up"] : [])])] };
     }),
     hasMore: rows.length > PAGE,
     page,
@@ -291,25 +291,12 @@ import { CANCEL_REASONS, cancelOrders, courierChoices, shipOrders } from "./orde
 import { pushToShopify } from "./orders.server";
 import { syncOrderPayment } from "./gateways/index.server";
 import { gatewayName } from "./gateways/catalog";
-import { importShopifyOrdersCsv } from "./shopify-order-import.server";
 import { readAddress, readItems, updateOrderAddress, updateOrderItems, updateOrderNotes } from "./order-edit.server";
 import { searchDraftProducts } from "./drafts.server";
 
-/** Row actions on the orders list: send to Shopify, check payment with the gateway. */
+/** Row actions on the orders list: ship, cancel, check payment with the gateway. */
 export async function handleOrderAction(viewer: Viewer, fd: FormData) {
   const intent = fd.get("intent");
-  if (intent === "import_shopify_history") {
-    const store = await requireStore(viewer, String(fd.get("storeId") ?? ""));
-    const file = fd.get("file");
-    if (!(file instanceof File) || !file.size) return json({ ok: null, error: "Choose Shopify's Orders CSV first." }, { status: 400 });
-    if (file.size > 20 * 1024 * 1024) return json({ ok: null, error: "Order CSV must be smaller than 20 MB." }, { status: 400 });
-    try {
-      const result = await importShopifyOrdersCsv(store, await file.text());
-      return json({ ok: `Imported ${result.imported} historical orders. ${result.alreadyPresent} were already present; no messages or purchase events were sent.`, error: null });
-    } catch (e) {
-      return json({ ok: null, error: e instanceof Error ? e.message : "Order import failed." }, { status: 400 });
-    }
-  }
   const by = viewer.role === "admin" ? (viewer.staff?.name ?? "Growpefy") : (viewer.member?.name ?? viewer.name);
   // Ship / cancel one or many orders (the list may hold orders of several stores)
   if (intent === "ship" || intent === "cancel") {
@@ -380,11 +367,6 @@ export async function handleOrderAction(viewer: Viewer, fd: FormData) {
   if (intent === "notes") {
     const r = await updateOrderNotes(o, { staff: String(fd.get("staffNote") ?? ""), customer: String(fd.get("customerNote") ?? "") }, by);
     return json({ ok: r.ok, error: null });
-  }
-  if (intent === "retry") {
-    if (!["paid", "cod_placed"].includes(o.status)) return json({ ok: null, error: "This order can't be sent to Shopify" });
-    const r = await pushToShopify(store, o);
-    return r.shopifyOrderId ? json({ ok: `Created ${r.shopifyOrderName} in Shopify`, error: null }) : json({ ok: null, error: r.error ?? "Shopify rejected the order" });
   }
   if (intent === "verify") {
     try {

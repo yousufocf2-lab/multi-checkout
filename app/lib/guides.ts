@@ -116,10 +116,10 @@ export const GUIDES: Record<string, Guide> = {
   },
   install: {
     title: "Connect your store",
-    intro: "Link your Shopify store so products, orders and the checkout button work together.",
+    intro: "Link your WooCommerce store so products, orders and the checkout button work together.",
     steps: [
-      { title: "Install the app", text: "Click Connect, approve the app in Shopify and you'll come back here connected." },
-      { title: "Add the checkout button", text: "Turn on the Growpefy app embed in your theme (Online Store → Themes → Customize → App embeds)." },
+      { title: "Install the plugin", text: "Download the Growpefy plugin and install it on WordPress." },
+      { title: "Paste your keys", text: "Paste the Store ID and secret key in WooCommerce → Growpefy, then test the connection." },
     ],
   },
   integrations: {

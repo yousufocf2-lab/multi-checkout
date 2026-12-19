@@ -186,7 +186,7 @@ function PayVia({ d }: { d: { payViaStoreId: number | null; viaChoices: { id: nu
       {pick && (
         <p className="mt-2 text-[12px] leading-relaxed text-ink-soft">
           Payments will start at <b className="font-medium text-ink">{pick.site}/pay/…</b> and PayU returns to <b className="font-medium text-ink">{pick.site}/pg/payu/return</b>.
-          {pick.site.includes("/apps/") && <>{pick.name}'s Shopify app needs App Proxy (<a href={`https://${pick.site}/ping`} target="_blank" rel="noreferrer" className="font-medium text-pine underline">test it</a>). </>}It uses {pick.name}'s gateway account (registered for {pick.site.split("/")[0]}); no keys are needed here.
+It uses {pick.name}'s gateway account (registered for {pick.site.split("/")[0]}); no keys are needed here.
         </p>
       )}
     </div>

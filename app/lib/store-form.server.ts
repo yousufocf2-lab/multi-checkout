@@ -21,9 +21,9 @@ export function parseStoreForm(fd: FormData, existing?: Store) {
   const on = (k: string) => fd.get(k) === "on";
   const errors: Record<string, string> = {};
   // the platform is picked once, when the store is connected
-  const platform: Store["platform"] = existing ? existing.platform : s("platform") === "woocommerce" ? "woocommerce" : "shopify";
+  const platform: Store["platform"] = existing ? existing.platform : "woocommerce";
   const woo = platform === "woocommerce";
-  const own = platform === "growpefy"; // Growpefy Store: no Shopify/WordPress fields; website address comes from Website & domain
+  const own = !woo; // runs on Growpefy itself: the website address comes from Website & domain
   const site = own ? existing!.storefrontUrl : s("storefrontUrl").replace(/\/+$/, "");
   // "Get credentials" stores: the owner's form has no app fields, so keep what Growpefy's team saved
   const keepApp = !woo && Boolean(existing && (existing.connectStatus || existing.installUrl)) && !fd.has("clientId");
@@ -62,7 +62,7 @@ export function parseStoreForm(fd: FormData, existing?: Store) {
     metaFireCodPurchase: on("metaFireCodPurchase"),
     metaDelivered: on("metaDelivered"),
     supportPhone: s("supportPhone") || null,
-    popupCheckout: on("popupCheckout"),
+    popupCheckout: existing ? existing.popupCheckout : true,
     // New stores start on (the form's default); WooCommerce doesn't use it
     proxyCheckout: woo || own ? false : on("proxyCheckout"),
   };
@@ -79,11 +79,9 @@ export function parseStoreForm(fd: FormData, existing?: Store) {
 
   if (!data.name) errors.name = "Enter the store name";
   if (!data.slug) errors.slug = "Enter a short ID, e.g. your-brand";
-  if (!woo && !own && !/^[a-z0-9][a-z0-9-]*\.myshopify\.com$/.test(data.shopDomain)) errors.shopDomain = "Use the .myshopify.com domain, e.g. your-brand.myshopify.com";
   if (woo && !/^https:\/\/\S+$/.test(data.storefrontUrl)) errors.storefrontUrl = "Use your WordPress site address with https://, e.g. https://yourbrand.com";
   if (!/^https?:\/\/\S+$/.test(data.storefrontUrl)) errors.storefrontUrl = "Start with https://, e.g. https://yourbrand.com";
   if (data.slug && data.slug.length > 40) errors.slug = "Keep the store ID under 40 characters";
-  if (!woo && !own && !keepApp && !data.adminToken && !(data.clientId && data.clientSecret)) errors.clientId = "Add the Shopify app's Client ID and Client secret";
 
   return { data, errors };
 }

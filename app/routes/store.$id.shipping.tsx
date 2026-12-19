@@ -94,7 +94,7 @@ export default function Shipping() {
       {res?.ok && <Notice tone="success">{res.ok}</Notice>}
       <Notice>
         A rate for the customer's state or pincode is used before an all-India rate. If several match, the cheapest wins. If none match, delivery is free.
-        Order value is what the customer pays for items after discounts. Every Shopify order gets a shipping line with this amount.
+        Order value is what the customer pays for items after discounts.
       </Notice>
 
       <Section title="Add a shipping rate" description="Example: ₹30 for orders below ₹150, or ₹60 for Northeast states.">

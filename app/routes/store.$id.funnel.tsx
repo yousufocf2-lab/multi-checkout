@@ -169,14 +169,14 @@ export default function Funnel() {
       <section className="panel">
         <div className="border-b border-rule px-5 py-4">
           <h2 className="text-[15px] font-semibold">Day by day</h2>
-          <p className="mt-0.5 text-xs text-ink-faint">“Own site” = orders placed with the checkout on the store's own domain.{profit ? " “Shopify checkout” = orders on the store's own Shopify checkout." : ""}</p>
+          <p className="mt-0.5 text-xs text-ink-faint">“Own site” = orders placed with the checkout on the store's own domain.</p>
         </div>
         <div className="scroll-thin overflow-x-auto">
           <table className="table min-w-[980px]">
             <thead><tr>
               <th>Date</th><th className="text-right">Clicks</th><th className="text-right">Opened</th><th className="text-right">Mobile</th><th className="text-right">Address</th>
               <th className="text-right">Tried</th><th className="text-right">Orders</th><th className="text-right">Conversion</th><th className="text-right">COD / online</th>
-              <th className="text-right">Online not done</th><th className="text-right">In-app conv.</th><th className="text-right">Own site</th>{profit && <th className="text-right">Shopify checkout</th>}
+              <th className="text-right">Online not done</th><th className="text-right">In-app conv.</th><th className="text-right">Own site</th>
             </tr></thead>
             <tbody>
               {days.slice().reverse().map((r) => (
@@ -193,7 +193,6 @@ export default function Funnel() {
                   <td className="num text-right">{r.online_failed ? <span className="text-bad">{r.online_failed}</span> : 0}</td>
                   <td className="num text-right">{pct(r.inapp_orders, r.inapp)}</td>
                   <td className="num text-right">{r.own_domain}</td>
-                  {profit && <td className="num text-right">{r.native}</td>}
                 </tr>
               ))}
             </tbody>

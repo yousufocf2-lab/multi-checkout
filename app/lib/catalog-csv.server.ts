@@ -26,7 +26,7 @@ function parseCsv(text: string): CsvRow[] {
   if (value || row.length) { row.push(value); if (row.some((cell) => cell.trim())) rows.push(row); }
   if (rows.length < 2) throw new Error("This CSV has no product rows.");
   const headers = rows.shift()!.map((x) => x.trim());
-  if (!headers.includes("Handle") || !headers.includes("Title")) throw new Error("Choose a Shopify Products CSV with Handle and Title columns.");
+  if (!headers.includes("Handle") || !headers.includes("Title")) throw new Error("Choose a products CSV with Handle and Title columns.");
   return rows.map((cells) => Object.fromEntries(headers.map((h, i) => [h, cells[i] ?? ""])));
 }
 
@@ -38,7 +38,7 @@ const csvTags = (v: string) => v.split(",").map((x) => x.trim()).filter(Boolean)
 
 export async function importShopifyProductsCsv(store: Store, text: string) {
   const rows = parseCsv(text);
-  if (rows.length > 30_000) throw new Error("This file has too many rows. Split it into smaller Shopify product exports.");
+  if (rows.length > 30_000) throw new Error("This file has too many rows. Split it into smaller files.");
   const grouped = new Map<string, CsvRow[]>();
   for (const row of rows) {
     const handle = get(row, "Handle");

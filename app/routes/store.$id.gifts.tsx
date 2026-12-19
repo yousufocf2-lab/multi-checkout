@@ -109,7 +109,7 @@ export default function Gifts() {
       <MixDeal mix={mix} error={errors.mix} />
 
       <Notice>
-        Free gifts are added to the checkout automatically at ₹0 when the cart qualifies, and go into the Shopify order at ₹0 with a “Free gift” note.
+        Free gifts are added to the checkout automatically at ₹0 when the cart qualifies, and show on the order at ₹0 with a “Free gift” note.
         Examples: <b>Buy 1 get 1</b> (buy A, free B), <b>Buy 2 get 1</b> (any 2 of A and B, free C), <b>Buy any 3 get 1</b> (any product).
       </Notice>
 
@@ -405,7 +405,6 @@ function MixDeal({ mix, error }: { mix: Mix; error?: string }) {
             <p className="text-xs text-ink-faint">
               More items than {buy} still get only the set number free. Coupons and bank offers always keep working.
               If one payment method gives more free items, checkout tells the customer (e.g. “Pay online and get 2 items FREE instead”).
-              Shopify orders show it as a discount (MIXMATCH).
             </p>
           </div>
         )}

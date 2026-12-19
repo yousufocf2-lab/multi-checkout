@@ -21,7 +21,7 @@ export async function productsList(store: Store, i: In) {
   const items = await db.select({ id: catalogItems.id, title: catalogItems.title, status: catalogItems.status, handle: catalogItems.handle }).from(catalogItems)
     .where(and(eq(catalogItems.storeId, store.id), q ? ilike(catalogItems.title, `%${q}%`) : undefined, status ? eq(catalogItems.status, status) : undefined))
     .orderBy(asc(catalogItems.title)).limit(80);
-  if (!items.length) return { products: [], note: store.platform === "growpefy" ? "No products match." : "This store's products live in Shopify / WooCommerce; only Growpefy-store products are listed here." };
+  if (!items.length) return { products: [], note: store.platform === "growpefy" ? "No products match." : "This store's products live on its WooCommerce website; only Growpefy-store products are listed here." };
   const ids = items.map((x) => x.id);
   const [vars, cats] = await Promise.all([
     db.select().from(catalogVariants).where(inArray(catalogVariants.itemId, ids)).orderBy(asc(catalogVariants.position)),

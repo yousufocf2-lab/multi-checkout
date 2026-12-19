@@ -19,7 +19,7 @@ export async function loader({ request }: LoaderFunctionArgs) {
   var APP=${JSON.stringify(base)}, STORE=${JSON.stringify(slug)}, BRAND=${JSON.stringify({ logo: store?.logo ?? null, color: store?.color ?? "#111827", name: store?.name ?? "" })}, POPUP=${JSON.stringify(store?.popup ?? true)};
   if(!STORE||window.__CX_LOADED)return; window.__CX_LOADED=true;
   try{var pc=document.createElement("link");pc.rel="preconnect";pc.href=APP;document.head.appendChild(pc);}catch(e){}
-  var root=(window.Shopify&&Shopify.routes&&Shopify.routes.root)||"/";
+  var root="/";
 
   // Clear the cart after a successful order (?cx_clear=1)
   try{var u=new URL(location.href); if(u.searchParams.get("cx_clear")==="1"){

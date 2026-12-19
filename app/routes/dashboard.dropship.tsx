@@ -133,8 +133,8 @@ export async function action({ request }: ActionFunctionArgs) {
       .where(and(eq(dropshipOrders.orderId, s("orderId")), eq(dropshipOrders.status, "charged"))).returning();
     if (!row) return fail("This order isn't waiting to be fulfilled");
     const u = await fulfilDropship(row);
-    if (u?.status === "fulfilled") return json({ ok: `Fulfilled in Shopify with tracking ${u.trackingNumber}`, error: null });
-    if (u?.status === "cancelled") return json({ ok: "The order was cancelled in Shopify, so it was refunded instead", error: null });
+    if (u?.status === "fulfilled") return json({ ok: `Fulfilled with tracking ${u.trackingNumber}`, error: null });
+    if (u?.status === "cancelled") return json({ ok: "The order was cancelled, so it was refunded instead", error: null });
     const [after] = await db.select({ error: dropshipOrders.error }).from(dropshipOrders).where(eq(dropshipOrders.orderId, row.orderId));
     return fail(after?.error ?? "Couldn't fulfil. It will retry automatically.");
   }
@@ -306,7 +306,7 @@ function Orders({ orders }: { orders: D["orders"] }) {
             <tbody>
               {orders.map((o) => (
                 <tr key={o.id}>
-                  <td><span className="font-medium">{o.name ?? o.id}</span>{o.source === "shopify" && <span className="ml-1.5 rounded bg-sky-50 px-1.5 py-0.5 text-[10px] font-semibold text-sky-800">Shopify checkout</span>}<span className="block text-xs text-ink-faint">{when(o.createdAt)}</span></td>
+                  <td><span className="font-medium">{o.name ?? o.id}</span><span className="block text-xs text-ink-faint">{when(o.createdAt)}</span></td>
                   <td className="text-sm">{o.store}</td>
                   <td className="text-sm">{o.city} {o.pincode}<span className="block text-xs text-ink-faint">Zone {o.zone}</span></td>
                   <td className="max-w-[240px] text-xs">

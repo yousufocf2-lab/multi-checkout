@@ -176,7 +176,6 @@ const KIND_TAG: Record<CourierInfo["kind"], { t: string; cls: string }> = {
 
 const GROUPS: { key: string; title: string; text: string; test: (c: CourierInfo) => boolean }[] = [
   { key: "api", title: "Live API", text: "We log in to the courier and read every scan.", test: (c) => c.kind === "api" },
-  { key: "shopify", title: "Tracked from your store", text: "No login needed. We read the delivery status your courier app adds to your Shopify or WooCommerce orders.", test: (c) => c.kind === "shopify" && c.id !== "other" },
   { key: "more", title: "Other & Shipnex", text: "Not in the list? Add it as Other. Shipping with Shipnex? It pushes updates to us live.", test: (c) => c.id === "other" || c.kind === "push" },
 ];
 

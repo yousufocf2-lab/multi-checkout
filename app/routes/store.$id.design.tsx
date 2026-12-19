@@ -82,8 +82,8 @@ export default function Design() {
         <Panel title="Logo and brand">
           <div className="grid gap-4 sm:grid-cols-2">
             <label className="block sm:col-span-2"><span className="label">Logo URL</span>
-              <input name="logoUrl" value={logo} onChange={(e) => setLogo(e.target.value)} placeholder="https://cdn.shopify.com/…/logo.png" className="input" />
-              <span className="hint">Shopify admin → Content → Files → copy link. A transparent PNG or SVG looks best.</span></label>
+              <input name="logoUrl" value={logo} onChange={(e) => setLogo(e.target.value)} placeholder="https://…/logo.png" className="input" />
+              <span className="hint">Paste a link to your logo image. A transparent PNG or SVG looks best.</span></label>
             <label className="block"><span className="label">Logo size: {t.logoHeight}px</span>
               <input type="range" name="logoHeight" min={20} max={80} step={2} value={t.logoHeight} onChange={(e) => set("logoHeight", Number(e.target.value))} className="w-full accent-[rgb(var(--brand))]" /></label>
             <Choice label="Logo position" name="logoAlign" value={t.logoAlign} onChange={(v) => set("logoAlign", v as CheckoutTheme["logoAlign"])} options={[["left", "Left"], ["center", "Center"]]} />

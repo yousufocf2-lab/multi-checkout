@@ -213,7 +213,6 @@ export function GatewayFallback() {
 }
 
 export const API_COURIERS = COURIERS.filter((c) => c.kind === "api");
-export const SHOPIFY_COURIERS = COURIERS.filter((c) => c.kind === "shopify" && c.id !== "other");
 
 export function CourierRow() {
   return (
@@ -223,7 +222,6 @@ export function CourierRow() {
           <CourierLogo c={c} size={28} />{c.name}
         </span>
       ))}
-      <span className="flex items-center rounded-full bg-paper px-3 text-sm text-ink-soft">+ {SHOPIFY_COURIERS.length} more tracked from your store orders</span>
     </div>
   );
 }
@@ -236,9 +234,8 @@ export function StatusPill({ live }: { live: boolean }) {
   );
 }
 
-/** Brand logos for the platforms we work with (official files, shown as-is). Shopify always before WooCommerce. */
+/** Brand logos for the platforms we work with (official files, shown as-is). */
 export const BRAND_LOGOS = {
-  shopify: { src: "/brand/platforms/shopify.png", alt: "Shopify", ratio: 550 / 160 },
   woocommerce: { src: "/brand/platforms/woocommerce.png", alt: "WooCommerce", ratio: 432 / 87 },
   meta: { src: "/brand/ads/meta.png", alt: "Meta", ratio: 413 / 96 },
   google: { src: "/brand/ads/google-ads.png", alt: "Google Ads", ratio: 256 / 96 },

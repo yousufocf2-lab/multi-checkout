@@ -79,8 +79,8 @@ export async function loadOrderPage(viewer: Viewer, orderId: string, scope: Stor
       ...o,
       tracking: { ...t, geo: geo ?? undefined },
       storeName: storeRow?.name ?? store.name,
-      channel: historyImport ? "Shopify History" : premium ? "Premium Checkout" : "Native",
-      tags: [...new Set([...(o.manualTags ?? []), ...(historyImport ? ["Shopify History"] : []), ...(premium ? ["Smart Checkout"] : []), ...(o.confirmStatus || o.waMessageId ? ["WhatsApp"] : []), ...(o.callStatus ? [o.callStatus === "confirmed" ? "Confirmed on call" : o.callStatus === "cancelled" ? "Cancelled on call" : "Call follow-up"] : [])])],
+      channel: historyImport ? "Order history" : premium ? "Premium Checkout" : "Native",
+      tags: [...new Set([...(o.manualTags ?? []), ...(historyImport ? ["Imported"] : []), ...(premium ? ["Smart Checkout"] : []), ...(o.confirmStatus || o.waMessageId ? ["WhatsApp"] : []), ...(o.callStatus ? [o.callStatus === "confirmed" ? "Confirmed on call" : o.callStatus === "cancelled" ? "Cancelled on call" : "Call follow-up"] : [])])],
     },
     source: orderSource(o.tracking, o.checkoutChannel),
     customer: {

@@ -105,7 +105,7 @@ export async function cancelOrders(store: Store, ids: string[], opts: { refund: 
     // 2. The store's own platform
     if (o.shopifyOrderId && !o.shopifyOrderId.startsWith("gp:")) {
       const err = await cancelStoreOrder(store, o.shopifyOrderId, opts.reason).catch((e) => (e instanceof Error ? e.message : "error"));
-      if (err) notes.push(`${name(o)}: couldn't cancel it in ${store.platform === "woocommerce" ? "WooCommerce" : "Shopify"} (${err}).`);
+      if (err) notes.push(`${name(o)}: couldn't cancel it on the store website (${err}).`);
     } else await restock(store, o);
     // 3. Money back
     if (opts.refund && refundable(o) > 0) {
