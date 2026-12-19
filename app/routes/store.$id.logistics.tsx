@@ -1126,7 +1126,7 @@ function LostParcels({ d }: { d: { lost: { id: number; orderId: string; kind: "l
           <button type="button" onClick={() => setAll(!all)} className="font-medium text-[#005bd3] hover:underline">{all ? "Only open ones" : `Show all (${d.lost.length})`}</button>
         </div>
       </div>
-      <p className="mt-1 text-[12px] text-ink-faint">Lost: the courier says the parcel is lost. Stolen: an RTO came back and was checked in as stolen / missing. File the claim with the courier, then mark the money when it comes: it counts as income in the P&amp;L on that day.</p>
+      <p className="mt-1 text-[12px] text-ink-faint">Lost: the courier says the parcel is lost. Stolen: an RTO came back and was checked in as stolen / missing. Raise the claim on the AWB in the courier's claim panel, mark "Claim filed", then "Money received" when it comes: the courier usually pays the sale price (it is filled in, change it if less came). It counts as income in the P&amp;L on that day.</p>
       {list.length === 0 ? <p className="mt-3 text-[13px] text-ink-soft">Nothing waiting.</p> : (
         <ul className="mt-3 divide-y divide-rule">
           {list.map((c) => <ClaimRow key={c.id} c={c} inr={inr} />)}
@@ -1146,7 +1146,8 @@ function ClaimRow({ c, inr }: { c: { id: number; orderId: string; kind: "lost" |
         <span className={`rounded px-1.5 py-0.5 text-[11px] font-semibold ${c.kind === "lost" ? "bg-[#fef3f2] text-[#b42318]" : "bg-[#fffaeb] text-[#93370d]"}`}>{c.kind === "lost" ? "Lost by courier" : "Stolen in RTO"}</span>
         <span className="text-ink-soft">{c.customer}{c.city ? `, ${c.city}` : ""}</span>
         {c.awb && <span className="num text-ink-faint">AWB {c.awb}</span>}
-        <span className="text-ink-soft">Order {inr(c.total)} · product cost {inr(c.value)}</span>
+        <span className="text-ink-soft">Claim value {inr(c.total)} (sale price) · product cost {inr(c.value)}</span>
+        {c.status === "received" && c.amount != null && c.amount < c.total && <span className="text-[12px] font-medium text-[#b42318]">{inr(c.total - c.amount)} less received</span>}
       </div>
       <f.Form method="post" className="mt-2 flex flex-wrap items-end gap-2">
         <input type="hidden" name="intent" value="claim" />
@@ -1157,10 +1158,10 @@ function ClaimRow({ c, inr }: { c: { id: number; orderId: string; kind: "lost" |
           </select>
         </label>
         {status === "received" && <>
-          <label className="text-[11px]"><span className="block text-ink-soft">Amount received (₹)</span><input name="amount" inputMode="decimal" defaultValue={c.amount ? c.amount / 100 : ""} className="input h-9 w-28" required /></label>
+          <label className="text-[11px]"><span className="block text-ink-soft">Amount received (₹)</span><input name="amount" inputMode="decimal" defaultValue={(c.amount ?? c.total) / 100} className="input h-9 w-28" required /></label>
           <label className="text-[11px]"><span className="block text-ink-soft">Received on</span><input name="receivedOn" type="date" defaultValue={c.receivedOn ?? ""} className="input h-9 w-40" /></label>
         </>}
-        <label className="text-[11px]"><span className="block text-ink-soft">Note (ticket no., courier reply)</span><input name="note" defaultValue={c.note ?? ""} className="input h-9 w-56" /></label>
+        <label className="text-[11px]"><span className="block text-ink-soft">Note (optional)</span><input name="note" defaultValue={c.note ?? ""} placeholder="e.g. why less came" className="input h-9 w-56" /></label>
         <button type="submit" disabled={f.state !== "idle"} className="btn-secondary h-9 px-3 text-[12.5px]">{f.state !== "idle" ? "Saving…" : "Save"}</button>
         {f.data?.error && <span className="text-[12px] text-[#b42318]">{f.data.error}</span>}
         {f.data?.ok && f.state === "idle" && <span className="text-[12px] text-[#067647]">{f.data.ok}</span>}
