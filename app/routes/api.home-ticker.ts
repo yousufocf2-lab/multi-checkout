@@ -9,6 +9,7 @@ import { istToday, type Range } from "~/lib/dates";
 import { memberBatch } from "~/lib/payroll.server";
 import { pnl } from "~/lib/pnl.server";
 import { stockAlerts } from "~/lib/stock.server";
+import { openClaimCount } from "~/lib/lost-claims.server";
 import { dashboardScope } from "~/lib/selection.server";
 import { teamReport } from "~/lib/team-report.server";
 import { BREAK_KINDS, breakMinutesToday, type BreakKind } from "~/lib/team-time.server";
@@ -74,6 +75,9 @@ export async function loader({ request }: LoaderFunctionArgs) {
   // Stock running low (products and packing material): an alert only, orders never stop for it
   const owners = [...new Set(scope.map((st) => st.ownerId).filter((x): x is number => x != null))];
   for (const o of owners) for (const a of await stockAlerts(o).catch(() => [])) items.push({ icon: "alert", text: `Stock · ${a.text}`, tone: "bad" });
+  // Lost / stolen parcels still to claim from the courier: first in the ticker
+  const lostOpen = await openClaimCount(scope.map((st) => st.id)).catch(() => 0);
+  if (lostOpen) items.unshift({ icon: "alert", text: `${plural(lostOpen, "lost / stolen parcel")} to claim from the courier (Logistics)`, tone: "bad" });
 
   // Team: today's calls per member, then this month's incentive so far
   const by = new Map<number, { name: string; attempts: number; confirmed: number; cancelled: number; ofd: number; ofdDelivered: number; abandoned: number }>();

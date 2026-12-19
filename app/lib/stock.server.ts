@@ -14,7 +14,7 @@
 // • A damaged product or a stolen RTO is a loss of that piece's cost, on the day the stock manager marks it.
 import { and, asc, desc, eq, gte, inArray, isNotNull, isNull, lt, sql } from "drizzle-orm";
 import {
-  catalogItems, db, orders, stockItems, stockLinks, stockLots, stockModels, stockMoves, stockPackBuys, stockPackRates, stockPackStyles, stockPurchases, stockReturns, stores,
+  catalogItems, catalogVariants, db, orders, stockItems, stockLinks, stockLots, stockModels, stockMoves, stockPackBuys, stockPackRates, stockPackStyles, stockPurchases, stockReturns, stores,
   type LotState, type PackKey, type PackStyle, type ReturnCondition,
 } from "~/db.server";
 import { istDay, productCosts } from "./costs.server";
@@ -60,7 +60,7 @@ export async function allocate(ownerId: number, force = false) {
   const storeIds = [...new Set(links.map((l) => l.storeId))];
   const start = new Date(`${first.d}T00:00:00+05:30`);
 
-  return db.transaction(async (tx) => {
+  const done = await db.transaction(async (tx) => {
     const [lock] = await tx.execute<{ ok: boolean }>(sql`select pg_try_advisory_xact_lock(${7_340_000 + ownerId}) as ok`) as unknown as { ok: boolean }[];
     if (lock && lock.ok === false) return 0;
 
@@ -164,6 +164,60 @@ export async function allocate(ownerId: number, force = false) {
     if (n) console.log(`[stock] owner ${ownerId}: ${n} piece(s) given to shipped orders`);
     return n;
   });
+  await syncCatalogStock(ownerId).catch((e) => console.error("[stock] product quantity", e));
+  return done;
+}
+
+/** Pieces in hand per stock item: new stock not sent yet + RTO pieces checked and ready to go again. */
+export async function inHandByItem(ownerId: number) {
+  const [lots, used, ready] = await Promise.all([
+    db.select({ id: stockLots.id, itemId: stockLots.itemId, qty: stockLots.qty }).from(stockLots).where(eq(stockLots.ownerId, ownerId)),
+    db.select({ lot: stockMoves.lotId, n: sql<number>`count(*)::int` }).from(stockMoves).where(and(eq(stockMoves.ownerId, ownerId), isNotNull(stockMoves.lotId))).groupBy(stockMoves.lotId),
+    db.select({ itemId: stockReturns.itemId, n: sql<number>`count(*)::int` }).from(stockReturns)
+      .where(and(eq(stockReturns.ownerId, ownerId), isNull(stockReturns.usedMoveId), inArray(stockReturns.condition, ["ok", "outer_damaged", "inner_damaged"]))).groupBy(stockReturns.itemId),
+  ]);
+  const usedOf = new Map(used.map((u) => [u.lot, u.n]));
+  const hand = new Map<number, number>();
+  for (const l of lots) hand.set(l.itemId, (hand.get(l.itemId) ?? 0) + Math.max(0, l.qty - (usedOf.get(l.id) ?? 0)));
+  for (const r of ready) hand.set(r.itemId, (hand.get(r.itemId) ?? 0) + r.n);
+  return hand;
+}
+
+/** Store products linked to a stock item show its exact pieces in hand (every variant: they are the same piece).
+ *  The number goes down when a parcel ships and up when an RTO piece is checked in good; an order never takes it,
+ *  and orders never stop at 0 (keep selling is on). */
+export async function syncCatalogStock(ownerId: number) {
+  const links = await db.select({ itemId: stockLinks.itemId, storeId: stockLinks.storeId, cat: stockLinks.catalogItemId })
+    .from(stockLinks).innerJoin(stockItems, eq(stockItems.id, stockLinks.itemId)).where(eq(stockItems.ownerId, ownerId));
+  if (!links.length) return;
+  const hand = await inHandByItem(ownerId);
+  for (const l of links) {
+    const n = hand.get(l.itemId) ?? 0;
+    await db.update(catalogVariants).set({ stock: n }).where(and(eq(catalogVariants.storeId, l.storeId), eq(catalogVariants.itemId, l.cat), sql`${catalogVariants.stock} is distinct from ${n}`));
+    await db.update(catalogItems).set({ extra: sql`coalesce(${catalogItems.extra}, '{}'::jsonb) || '{"continueSelling": true}'::jsonb` })
+      .where(and(eq(catalogItems.id, l.cat), sql`coalesce((${catalogItems.extra}->>'continueSelling')::boolean, false) = false`));
+  }
+}
+
+/** Which catalog products of a store take their quantity from Stock (an order must not lower it). */
+export async function stockLinkedProducts(storeId: number) {
+  return new Set((await db.select({ cat: stockLinks.catalogItemId }).from(stockLinks).where(eq(stockLinks.storeId, storeId))).map((r) => r.cat));
+}
+
+const STOCK_EVERY_MS = 10 * 60_000;
+declare global {
+  // eslint-disable-next-line no-var
+  var __stockWatcher: ReturnType<typeof setInterval> | undefined;
+}
+/** Every 10 minutes: shipped parcels take their pieces and product quantities follow, without anyone opening a page. */
+export function startStockWatcher() {
+  if (globalThis.__stockWatcher) return;
+  const run = async () => {
+    const owners = await db.selectDistinct({ id: stockItems.ownerId }).from(stockItems);
+    for (const o of owners) await allocate(o.id, true).catch((e) => console.error(`[stock] owner ${o.id}`, e));
+  };
+  globalThis.__stockWatcher = setInterval(() => { void run(); }, STOCK_EVERY_MS);
+  setTimeout(() => { void run(); }, 60_000);
 }
 
 /** Undo every allocation from a date on (after a purchase or rate was entered late) so it is worked out again. */
@@ -222,6 +276,7 @@ export async function checkInReturns(ownerId: number, marks: { moveId: number; c
     }).onConflictDoNothing().returning({ id: stockReturns.id });
     n += res.length;
   }
+  await syncCatalogStock(ownerId).catch((e) => console.error("[stock] product quantity", e));
   return n;
 }
 
@@ -235,6 +290,7 @@ export async function recheckReturn(ownerId: number, returnId: number, condition
   const pack = await packBook(ownerId);
   await db.update(stockReturns).set({ condition, repackStyle: re?.style ?? null, repackPaise: re ? pack.sum(re.keys, istDay(new Date())) : 0, receivedBy: by, receivedAt: new Date() })
     .where(eq(stockReturns.id, r.id));
+  await syncCatalogStock(ownerId).catch((e) => console.error("[stock] product quantity", e));
   return true;
 }
 
@@ -283,6 +339,7 @@ export async function setLinks(ownerId: number, itemId: number, picks: { storeId
     await db.insert(stockLinks).values({ itemId, storeId: p.storeId, catalogItemId: p.catalogItemId })
       .onConflictDoUpdate({ target: [stockLinks.storeId, stockLinks.catalogItemId], set: { itemId } });
   }
+  await syncCatalogStock(ownerId).catch((e) => console.error("[stock] product quantity", e));
 }
 
 export type BillInput = { supplier?: string; gstin?: string; invoiceNo?: string; invoiceDate?: string; taxablePaise?: number | null; gstPaise?: number | null; billTotalPaise?: number | null; sharePct?: number; pending?: boolean };

@@ -224,7 +224,7 @@ function PnlView({ d, onCosts }: { d: LD; onCosts: () => void }) {
   const p = d.pnl;
   const cost = p.product + p.ads + p.shipping + p.packing + p.salaries + p.incentives + p.growpefy.total;
   // Profit on the money put in (every cost: product, ads, shipping, packing, team, Growpefy), the same way targets count it
-  const putIn = p.revenue - p.profit;
+  const putIn = p.revenue + (p.claims ?? 0) - p.profit;
   const margin = p.revenue && putIn > 0 ? Math.round((p.profit / putIn) * 100) : null;
   const missing = d.owner && (p.noProductCost > 0 || !p.pack.sets.length);
   return (
@@ -318,6 +318,7 @@ function Breakdown({ d }: { d: LD }) {
   const p = d.pnl;
   const rows = [
     { l: "Delivered value", v: p.revenue, c: "#0B5D4B" },
+    ...(p.claims > 0 ? [{ l: `Lost / stolen money received (${p.claimsCount})`, v: p.claims, c: "#12b76a" }] : []),
     { l: "Product cost", v: -p.product, c: "#667085" },
     { l: "Ads", v: -p.ads, c: "#2e90fa" },
     { l: "Shipping & RTO", v: -p.shipping, c: "#f79009" },

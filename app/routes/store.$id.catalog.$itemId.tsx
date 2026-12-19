@@ -6,7 +6,8 @@ import { json, redirect } from "@remix-run/node";
 import { Form, Link, useActionData, useLoaderData, useNavigation, useParams } from "@remix-run/react";
 import { useEffect, useRef, useState } from "react";
 import { Icon } from "~/components/Icons";
-import type { ItemImage } from "~/db.server";
+import { and, eq } from "drizzle-orm";
+import { db, stockItems, stockLinks, type ItemImage } from "~/db.server";
 import { catalogCosts, istDay } from "~/lib/costs.server";
 import { ProductCostEditor } from "~/components/ProductCosts";
 import { Notice } from "~/components/ui";
@@ -33,7 +34,11 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
   if (!found) throw new Response("Not found", { status: 404 });
   // Purchase cost per variant over time (each from a date), for the P&L — owner only
   const costItem = isPrincipal(viewer) ? (await catalogCosts(store.id, found.item.id))[0] ?? null : null;
-  return json({ pack, categories, facets, site, item: found.item, variants: found.variants, categoryIds: found.categoryIds, costItem, today: istDay(new Date()), costAction: `${storePath(store.id)}/product-costs` });
+  // Kept in Stock: the quantity is the pieces in hand there (goes down when a parcel ships, up when an RTO comes back good)
+  const [link] = await db.select({ name: stockItems.name }).from(stockLinks).innerJoin(stockItems, eq(stockItems.id, stockLinks.itemId))
+    .where(and(eq(stockLinks.storeId, store.id), eq(stockLinks.catalogItemId, found.item.id))).limit(1);
+  const stockFrom = link ? { name: link.name, inHand: found.variants[0]?.stock ?? 0 } : null;
+  return json({ pack, categories, facets, site, item: found.item, variants: found.variants, categoryIds: found.categoryIds, costItem, stockFrom, today: istDay(new Date()), costAction: `${storePath(store.id)}/product-costs` });
 }
 
 const str = (v: FormDataEntryValue | null) => String(v ?? "").trim();
@@ -192,6 +197,7 @@ export default function EditItem() {
   const d = useLoaderData<typeof loader>();
   const params = useParams();
   const { pack, categories, facets, site, item, variants, categoryIds } = d;
+  const stockFrom = "stockFrom" in d ? d.stockFrom : null;
   const a = useActionData<typeof action>();
   const nav = useNavigation();
   const saving = nav.state === "submitting" && nav.formData?.get("intent") !== "delete";
@@ -343,11 +349,12 @@ export default function EditItem() {
                   <div className="flex items-center justify-between bg-paper px-3 py-2 text-[12px] font-medium text-ink-soft"><span>Location</span><span>Quantity</span></div>
                   <div className="flex items-center gap-3 px-3 py-2">
                     <span className="flex-1 truncate text-[13px]">{site.name} warehouse</span>
-                    <input inputMode="numeric" value={r0.stock} onChange={(e) => setRow(0, "stock", e.target.value.replace(/[^0-9]/g, ""))} className="input w-28 text-right" placeholder="0" aria-label="Quantity" />
+                    <input inputMode="numeric" value={r0.stock} readOnly={Boolean(stockFrom)} onChange={(e) => setRow(0, "stock", e.target.value.replace(/[^0-9]/g, ""))} className="input w-28 text-right read-only:bg-paper read-only:text-ink-soft" placeholder="0" aria-label="Quantity" />
                   </div>
                 </div>
               )}
-              {!single && track && <p className="text-[12.5px] text-ink-soft">Set quantity for each variant below.</p>}
+              {stockFrom && <p className="rounded-lg bg-[#eef4ff] px-3 py-2 text-[12.5px] text-[#1d4ed8]">Quantity comes from <b>Stock</b> ({stockFrom.name}): <b>{stockFrom.inHand}</b> in hand, the same pieces for every variant. It goes down when a parcel ships and up when an RTO piece is checked in good. Orders never stop at 0.</p>}
+              {!single && track && !stockFrom && <p className="text-[12.5px] text-ink-soft">Set quantity for each variant below.</p>}
               {(show.sku || show.barcode) && single && (
                 <div className="grid gap-3 sm:grid-cols-2">
                   {show.sku && <label className="block"><span className="label">SKU (stock keeping unit)</span><input value={r0.sku} onChange={(e) => setRow(0, "sku", e.target.value)} className="input w-full" /></label>}
@@ -421,13 +428,13 @@ export default function EditItem() {
                         <td className="font-medium">{r.title}</td>
                         <td><MoneyInput value={r.price} onChange={(v) => setRow(i, "price", v)} label={`Price ${r.title}`} required /></td>
                         <td><MoneyInput value={r.compareAt} onChange={(v) => setRow(i, "compareAt", v)} label={`MRP ${r.title}`} /></td>
-                        {track && <td><input inputMode="numeric" value={r.stock} onChange={(e) => setRow(i, "stock", e.target.value.replace(/[^0-9]/g, ""))} className="input w-24 text-right" placeholder="0" aria-label={`Stock ${r.title}`} /></td>}
+                        {track && <td><input inputMode="numeric" value={r.stock} readOnly={Boolean(stockFrom)} onChange={(e) => setRow(i, "stock", e.target.value.replace(/[^0-9]/g, ""))} className="input w-24 text-right read-only:bg-paper read-only:text-ink-soft" placeholder="0" aria-label={`Stock ${r.title}`} /></td>}
                         <td><input value={r.sku} onChange={(e) => setRow(i, "sku", e.target.value)} className="input w-32" aria-label={`SKU ${r.title}`} /></td>
                       </tr>
                     ))}
                   </tbody>
                 </table>
-                <p className="px-4 py-2 text-[12px] text-ink-faint">{rows.length} variants · total stock {rows.reduce((n, r) => n + (Number(r.stock) || 0), 0).toLocaleString("en-IN")}</p>
+                <p className="px-4 py-2 text-[12px] text-ink-faint">{rows.length} variants · {stockFrom ? `${stockFrom.inHand} in hand (shared)` : `total stock ${rows.reduce((n, r) => n + (Number(r.stock) || 0), 0).toLocaleString("en-IN")}`}</p>
               </div>
             )}
           </section>

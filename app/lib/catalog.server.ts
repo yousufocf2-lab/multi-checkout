@@ -1,6 +1,6 @@
 // Growpefy Store catalog: items (products / dishes / courses ...), their variants and categories.
 import { dishOf, pricedAddons, splitAddons } from "./dish";
-import { and, asc, desc, eq, ilike, inArray, sql } from "drizzle-orm";
+import { notInArray, and, asc, desc, eq, ilike, inArray, sql } from "drizzle-orm";
 import { nudgeCatalog } from "./meta-catalog.server";
 import { catalogCategories, catalogCategoryItems, catalogItems, catalogVariants, db, stores, type ItemImage, type ItemOption, type Store } from "~/db.server";
 import type { Viewer } from "./auth.server";
@@ -392,11 +392,15 @@ export async function catalogSkus(store: Store, variantIds: string[]) {
 
 /** "Creates" a Growpefy Store order: it already lives in Growpefy, so this only takes the stock and names it. */
 export async function placeCatalogOrder(store: Store, order: { id: string; items: { variantId: string; quantity: number }[] }) {
+  // Products kept in Stock lose a piece only when the parcel ships, not when the order comes in
+  const { stockLinkedProducts } = await import("./stock.server");
+  const linked = [...await stockLinkedProducts(store.id)];
   for (const l of order.items) {
     if (!isCatalogVariant(l.variantId)) continue;
     await db.update(catalogVariants)
       .set({ stock: sql`greatest(0, ${catalogVariants.stock} - ${l.quantity})` })
-      .where(and(eq(catalogVariants.id, gpNum(l.variantId)), eq(catalogVariants.storeId, store.id), sql`${catalogVariants.stock} is not null`));
+      .where(and(eq(catalogVariants.id, gpNum(l.variantId)), eq(catalogVariants.storeId, store.id), sql`${catalogVariants.stock} is not null`,
+        linked.length ? notInArray(catalogVariants.itemId, linked) : undefined));
   }
   // Next order number for this store: prefix + number + suffix, numbers from the store's start (1001 by default)
   const [seq] = await db.update(stores)

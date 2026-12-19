@@ -2331,6 +2331,25 @@ export const stockReturns = pgTable("stock_returns", {
   usedMoveId: integer("used_move_id"),
 }, (t) => [uniqueIndex("stock_returns_move_uq").on(t.moveId), index("stock_returns_owner_idx").on(t.ownerId, t.receivedAt)]);
 
+/** A parcel the courier lost, or an RTO that came back stolen: the money claimed back from the courier.
+ *  status: open (not claimed yet) → claimed (claim filed) → received (money came, counts in the P&L on that day) / rejected. */
+export type LostClaimStatus = "open" | "claimed" | "received" | "rejected";
+export const lostClaims = pgTable("lost_claims", {
+  id: serial("id").primaryKey(),
+  storeId: integer("store_id").notNull(),
+  orderId: text("order_id").notNull(),
+  kind: text("kind").$type<"lost" | "stolen">().notNull(),
+  /** What the piece(s) cost us (from Stock), for comparing with what the courier paid */
+  valuePaise: integer("value_paise"),
+  status: text("status").$type<LostClaimStatus>().notNull().default("open"),
+  amountPaise: integer("amount_paise"),
+  receivedOn: date("received_on", { mode: "string" }),
+  note: text("note"),
+  updatedBy: text("updated_by"),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+}, (t) => [uniqueIndex("lost_claims_order_uq").on(t.orderId), index("lost_claims_store_idx").on(t.storeId, t.status)]);
+
 // ---------- Mail inbox (the store's own mailbox, e.g. ndr@growpefy.com) ----------
 export type Mailbox = {
   address: string; name?: string; user: string; pass: string; // pass is sealed

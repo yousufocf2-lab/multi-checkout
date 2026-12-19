@@ -1,4 +1,5 @@
 import type { HeadersFunction, LinksFunction, LoaderFunctionArgs, MetaFunction } from "@remix-run/node";
+import { startStockWatcher } from "~/lib/stock.server";
 import { json, redirect } from "@remix-run/node";
 import { Form, Link, NavLink, Outlet, useLoaderData, useLocation, useNavigate, useNavigation, type ShouldRevalidateFunction } from "@remix-run/react";
 import { useEffect, useRef, useState } from "react";
@@ -52,6 +53,7 @@ export const meta: MetaFunction = () => [{ title: "Dashboard · Growpefy" }, { n
 
 export async function loader({ request }: LoaderFunctionArgs) {
   requireAppHost(request);
+  startStockWatcher();
   startRechargeWatcher();
   startShipmentWatcher();
   startDropshipWatcher();

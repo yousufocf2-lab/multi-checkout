@@ -5,6 +5,7 @@
 //   Product  – purchase cost on the order's date, for delivered orders (RTO stock comes back)
 //   Salaries – each member's salary on each day of the range (from their salary history) + incentives earned
 //   Revenue  – delivered orders only (RTO / in-transit earn nothing yet)
+import { claimsReceived } from "./lost-claims.server";
 import { codPayoutDay } from "./cod-payout";
 import { and, eq, gte, inArray, isNotNull, lt, sql } from "drizzle-orm";
 import { db, incentiveRules, orders, stores, usageBills, waMessages, wallets, walletTransactions, type PackItem, type PackSet, type Store } from "~/db.server";
@@ -206,6 +207,8 @@ export async function pnl(store: Store, range: Range, opts: { all?: boolean; exc
   // Stock: orders whose pieces came from the stock book use those pieces' real cost and packing; stolen / damaged
   // RTO pieces marked in the range are a loss
   const stock = await stockCostsFor(store.id, store.ownerId ?? null, shipped.map((o) => o.id), from, to).catch((e) => { console.error("[pnl] stock", e); return null; });
+  // Money the courier paid back for lost / stolen parcels, on the day it came
+  const claims = await claimsReceived(store.id, from, to).catch(() => ({ paise: 0, count: 0 }));
   const legacyPackOf = packOf;
   const packOfOrder = (id: string) => { const x = stock?.per.get(id); return x ? x.pack : legacyPackOf(id); };
   const packTotal = Math.round(shipped.reduce((a, o) => a + packOfOrder(o.id), 0));
@@ -247,7 +250,8 @@ export async function pnl(store: Store, range: Range, opts: { all?: boolean; exc
   const nameOf = new Map(team.list.map((m) => [m.id, m.name]));
   return {
     shipped: n, delivered, rto, inTransit: n - delivered - rto, days,
-    revenue, ads: adsPaise, shipping, rtoLoss, growpefy: gp, packing: pack.total, salaries: salaryPaise + servedPaise, incentives: incentivePaise, product: productPaise, profit: revenue - costs, teamPay,
+    revenue, ads: adsPaise, shipping, rtoLoss, growpefy: gp, packing: pack.total, salaries: salaryPaise + servedPaise, incentives: incentivePaise, product: productPaise, profit: revenue + claims.paise - costs, teamPay,
+    claims: claims.paise, claimsCount: claims.count,
     stockLoss, stockLossPieces: stock?.lossPieces ?? 0,
     perShipped: { ads: Math.round(adsEach), salary: Math.round(salaryEach), packing: Math.round(packEach), shipping: n ? Math.round(shipping / n) : 0 },
     pack: { ...pack, sets },

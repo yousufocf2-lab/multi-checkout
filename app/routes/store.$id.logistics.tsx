@@ -1,4 +1,8 @@
 import type { ActionFunctionArgs, LoaderFunctionArgs } from "@remix-run/node";
+import { lostClaimsList, updateClaim } from "~/lib/lost-claims.server";
+import { CLAIM_STATUS } from "~/lib/lost-claims";
+import { servedIds } from "~/lib/served.server";
+import type { LostClaimStatus } from "~/db/schema";
 import { liveSearch } from "~/lib/live-search";
 import { platformName, storeConnected } from "~/lib/platform.server";
 import { json } from "@remix-run/node";
@@ -46,8 +50,10 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
     courierAccountsFor(store.id), shipmentSummary(store.id, window),
     courierPerformance(store.id, window), shipmentList(store.id, { filter, q, page, window, per }), labelSummary(store.id), labelPerformance(store.id, window), shipmentActivity(store.id, window),
   ]);
+  const lost = isPrincipal(viewer) ? await lostClaimsList(await servedIds(store.id)).catch((e) => { console.error("[lost]", e); return []; }) : [];
   return json({
     storeId: store.id,
+    lost,
     labelsOk: isPrincipal(viewer), // shipping labels: owner / super admin only, never team logins
     pushOk: isPrincipal(viewer), // courier webhook token: owner / super admin only
     report: await reportCard(store.id).catch(() => ({ hubs: [], pins: [], cities: [], states: [] })),
@@ -92,6 +98,15 @@ export async function action({ request, params }: ActionFunctionArgs) {
   const courier = String(fd.get("courier") ?? "");
   const accountId = Number(fd.get("accountId")) || null;
   const name = COURIERS.find((c) => c.id === courier)?.name ?? "Courier";
+  if (intent === "claim") {
+    const viewer = await requireViewer(request);
+    if (!isPrincipal(viewer)) return json<R>({ ok: null, error: "Only the store owner can update claims.", courier: "" }, { status: 403 });
+    const amount = Math.round(Number(String(fd.get("amount") ?? "").replace(/[^\d.]/g, "")) * 100) || null;
+    const r = await updateClaim(await servedIds(store.id), Number(fd.get("claimId")), {
+      status: String(fd.get("status") ?? "open") as LostClaimStatus, amountPaise: amount, receivedOn: String(fd.get("receivedOn") ?? "") || null, note: String(fd.get("note") ?? ""),
+    }, viewer.name);
+    return json<R>("error" in r ? { ok: null, error: r.error ?? "Couldn't save.", courier: "" } : { ok: r.ok ?? "Saved.", error: null, courier: "" });
+  }
   if (intent === "connect") {
     const get = (k: string) => String(fd.get(k) ?? "");
     const r = await connectCourier(store, courier, { token: get("token"), clientName: get("clientName"), email: get("email"), password: get("password"), clientId: get("clientId"), username: get("username"), label: get("label"), mode: get("mode"), pickupName: get("pickupName"), srPick: get("srPick"), name: get("name") }, accountId);
@@ -198,6 +213,8 @@ export default function Logistics() {
     <div className="mx-auto w-full max-w-6xl space-y-4">
       {r?.ok && r.ok !== "connected" && <Notice tone="success">{r.ok}</Notice>}
       {r?.error && !r.courier && <Notice tone="error">{r.error}</Notice>}
+
+      {d.lost.length > 0 && <LostParcels d={d} />}
 
       {has ? <Overview d={d} total={total} canBook={canBook} onGear={() => setSheet({ tab: "couriers" })} /> : (
         <section className="panel flex flex-col items-center px-6 py-14 text-center">
@@ -1089,5 +1106,66 @@ function ShipRules({ d }: { d: D }) {
         </div>
       </Form>
     </section>
+  );
+}
+
+
+/** Lost by the courier / stolen in RTO: shown first, until the courier pays (or rejects) the claim. */
+function LostParcels({ d }: { d: { lost: { id: number; orderId: string; kind: "lost" | "stolen"; status: LostClaimStatus; value: number | null; amount: number | null; receivedOn: string | null; note: string | null; by: string | null; since: string; name: string; awb: string | null; courier: string | null; total: number; customer: string; city: string; raw: string | null }[] } }) {
+  const open = d.lost.filter((c) => c.status === "open" || c.status === "claimed");
+  const got = d.lost.filter((c) => c.status === "received").reduce((a, c) => a + (c.amount ?? 0), 0);
+  const [all, setAll] = useState(false);
+  const list = all ? d.lost : open;
+  const inr = (p: number | null) => (p == null ? "—" : `₹${Math.round(p / 100).toLocaleString("en-IN")}`);
+  return (
+    <section className={`panel p-4 ${open.length ? "ring-2 ring-[#fda29b]" : ""}`}>
+      <div className="flex flex-wrap items-baseline justify-between gap-2">
+        <h2 className="text-[15px] font-semibold">{open.length ? `⚠ ${open.length} lost / stolen parcel${open.length === 1 ? "" : "s"} to claim` : "Lost / stolen parcels"}</h2>
+        <div className="flex items-center gap-3 text-[12.5px] text-ink-soft">
+          {got > 0 && <span>Money received: <b className="text-[#067647]">{inr(got)}</b> (added to the P&amp;L)</span>}
+          <button type="button" onClick={() => setAll(!all)} className="font-medium text-[#005bd3] hover:underline">{all ? "Only open ones" : `Show all (${d.lost.length})`}</button>
+        </div>
+      </div>
+      <p className="mt-1 text-[12px] text-ink-faint">Lost: the courier says the parcel is lost. Stolen: an RTO came back and was checked in as stolen / missing. File the claim with the courier, then mark the money when it comes: it counts as income in the P&amp;L on that day.</p>
+      {list.length === 0 ? <p className="mt-3 text-[13px] text-ink-soft">Nothing waiting.</p> : (
+        <ul className="mt-3 divide-y divide-rule">
+          {list.map((c) => <ClaimRow key={c.id} c={c} inr={inr} />)}
+        </ul>
+      )}
+    </section>
+  );
+}
+
+function ClaimRow({ c, inr }: { c: { id: number; orderId: string; kind: "lost" | "stolen"; status: LostClaimStatus; value: number | null; amount: number | null; receivedOn: string | null; note: string | null; by: string | null; since: string; name: string; awb: string | null; courier: string | null; total: number; customer: string; city: string; raw: string | null }; inr: (p: number | null) => string }) {
+  const f = useFetcher<{ ok: string | null; error: string | null }>();
+  const [status, setStatus] = useState<LostClaimStatus>(c.status);
+  return (
+    <li className="py-3">
+      <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1 text-[13px]">
+        <a href={`/dashboard/orders/${c.orderId}`} className="font-semibold text-[#005bd3] hover:underline">{c.name}</a>
+        <span className={`rounded px-1.5 py-0.5 text-[11px] font-semibold ${c.kind === "lost" ? "bg-[#fef3f2] text-[#b42318]" : "bg-[#fffaeb] text-[#93370d]"}`}>{c.kind === "lost" ? "Lost by courier" : "Stolen in RTO"}</span>
+        <span className="text-ink-soft">{c.customer}{c.city ? `, ${c.city}` : ""}</span>
+        {c.awb && <span className="num text-ink-faint">AWB {c.awb}</span>}
+        <span className="text-ink-soft">Order {inr(c.total)} · product cost {inr(c.value)}</span>
+      </div>
+      <f.Form method="post" className="mt-2 flex flex-wrap items-end gap-2">
+        <input type="hidden" name="intent" value="claim" />
+        <input type="hidden" name="claimId" value={c.id} />
+        <label className="text-[11px]"><span className="block text-ink-soft">Claim</span>
+          <select name="status" value={status} onChange={(e) => setStatus(e.target.value as LostClaimStatus)} className="input h-9 w-auto">
+            {CLAIM_STATUS.map((s) => <option key={s.id} value={s.id}>{s.label}</option>)}
+          </select>
+        </label>
+        {status === "received" && <>
+          <label className="text-[11px]"><span className="block text-ink-soft">Amount received (₹)</span><input name="amount" inputMode="decimal" defaultValue={c.amount ? c.amount / 100 : ""} className="input h-9 w-28" required /></label>
+          <label className="text-[11px]"><span className="block text-ink-soft">Received on</span><input name="receivedOn" type="date" defaultValue={c.receivedOn ?? ""} className="input h-9 w-40" /></label>
+        </>}
+        <label className="text-[11px]"><span className="block text-ink-soft">Note (ticket no., courier reply)</span><input name="note" defaultValue={c.note ?? ""} className="input h-9 w-56" /></label>
+        <button type="submit" disabled={f.state !== "idle"} className="btn-secondary h-9 px-3 text-[12.5px]">{f.state !== "idle" ? "Saving…" : "Save"}</button>
+        {f.data?.error && <span className="text-[12px] text-[#b42318]">{f.data.error}</span>}
+        {f.data?.ok && f.state === "idle" && <span className="text-[12px] text-[#067647]">{f.data.ok}</span>}
+        {c.by && <span className="text-[11px] text-ink-faint">Last: {c.by}</span>}
+      </f.Form>
+    </li>
   );
 }
