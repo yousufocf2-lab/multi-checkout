@@ -1337,6 +1337,8 @@ export const platformSettings = pgTable("platform_settings", {
   payuKey: text("payu_key"),
   payuSalt: text("payu_salt"),
   payuMode: text("payu_mode").notNull().default("test"),
+  /** Website PayU sends the customer back to after a recharge (a domain PayU has approved, e.g. https://fusionprime.in). Empty = growpefy.com */
+  payuReturnBase: text("payu_return_base"),
   messaging: jsonb("messaging").$type<MessagingSettings>().notNull().default({}),
   /** Super admin gets notifications (orders, delivered, Wai alerts, parcel flips) only for these stores. */
   adminAlertStores: integer("admin_alert_stores").array().notNull().default(sql`'{8}'::integer[]`),

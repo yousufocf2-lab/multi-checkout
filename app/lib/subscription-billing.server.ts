@@ -1,4 +1,5 @@
 import crypto from "node:crypto";
+import { payuReturnUrl } from "./wallet.server";
 import { and, asc, eq, gte, lt, sql } from "drizzle-orm";
 import {
   billingAccounts, billingInvoices, billingUsage, db, platformSettings, stores, walletRecharges, walletTransactions, wallets,
@@ -163,14 +164,13 @@ export async function invoicePayuForm(invoiceId: number, store: { id: number; na
   const creds = billingPayu(platform);
   if (!creds.payuKey || !creds.payuSalt) throw new Error("Growpefy PayU billing is not configured.");
   const txnid = `BI${row.id}${Date.now().toString(36).toUpperCase()}${crypto.randomBytes(2).toString("hex").toUpperCase()}`;
-  const appUrl = (process.env.APP_URL ?? "").replace(/\/+$/, "");
   const f: Record<string, string> = {
     key: creds.payuKey, txnid, amount: (row.duePaise / 100).toFixed(2),
     productinfo: `Growpefy invoice ${row.invoiceNo} · ${store.name}`.slice(0, 100),
     firstname: (payer.name || store.name || "Store owner").slice(0, 60),
     email: payer.email.includes("@") ? payer.email : `billing${store.id}@growpefy.com`,
     phone: (payer.phone ?? "").replace(/\D/g, "").slice(-10) || "9999999999",
-    surl: `${appUrl}/wallet/payu/return`, furl: `${appUrl}/wallet/payu/return`,
+    surl: payuReturnUrl(platform), furl: payuReturnUrl(platform),
     udf1: "billing_invoice", udf2: String(row.id), udf3: String(store.id), udf4: "", udf5: "",
   };
   f.hash = sha512([f.key, f.txnid, f.amount, f.productinfo, f.firstname, f.email, f.udf1, f.udf2, f.udf3, f.udf4, f.udf5, "", "", "", "", "", creds.payuSalt].join("|"));

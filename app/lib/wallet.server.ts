@@ -24,6 +24,12 @@ export async function getPlatform(): Promise<PlatformSettings> {
   return created ?? (await db.select().from(platformSettings).where(eq(platformSettings.id, 1)))[0];
 }
 
+/** Where PayU sends the payer back: an approved website of the PayU account (it forwards to Growpefy), else growpefy.com. */
+export function payuReturnUrl(p: PlatformSettings) {
+  const base = (p.payuReturnBase || process.env.APP_URL || "").trim().replace(/\/+$/, "");
+  return `${base}/wallet/payu/return`;
+}
+
 /** Our own PayU account for wallet recharges (dashboard settings first, then env vars). */
 export function platformPayu(p: PlatformSettings): PayuCreds {
   return {
@@ -207,7 +213,6 @@ export async function rechargePayuForm(txnid: string, payer: { name: string; ema
   const [r] = await db.select().from(walletRecharges).where(eq(walletRecharges.txnid, txnid)).limit(1);
   if (!r) throw new Response("Recharge not found", { status: 404 });
   if (!creds.payuKey || !creds.payuSalt) throw new Error("Online recharge isn't set up yet");
-  const appUrl = (process.env.APP_URL ?? "").replace(/\/+$/, "");
   const f: Record<string, string> = {
     key: creds.payuKey,
     txnid: r.txnid,
@@ -216,8 +221,8 @@ export async function rechargePayuForm(txnid: string, payer: { name: string; ema
     firstname: (payer.name || "Store owner").slice(0, 60),
     email: payer.email.includes("@") ? payer.email : `wallet${r.walletId}@growpefy.com`,
     phone: (payer.phone ?? "").replace(/\D/g, "").slice(-10) || "9999999999",
-    surl: `${appUrl}/wallet/payu/return`,
-    furl: `${appUrl}/wallet/payu/return`,
+    surl: payuReturnUrl(p),
+    furl: payuReturnUrl(p),
     udf1: "wallet", udf2: String(r.walletId), udf3: "", udf4: "", udf5: "",
   };
   f.hash = sha512([f.key, f.txnid, f.amount, f.productinfo, f.firstname, f.email, f.udf1, f.udf2, f.udf3, f.udf4, f.udf5, "", "", "", "", "", creds.payuSalt].join("|"));

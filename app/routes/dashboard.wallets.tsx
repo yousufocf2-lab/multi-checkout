@@ -47,7 +47,7 @@ export async function loader({ request }: LoaderFunctionArgs) {
     usage, recharges,
     settings: {
       rates: mergeRates(p.rates), minRecharge: p.minRechargePaise, negativeLimit: p.defaultNegativeLimitPaise, lowAlert: p.defaultLowAlertPaise,
-      billing: p.billing ?? {}, payuKey: p.payuKey ?? "", hasSalt: Boolean(p.payuSalt), payuMode: p.payuMode,
+      billing: p.billing ?? {}, payuKey: p.payuKey ?? "", hasSalt: Boolean(p.payuSalt), payuMode: p.payuMode, payuReturnBase: p.payuReturnBase ?? "",
       msg: {
         msg91TemplateId: p.messaging?.msg91TemplateId ?? "", hasMsg91Key: Boolean(p.messaging?.msg91AuthKey),
         msg91WidgetId: p.messaging?.msg91WidgetId ?? "", msg91TokenAuth: p.messaging?.msg91TokenAuth ?? "", msg91OtpLength: p.messaging?.msg91OtpLength === 6 ? 6 : 4,
@@ -107,13 +107,16 @@ export async function action({ request }: ActionFunctionArgs) {
     const from = Number(s("fromStore"));
     const [src] = await db.select({ name: stores.name, key: stores.payuKey, salt: stores.payuSalt, mode: stores.payuMode }).from(stores).where(eq(stores.id, from)).limit(1);
     if (!src?.key || !src.salt) return json({ ok: null, error: "That store has no PayU key and salt saved." }, { status: 400 });
-    await db.update(platformSettings).set({ payuKey: src.key, payuSalt: src.salt, payuMode: src.mode === "live" ? "live" : "test", updatedAt: new Date() }).where(eq(platformSettings.id, 1));
+    const ret = s("payuReturnBase").replace(/\/+$/, "").toLowerCase();
+    await db.update(platformSettings).set({ payuKey: src.key, payuSalt: src.salt, payuMode: src.mode === "live" ? "live" : "test",
+      ...(/^https:\/\/[a-z0-9.-]+\.[a-z]{2,}$/.test(ret) ? { payuReturnBase: ret } : {}), updatedAt: new Date() }).where(eq(platformSettings.id, 1));
     console.log(`[wallet] recharge PayU now uses ${src.name}'s account (${src.mode})`);
     return json({ ok: `Recharges now go to ${src.name}'s PayU account (${src.mode === "live" ? "Live" : "Test"}).`, error: null });
   }
   if (intent === "payu") {
     await db.update(platformSettings).set({
-      payuKey: s("payuKey") || null, payuSalt: s("payuSalt") || p.payuSalt, payuMode: s("payuMode") === "live" ? "live" : "test", updatedAt: new Date(),
+      payuKey: s("payuKey") || null, payuSalt: s("payuSalt") || p.payuSalt, payuMode: s("payuMode") === "live" ? "live" : "test",
+      payuReturnBase: /^https:\/\/[a-z0-9.-]+\.[a-z]{2,}$/i.test(s("payuReturnBase").replace(/\/+$/, "")) ? s("payuReturnBase").replace(/\/+$/, "").toLowerCase() : null, updatedAt: new Date(),
     }).where(eq(platformSettings.id, 1));
     return json({ ok: "PayU account saved", error: null });
   }
@@ -308,6 +311,8 @@ function Settings({ d }: { d: ReturnType<typeof useLoaderData<typeof loader>> })
                 <select name="fromStore" className="input" defaultValue={s.payuStores.find((x) => x.same)?.id ?? s.payuStores[0].id}>
                   {s.payuStores.map((x) => <option key={x.id} value={x.id}>{x.name} ({x.mode === "live" ? "Live" : "Test"}){x.same ? " · in use" : ""}</option>)}
                 </select></label>
+              <label className="block text-sm"><span className="label">Return website (approved in PayU)</span>
+                <input name="payuReturnBase" defaultValue={s.payuReturnBase || "https://fusionprime.in"} placeholder="https://fusionprime.in" className="input" /></label>
               <SubmitButton intent="payuFromStore" className="btn-secondary" busyText="Saving">Use this account</SubmitButton>
               <p className="w-full text-xs text-ink-faint">The key and salt are copied on the server; nobody sees them.</p>
             </Form>
@@ -317,6 +322,9 @@ function Settings({ d }: { d: ReturnType<typeof useLoaderData<typeof loader>> })
             <label className="block"><span className="label">Salt</span><PasswordInput name="payuSalt" autoComplete="new-password" className="input" placeholder={s.hasSalt ? "Saved. Leave blank to keep it." : ""} /></label>
             <label className="block"><span className="label">Mode</span>
               <select name="payuMode" defaultValue={s.payuMode} className="input"><option value="test">Test</option><option value="live">Live</option></select></label>
+            <label className="block sm:col-span-3"><span className="label">Return website (optional)</span>
+              <input name="payuReturnBase" defaultValue={s.payuReturnBase} placeholder="https://fusionprime.in" className="input" />
+              <span className="mt-1 block text-xs text-ink-faint">If the PayU account is approved for another website, PayU returns there and it forwards to Growpefy. Empty = {d.appUrl}.</span></label>
             <div className="flex flex-wrap gap-2 sm:col-span-3">
               <SubmitButton intent="payu" busyText="Saving">Save PayU account</SubmitButton>
               <SubmitButton intent="testPayu" className="btn-secondary" busyText="Testing" disabled={!s.payuReady}>Test connection</SubmitButton>
@@ -325,7 +333,7 @@ function Settings({ d }: { d: ReturnType<typeof useLoaderData<typeof loader>> })
           <div className="rounded-lg border border-rule bg-paper p-4 text-sm">
             <p className="font-medium">In your PayU dashboard</p>
             <ul className="mt-1 list-disc space-y-1 pl-5 text-ink-soft">
-              <li>Website / return URL: <code className="text-ink">{d.appUrl}/wallet/payu/return</code></li>
+              <li>Website / return URL: <code className="text-ink">{s.payuReturnBase || d.appUrl}/wallet/payu/return</code></li>
               <li>Webhook (success + failure): <code className="text-ink">{d.appUrl}/wallet/payu/webhook</code></li>
             </ul>
           </div>
