@@ -923,6 +923,16 @@ async function replyWithAi(storeId: number, convId: number, waMessageId: string)
     return;
   }
 
+  // A long back-and-forth costs the most: after 8 Wai replies in a day, the team takes the chat
+  const waiToday = recent.filter((m) => m.direction === "out" && m.sentBy === WAI_SENDER && Date.now() - m.createdAt.getTime() < 24 * 3600_000).length;
+  if (waiToday >= 8 && !conv.ai?.confirmAsk && !conv.ai?.collect) {
+    await setHandoff(store.id, conv.id, "other", `Long chat: Wai replied ${waiToday} times today. Last: "${lastIn.body.slice(0, 120)}"`, handoffFor(cfg, conv.id));
+    const text = "Aapka sawaal humari team tak pahuncha diya hai, wo aapse jaldi baat karenge 🙏";
+    await out({ type: "text", text: { body: text } }, { kind: "text", body: text });
+    console.log(`[wa-ai] store ${store.id} conv ${conv.id}: ${waiToday} Wai replies today, handed to the team, no AI`);
+    return;
+  }
+
   const [products, myOrders, canOrder, catalog] = await Promise.all([productsFor(store), ordersFor(store, conv.phone), newOrderStatus(store, conv.phone).catch(() => ({ allowed: true, why: "" })), allProducts(store).catch(() => ({ rows: [], n: 0 }))]);
   let system = storeExtra(systemPrompt(store, cfg.info, products, myOrders, conv.name, canOrder, await waiOwnerRules(store.id).catch(() => ""), catalog), teachBlock(await lessonsPrompt(store).catch(() => "")));
   // The customer tapped "Place order" on an abandoned checkout and some details are missing: collect them first

@@ -214,7 +214,11 @@ export default function Logistics() {
       {r?.ok && r.ok !== "connected" && <Notice tone="success">{r.ok}</Notice>}
       {r?.error && !r.courier && <Notice tone="error">{r.error}</Notice>}
 
-      {d.lost.length > 0 && <LostParcels d={d} />}
+      {d.lost.some((c) => c.status === "open") && (
+        <a href="#lost" className="flex items-center gap-2 rounded-xl border border-[#fecdca] bg-[#fffbfa] px-4 py-2.5 text-[13px] text-[#b42318] hover:bg-[#fef3f2]">
+          <Icon name="alert" className="h-4 w-4" /><span className="flex-1"><b>{d.lost.filter((c) => c.status === "open").length}</b> lost / stolen parcel{d.lost.filter((c) => c.status === "open").length === 1 ? "" : "s"} to claim from the courier</span><span className="font-semibold">Open ↓</span>
+        </a>
+      )}
 
       {has ? <Overview d={d} total={total} canBook={canBook} onGear={() => setSheet({ tab: "couriers" })} /> : (
         <section className="panel flex flex-col items-center px-6 py-14 text-center">
@@ -227,6 +231,7 @@ export default function Logistics() {
 
       {has && <Shipments d={d} onPackage={() => setSheet({ tab: "package" })} />}
       {has && (d.report.hubs.length > 0 || d.report.pins.length > 0) && <ReportCard d={d} />}
+      {d.lost.length > 0 && <LostParcels d={d} />}
 
       {sheet && "tab" in sheet && <SettingsSheet d={d} tab={sheet.tab} setTab={(t) => setSheet({ tab: t })} onClose={() => setSheet(null)}
         onAdd={() => setSheet({ catalog: true })} onEdit={(a) => setSheet({ connect: a.courier, accountId: a.id })} />}
@@ -1112,22 +1117,23 @@ function ShipRules({ d }: { d: D }) {
 
 /** Lost by the courier / stolen in RTO: shown first, until the courier pays (or rejects) the claim. */
 function LostParcels({ d }: { d: { lost: { id: number; orderId: string; kind: "lost" | "stolen"; status: LostClaimStatus; value: number | null; amount: number | null; receivedOn: string | null; note: string | null; by: string | null; since: string; name: string; awb: string | null; courier: string | null; total: number; customer: string; city: string; raw: string | null }[] } }) {
-  const open = d.lost.filter((c) => c.status === "open" || c.status === "claimed");
+  const open = d.lost.filter((c) => c.status === "open");
+  const filed = d.lost.filter((c) => c.status === "claimed");
   const got = d.lost.filter((c) => c.status === "received").reduce((a, c) => a + (c.amount ?? 0), 0);
   const [all, setAll] = useState(false);
   const list = all ? d.lost : open;
   const inr = (p: number | null) => (p == null ? "—" : `₹${Math.round(p / 100).toLocaleString("en-IN")}`);
   return (
-    <section className={`panel p-4 ${open.length ? "ring-2 ring-[#fda29b]" : ""}`}>
+    <section id="lost" className="panel scroll-mt-20 p-4">
       <div className="flex flex-wrap items-baseline justify-between gap-2">
-        <h2 className="text-[15px] font-semibold">{open.length ? `⚠ ${open.length} lost / stolen parcel${open.length === 1 ? "" : "s"} to claim` : "Lost / stolen parcels"}</h2>
+        <h2 className="text-[15px] font-semibold">Lost / stolen parcels{open.length ? <span className="ml-2 rounded-full bg-[#fef3f2] px-2 py-0.5 text-[12px] text-[#b42318]">{open.length} to claim</span> : null}{filed.length ? <span className="ml-2 rounded-full bg-paper px-2 py-0.5 text-[12px] text-ink-soft">{filed.length} waiting for money</span> : null}</h2>
         <div className="flex items-center gap-3 text-[12.5px] text-ink-soft">
           {got > 0 && <span>Money received: <b className="text-[#067647]">{inr(got)}</b> (added to the P&amp;L)</span>}
-          <button type="button" onClick={() => setAll(!all)} className="font-medium text-[#005bd3] hover:underline">{all ? "Only open ones" : `Show all (${d.lost.length})`}</button>
+          <button type="button" onClick={() => setAll(!all)} className="font-medium text-[#005bd3] hover:underline">{all ? "Only to claim" : `Show all (${d.lost.length})`}</button>
         </div>
       </div>
       <p className="mt-1 text-[12px] text-ink-faint">Lost: the courier says the parcel is lost. Stolen: an RTO came back and was checked in as stolen / missing. Raise the claim on the AWB in the courier's claim panel, mark "Claim filed", then "Money received" when it comes: the courier usually pays the sale price (it is filled in, change it if less came). It counts as income in the P&amp;L on that day.</p>
-      {list.length === 0 ? <p className="mt-3 text-[13px] text-ink-soft">Nothing waiting.</p> : (
+      {list.length === 0 ? <p className="mt-3 text-[13px] text-ink-soft">{filed.length ? `Nothing new to claim. ${filed.length} claim${filed.length === 1 ? " is" : "s are"} waiting for money: open "Show all" to mark them received.` : "Nothing waiting."}</p> : (
         <ul className="mt-3 divide-y divide-rule">
           {list.map((c) => <ClaimRow key={c.id} c={c} inr={inr} />)}
         </ul>
