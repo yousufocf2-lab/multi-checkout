@@ -1040,7 +1040,7 @@ export type PackItem = { name: string; costPaise: number; mode: "every" | "box" 
 /** A way of packing (box, pouch…): which products use it (none = everything else), and its materials, each set of
  * rates from a date. */
 export type PackSet = { id: string; name: string; products?: number[]; versions: { from: string; items: PackItem[] }[] };
-export type PnlSettings = { packingPaise?: number; codDays?: number; packing?: PackItem[]; packs?: PackSet[]; /** GST % Meta adds on top of ad spend (its API gives spend before tax); default 18 */ adsGstPct?: number };
+export type PnlSettings = { packingPaise?: number; codDays?: number; /** Bank holidays (YYYY-MM-DD) when the courier pays nothing */ codHolidays?: string[]; packing?: PackItem[]; packs?: PackSet[]; /** GST % Meta adds on top of ad spend (its API gives spend before tax); default 18 */ adsGstPct?: number };
 export const orders = pgTable(
   "orders",
   {

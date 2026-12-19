@@ -1,5 +1,6 @@
 // Shipping → P&L Analytics: what shipped orders cost (ads per shipped order, shipping / RTO, packing, salaries) and
 // earned (delivered value), COD expected from the courier, and the delivered-value view (COD vs prepaid).
+import { parseHolidays } from "~/lib/cod-payout";
 import type { ActionFunctionArgs, LoaderFunctionArgs } from "@remix-run/node";
 import type { IncentiveType } from "~/db/schema";
 import { json } from "@remix-run/node";
@@ -73,7 +74,7 @@ export async function action({ request, params }: ActionFunctionArgs) {
   if (intent === "cod-days") {
     const days = Number(fd.get("codDays"));
     const gst = Number(fd.get("adsGst"));
-    await db.update(stores).set({ pnl: { ...(store.pnl ?? {}), codDays: Number.isInteger(days) && days >= 0 && days <= 30 ? days : 2, adsGstPct: Number.isFinite(gst) && gst >= 0 && gst <= 50 ? gst : 18 } }).where(eq(stores.id, store.id));
+    await db.update(stores).set({ pnl: { ...(store.pnl ?? {}), codHolidays: parseHolidays(String(fd.get("codHolidays") ?? "")), codDays: Number.isInteger(days) && days >= 0 && days <= 30 ? days : 2, adsGstPct: Number.isFinite(gst) && gst >= 0 && gst <= 50 ? gst : 18 } }).where(eq(stores.id, store.id));
     return ok("Saved.");
   }
   if (intent === "packs") {
@@ -501,9 +502,11 @@ function Packing({ d }: { d: LD }) {
       <cod.Form method="post" className="flex flex-wrap items-end gap-2 border-t border-rule pt-3">
         <input type="hidden" name="intent" value="cod-days" />
         <label className="text-[11px]"><span className="block text-ink-soft">COD paid out after (days)</span><input name="codDays" inputMode="numeric" defaultValue={d.cod.cycle} className="input h-9 w-24" /></label>
+        <label className="text-[11px]"><span className="block text-ink-soft">Bank holidays (no COD payout)</span><input name="codHolidays" defaultValue={d.cod.holidays.join(", ")} placeholder="2027-03-22, 2027-10-29" className="input h-9 w-64" /></label>
         <label className="text-[11px]"><span className="block text-ink-soft">GST on ad spend (%)</span><input name="adsGst" inputMode="decimal" defaultValue={d.pnl.adsGst} className="input h-9 w-24" /></label>
         <button type="submit" className="btn-secondary h-9 px-3 text-[12.5px]">Save</button>
         <Msg f={cod} />
+        <p className="w-full text-[11px] text-ink-faint">Courier pays Mon–Fri: Thursday's and Friday's COD on Monday, Saturday's and Sunday's on Tuesday. 26 Jan, 15 Aug, 2 Oct and 25 Dec are already counted; add Holi, Diwali and other bank holidays above.</p>
       </cod.Form>
     </div>
   );

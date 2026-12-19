@@ -5,6 +5,7 @@
 //   Product  – purchase cost on the order's date, for delivered orders (RTO stock comes back)
 //   Salaries – each member's salary on each day of the range (from their salary history) + incentives earned
 //   Revenue  – delivered orders only (RTO / in-transit earn nothing yet)
+import { codPayoutDay } from "./cod-payout";
 import { and, eq, gte, inArray, isNotNull, lt, sql } from "drizzle-orm";
 import { db, incentiveRules, orders, stores, usageBills, waMessages, wallets, walletTransactions, type PackItem, type PackSet, type Store } from "~/db.server";
 import { ratesFor } from "./wallet.server";
@@ -262,22 +263,22 @@ export async function pnl(store: Store, range: Range, opts: { all?: boolean; exc
 /** COD the courier should pay out: delivered COD orders by expected payout day (delivery + the store's COD cycle). */
 export async function codIncoming(store: Store) {
   const cycle = store.pnl?.codDays ?? 2;
+  const holidays = store.pnl?.codHolidays ?? [];
   // Stores this one ships for on its own courier account: their COD lands in this store's courier payout too
   const tags = await tagsFor(store.id);
   const ids = [store.id, ...tags.keys()];
   const rows = await db.select({ id: orders.id, storeId: orders.storeId, name: orders.shopifyOrderName, items: orders.items, customer: orders.customer,
       method: orders.paymentMethod, total: orders.total, advance: orders.advance, at: orders.deliveredAt, courier: orders.courier })
     .from(orders).where(and(inArray(orders.storeId, ids), eq(orders.shipStatus, "delivered"), inArray(orders.paymentMethod, ["cod", "partial"]),
-      gte(orders.deliveredAt, new Date(Date.now() - (cycle + 7) * 86400_000)))).limit(5000);
+      gte(orders.deliveredAt, new Date(Date.now() - (cycle + 10) * 86400_000)))).limit(5000);
   const ist = (d: Date) => new Date(d.getTime() + 5.5 * 3600_000).toISOString().slice(0, 10);
   const today = ist(new Date());
   type CodOrder = { id: string; name: string; product: string; customer: string; city: string; paise: number; deliveredAt: string; tag: string | null };
   const byDay = new Map<string, { day: string; paise: number; orders: number; list: CodOrder[] }>();
   for (const r of rows) {
     if (!r.at) continue;
-    // The courier pays nothing on Sunday: what falls on Sunday comes on Monday (Friday's and Saturday's together)
-    let due = addDays(ist(r.at), cycle);
-    if (new Date(`${due}T12:00:00Z`).getUTCDay() === 0) due = addDays(due, 1);
+    // Mon–Fri payouts only: Thu's and Fri's COD on Monday, Saturday's on Tuesday; a bank holiday moves to the next day
+    const due = codPayoutDay(ist(r.at), cycle, holidays);
     if (due < today) continue;
     const b = byDay.get(due) ?? { day: due, paise: 0, orders: 0, list: [] };
     const cash = codAmount({ paymentMethod: r.method, total: r.total, advance: r.advance } as Parameters<typeof codAmount>[0]);
@@ -287,5 +288,5 @@ export async function codIncoming(store: Store) {
     byDay.set(due, b);
   }
   for (const b of byDay.values()) b.list.sort((x, y) => y.deliveredAt.localeCompare(x.deliveredAt));
-  return { cycle, today, days: [...byDay.values()].sort((a, b) => a.day.localeCompare(b.day)) };
+  return { cycle, holidays, today, days: [...byDay.values()].sort((a, b) => a.day.localeCompare(b.day)) };
 }
