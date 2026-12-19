@@ -48,10 +48,14 @@ async function sendTemplate(store: Store, phone: string, step: { key: keyof type
 }
 
 /** The order's line with one of the chosen products, or null (then nothing is sent for it). */
+/** The product name before the first "|", lower-case: "CiberModa AI-Core Smartwatch (HW-512)". */
+const nameKey = (t: string | null | undefined) => String(t ?? "").split("|")[0].toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
 function alertLine(o: Pick<Order, "items">, cfg: WaAlertConfig) {
   const ids = new Set((cfg.products ?? []).map((p) => bareId(p.id)));
   if (!ids.size) return null;
-  return o.items.find((l) => ids.has(bareId(l.productId))) ?? null;
+  // The same product can carry another id (picked from Shopify, ordered on the Growpefy store, an order made by hand): match the name too
+  const names = new Set((cfg.products ?? []).map((p) => nameKey((p as { title?: string }).title)).filter((n) => n.length >= 6));
+  return o.items.find((l) => ids.has(bareId(l.productId))) ?? o.items.find((l) => names.has(nameKey(l.title))) ?? null;
 }
 
 function productText(o: Pick<Order, "items">, line: Order["items"][number]) {

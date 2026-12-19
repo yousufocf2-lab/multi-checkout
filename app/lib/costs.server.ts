@@ -22,6 +22,11 @@ export async function productCosts(storeId: number) {
     db.select({ ref: costHistory.ref, v: costHistory.valuePaise, from: costHistory.fromDate }).from(costHistory)
       .where(and(eq(costHistory.storeId, storeId), eq(costHistory.kind, "product"))).orderBy(asc(costHistory.fromDate), asc(costHistory.id)),
   ]);
+  const hist = new Map<string, { from: string; v: number }[]>();
+  for (const r of rows) hist.set(r.ref, [...(hist.get(r.ref) ?? []), { from: r.from, v: r.v }]);
+  // When a name matches two products (a copy, an old draft), the one with a purchase cost wins
+  const priced = (v: (typeof vars)[number]) => hist.has(`v:${v.id}`) || hist.has(`gp:${v.itemId}`) || (v.extra as { costPaise?: number | null } | null)?.costPaise != null;
+  vars.sort((a, b) => Number(priced(b)) - Number(priced(a)));
   const byId = new Map(vars.map((v) => [v.id, v]));
   const bySrc = new Map<string, number>(), byName = new Map<string, number>(), itemFirst = new Map<number, number>(), itemBySrc = new Map<string, number>();
   const byItemName = new Map<string, number>(); // product name → its first variant
@@ -48,8 +53,6 @@ export async function productCosts(storeId: number) {
     if (!itemFirst.has(v.itemId)) itemFirst.set(v.itemId, v.id);
     if (!byItemName.has(norm(v.itemTitle))) byItemName.set(norm(v.itemTitle), v.id);
   }
-  const hist = new Map<string, { from: string; v: number }[]>();
-  for (const r of rows) hist.set(r.ref, [...(hist.get(r.ref) ?? []), { from: r.from, v: r.v }]);
   const at = (list: { from: string; v: number }[] | undefined, day: string) => {
     if (!list?.length) return undefined;
     let v: number | null = null;
