@@ -11,7 +11,7 @@ import { addBillingMonths } from "./subscription-billing.server";
 import { planById } from "./plans";
 import { usageTotals } from "./usage-bill";
 import type { TxType } from "./wallet";
-import { dropWalletEntries, getWallet, postTransaction } from "./wallet.server";
+import { dropWalletEntries, getWallet, postBackdated, postTransaction } from "./wallet.server";
 
 const ist = (d: Date) => d.toLocaleDateString("en-IN", { timeZone: "Asia/Kolkata", day: "numeric", month: "short", year: "numeric" });
 
@@ -19,6 +19,7 @@ const ist = (d: Date) => d.toLocaleDateString("en-IN", { timeZone: "Asia/Kolkata
 export async function chargePlanFees(now = new Date()) {
   const accounts = await db.select().from(billingAccounts).where(and(ne(billingAccounts.status, "cancelled"), lte(billingAccounts.nextInvoiceAt, now)));
   for (const a of accounts) {
+    if (FIXED_PLANS[a.storeId]) continue; // fixed monthly amount, charged on the 1st (chargeFixedPlans)
     const plan = planById(a.planId);
     if (!plan) continue;
     const w = await getWallet(a.storeId);
@@ -46,6 +47,7 @@ export async function moveBillingToWallet() {
   const accounts = await db.select().from(billingAccounts);
   let entries = 0;
   for (const a of accounts) {
+    if (a.storeId === PAID_DIRECT_STORE) continue; // settled up to November outside the wallet (see clearPaidTillNovember)
     const w = await getWallet(a.storeId);
     // 1. Usage recorded for the next bill that was never billed
     const usage = await db.select().from(billingUsage).where(and(eq(billingUsage.storeId, a.storeId), isNull(billingUsage.invoiceId)));
@@ -112,15 +114,35 @@ export async function settleOpenUsageBills() {
 
 /** One-time (Dec 2026): Zavli paid everything up to November directly (before the wallet had a payment gateway).
  *  Those entries leave its wallet, so it shows only December onwards. Safe to repeat: nothing is left to remove. */
+const PAID_DIRECT_STORE = 3; // Zavli
 async function clearPaidTillNovember() {
-  const ZAVLI = 3;
+  const ZAVLI = PAID_DIRECT_STORE;
   const w = await getWallet(ZAVLI);
   console.log(`[wallet-billing] Zavli clean-up: wallet ${w.id}`);
   const old = await db.select({ id: walletTransactions.id }).from(walletTransactions)
-    .where(and(eq(walletTransactions.walletId, w.id), sql`${walletTransactions.createdAt} < '2026-12-01T00:00:00+05:30'::timestamptz`));
+    .where(and(eq(walletTransactions.walletId, w.id), sql`(${walletTransactions.createdAt} < '2026-12-01T00:00:00+05:30'::timestamptz
+      or ${walletTransactions.refType} in ('billing_usage','billing_invoice','billing_credit','billing_debt')
+      or ${walletTransactions.type} in ('sale_fee','refund_reversal')
+      or (${walletTransactions.type} = 'plan_fee' and ${walletTransactions.refType} = 'plan'))`));
   if (!old.length) return;
   const n = await dropWalletEntries(w.id, old.map((r) => r.id));
   console.log(`[wallet-billing] Zavli: removed ${n} entries up to November (paid directly)`);
+}
+
+/** Stores on a fixed monthly amount (paise), charged on the 1st of every month from December 2026. */
+const FIXED_PLANS: Record<number, number> = { [PAID_DIRECT_STORE]: 178000 };
+async function chargeFixedPlans(now = new Date()) {
+  const istNow = new Date(now.getTime() + 5.5 * 3600_000);
+  for (const [sid, paise] of Object.entries(FIXED_PLANS)) {
+    const w = await getWallet(Number(sid));
+    for (let y = 2026, m = 12; y < istNow.getUTCFullYear() || (y === istNow.getUTCFullYear() && m <= istNow.getUTCMonth() + 1); m === 12 ? (y++, m = 1) : m++) {
+      const key = `${y}-${String(m).padStart(2, "0")}`;
+      const at = new Date(`${key}-01T00:00:00+05:30`);
+      const label = at.toLocaleDateString("en-IN", { timeZone: "Asia/Kolkata", month: "long", year: "numeric" });
+      const added = await postBackdated({ walletId: w.id, type: "plan_fee", amountPaise: -paise, refType: "fixed_plan", refId: `${sid}:${key}`, note: `Fixed plan · ${label}`, createdBy: "Growpefy", at });
+      if (added) console.log(`[wallet-billing] store ${sid}: fixed plan ${key} ₹${paise / 100}`);
+    }
+  }
 }
 
 let timer: NodeJS.Timeout | null = null;
@@ -131,11 +153,12 @@ export function startWalletBilling() {
     try {
       if (first) await moveBillingToWallet();
       await chargePlanFees();
+      await chargeFixedPlans();
       await settleOpenUsageBills();
     } catch (e) { console.error("[wallet-billing]", e instanceof Error ? e.message : e); }
   };
   timer = setInterval(() => { void run(false); }, 10 * 60_000);
   timer.unref?.();
-  setTimeout(() => { void run(true); }, 4_000).unref?.();
+  setTimeout(() => { void run(true); }, 8_000).unref?.();
   setTimeout(() => { void clearPaidTillNovember().catch((e) => console.error("[wallet-billing] Zavli clean-up:", e instanceof Error ? e.message : e)); }, 2_000).unref?.();
 }
