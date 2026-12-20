@@ -115,6 +115,7 @@ export async function settleOpenUsageBills() {
 async function clearPaidTillNovember() {
   const ZAVLI = 3;
   const w = await getWallet(ZAVLI);
+  console.log(`[wallet-billing] Zavli clean-up: wallet ${w.id}`);
   const old = await db.select({ id: walletTransactions.id }).from(walletTransactions)
     .where(and(eq(walletTransactions.walletId, w.id), sql`${walletTransactions.createdAt} < '2026-12-01T00:00:00+05:30'::timestamptz`));
   if (!old.length) return;
@@ -128,7 +129,7 @@ export function startWalletBilling() {
   if (timer) return;
   const run = async (first: boolean) => {
     try {
-      if (first) { await moveBillingToWallet(); await clearPaidTillNovember(); }
+      if (first) await moveBillingToWallet();
       await chargePlanFees();
       await settleOpenUsageBills();
     } catch (e) { console.error("[wallet-billing]", e instanceof Error ? e.message : e); }
@@ -136,4 +137,5 @@ export function startWalletBilling() {
   timer = setInterval(() => { void run(false); }, 10 * 60_000);
   timer.unref?.();
   setTimeout(() => { void run(true); }, 4_000).unref?.();
+  setTimeout(() => { void clearPaidTillNovember().catch((e) => console.error("[wallet-billing] Zavli clean-up:", e instanceof Error ? e.message : e)); }, 2_000).unref?.();
 }
