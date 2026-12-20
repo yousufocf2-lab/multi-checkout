@@ -12,7 +12,7 @@ import { db, stores, walletTransactions, wallets } from "~/db.server";
 import { kycGate, requireStore, requireViewer } from "~/lib/auth.server";
 import { addDays, istToday, resolveRange } from "~/lib/dates";
 import { INDIAN_STATES } from "~/lib/states";
-import { DEFAULT_RATES, TX_LABELS, mergeRates, rechargeBreakup, rupees, type TxType } from "~/lib/wallet";
+import { DEFAULT_RATES, TX_LABELS, mergeRates, minRechargeFor, rechargeBreakup, rupees, type TxType } from "~/lib/wallet";
 import {
   adminAdjustments, adminCredit, confirmRecharge, createRecharge, getPlatform, getWallet, manualAdjust, platformPayu, ratesFor, recentRecharges, stateOf, usageSummary,
 } from "~/lib/wallet.server";
@@ -73,7 +73,7 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
     adjustments: adjustments.map((t) => ({ id: t.id, amount: t.amountPaise, note: t.note, by: t.createdBy, at: t.createdAt.toISOString() })),
     rates,
     defaultRates: mergeRates(p.rates),
-    minRecharge: p.minRechargePaise,
+    minRecharge: minRechargeFor(p.minRechargePaise, w.balancePaise), owing: w.balancePaise < -p.minRechargePaise,
     payuReady: Boolean(creds.payuKey && creds.payuSalt),
     payuMode: creds.payuMode,
     range, type, page,
@@ -152,7 +152,7 @@ export async function action({ request, params }: ActionFunctionArgs) {
         const bill = fd.get("bill") === "on";
         const r = await adminCredit(store.id, amount, { bill, by, reason: s("reason") });
         return json({
-          ok: bill ? `Added ${rupees(amount)} with GST invoice ${r.invoiceNo} (${rupees(Math.round(amount * 1.18))} incl. GST). The store can download it from Recharges and invoices.` : `Added ${rupees(amount)} as Growpefy free credit. No invoice.`,
+          ok: bill ? `Added ${rupees(amount)} with invoice ${r.invoiceNo}. The store can download it from Recharges and invoices.` : `Added ${rupees(amount)} as Growpefy free credit. No invoice.`,
           error: null, field: intent,
         });
       }
@@ -421,11 +421,10 @@ function RechargeCard({ d }: { d: D }) {
             <span className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-ink-faint">₹</span>
             <input name="amount" inputMode="numeric" value={amount} onChange={(e) => setAmount(e.target.value.replace(/[^\d]/g, ""))} className="input num pl-7 text-lg font-semibold" aria-describedby="min-note" />
           </div>
-          <span id="min-note" className={`hint ${tooLow ? "text-bad" : ""}`}>Minimum {rupees(d.minRecharge, 0)}. GST is added on top.</span>
+          <span id="min-note" className={`hint ${tooLow ? "text-bad" : ""}`}>{d.owing ? <>Your outstanding is {rupees(d.minRecharge, 0)}: recharge at least this much.</> : <>Minimum {rupees(d.minRecharge, 0)}.</>} The full amount goes into your wallet.</span>
         </label>
         <dl className="num space-y-1.5 rounded-xl bg-paper p-4 text-sm">
           <div className="flex justify-between"><dt className="text-ink-soft">Wallet credit</dt><dd className="font-medium">{rupees(b.credit)}</dd></div>
-          <div className="flex justify-between"><dt className="text-ink-soft">GST (18%)</dt><dd>{rupees(b.gst)}</dd></div>
           <div className="flex justify-between border-t border-rule pt-2 text-base font-semibold"><dt>You pay</dt><dd>{rupees(b.total)}</dd></div>
         </dl>
         {!d.payuReady ? (
@@ -436,7 +435,7 @@ function RechargeCard({ d }: { d: D }) {
           </button>
         )}
         <p className="text-xs text-ink-faint">
-          You'll get a GST invoice for every recharge. Wallet balance is non-refundable and non-transferable, and can only be used for Growpefy services.
+          You'll get a receipt for every recharge. Wallet balance is non-refundable and non-transferable, and can only be used for Growpefy services.
           {d.payuMode === "test" && d.payuReady && <b className="text-warn"> PayU is in test mode.</b>}
         </p>
       </Form>
@@ -650,9 +649,9 @@ function AdminPanel({ d }: { d: D }) {
             <label className={`flex cursor-pointer items-start gap-2.5 rounded-lg border p-2.5 text-sm ${bill ? "border-pine bg-pine-tint/40" : "border-rule"}`}>
               <input type="checkbox" name="bill" checked={bill} onChange={(e) => setBill(e.target.checked)} className="mt-0.5 h-4 w-4 accent-[#0B5D4B]" />
               <span>
-                <span className="block font-medium">Generate GST bill</span>
+                <span className="block font-medium">Generate bill</span>
                 <span className="block text-xs text-ink-soft">
-                  {bill ? <>The store gets an invoice of <b className="num text-ink">{rupees(Math.round(credit * 1.18))}</b> ({rupees(credit)} + 18% GST) to download.</> : "Off: added as “Growpefy free credit”, with no invoice or recharge record."}
+                  {bill ? <>The store gets an invoice of <b className="num text-ink">{rupees(credit)}</b> to download.</> : "Off: added as “Growpefy free credit”, with no invoice or recharge record."}
                 </span>
               </span>
             </label>

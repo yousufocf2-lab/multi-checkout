@@ -10,7 +10,7 @@ import { orderValuePaise } from "./payment-methods";
 import { accountFor } from "./subscription-billing.server";
 import { trialEndsAt, planById } from "./plans";
 import {
-  DEFAULT_RATES, USAGE_RATE_KEY, financialYear, mergeRates, rechargeBreakup, saleFeeFor, walletState,
+  DEFAULT_RATES, USAGE_RATE_KEY, financialYear, mergeRates, minRechargeFor, rechargeBreakup, saleFeeFor, walletState,
   type TxType, type UsageType,
 } from "./wallet";
 
@@ -195,7 +195,11 @@ export function newRechargeTxnid() {
 
 export async function createRecharge(w: Wallet, creditPaise: number, by: string) {
   const p = await getPlatform();
-  if (creditPaise < p.minRechargePaise) throw new Error(`Minimum recharge is ₹${(p.minRechargePaise / 100).toLocaleString("en-IN")}`);
+  const [cur] = await db.select({ balance: wallets.balancePaise }).from(wallets).where(eq(wallets.id, w.id)).limit(1);
+  const min = minRechargeFor(p.minRechargePaise, cur?.balance ?? w.balancePaise);
+  if (creditPaise < min) throw new Error(min > p.minRechargePaise
+    ? `Your wallet has ₹${(min / 100).toLocaleString("en-IN")} outstanding. Please recharge at least that much.`
+    : `Minimum recharge is ₹${(min / 100).toLocaleString("en-IN")}`);
   if (creditPaise > 10_00_000_00) throw new Error("Maximum ₹10,00,000 per recharge");
   const creds = platformPayu(p);
   if (!creds.payuKey || !creds.payuSalt) throw new Error("Online recharge isn't set up yet. Contact support.");
@@ -266,7 +270,7 @@ export async function confirmRecharge(txnid: string) {
     }).where(eq(walletRecharges.id, locked.id)).returning();
     await postWithin(tx, {
       walletId: locked.walletId, type: "recharge", amountPaise: locked.creditPaise, refType: "recharge", refId: locked.txnid,
-      note: `Paid ₹${(locked.totalPaise / 100).toFixed(2)} incl. GST${v.mihpayid ? ` · PayU ${v.mihpayid}` : ""}`,
+      note: `Paid ₹${(locked.totalPaise / 100).toFixed(2)}${v.mihpayid ? ` · PayU ${v.mihpayid}` : ""}`,
     });
     return u;
   });
@@ -308,7 +312,7 @@ export async function adminCredit(storeId: number, creditPaise: number, opts: { 
     }).returning();
     const posted = await postWithin(tx, {
       walletId: w.id, type: "recharge", amountPaise: b.credit, refType: "recharge", refId: txnid, createdBy: opts.by,
-      note: `Recharge by Growpefy · invoice ${inv.invoiceNo} · ₹${(b.total / 100).toFixed(2)} incl. GST${opts.reason.trim() ? ` · ${opts.reason.trim().slice(0, 120)}` : ""}`,
+      note: `Recharge by Growpefy · invoice ${inv.invoiceNo} · ₹${(b.total / 100).toFixed(2)}${opts.reason.trim() ? ` · ${opts.reason.trim().slice(0, 120)}` : ""}`,
     });
     return { invoiceNo: inv.invoiceNo, recharge: r, ...posted };
   });

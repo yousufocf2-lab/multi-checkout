@@ -11,7 +11,7 @@ import { addBillingMonths } from "./subscription-billing.server";
 import { planById } from "./plans";
 import { usageTotals } from "./usage-bill";
 import type { TxType } from "./wallet";
-import { getWallet, postTransaction } from "./wallet.server";
+import { dropWalletEntries, getWallet, postTransaction } from "./wallet.server";
 
 const ist = (d: Date) => d.toLocaleDateString("en-IN", { timeZone: "Asia/Kolkata", day: "numeric", month: "short", year: "numeric" });
 
@@ -110,13 +110,25 @@ export async function settleOpenUsageBills() {
   for (const b of await db.select({ id: usageBills.id }).from(usageBills).where(eq(usageBills.status, "due"))) await settleUsageBill(b.id);
 }
 
+/** One-time (Dec 2026): Zavli paid everything up to November directly (before the wallet had a payment gateway).
+ *  Those entries leave its wallet, so it shows only December onwards. Safe to repeat: nothing is left to remove. */
+async function clearPaidTillNovember() {
+  const ZAVLI = 3;
+  const w = await getWallet(ZAVLI);
+  const old = await db.select({ id: walletTransactions.id }).from(walletTransactions)
+    .where(and(eq(walletTransactions.walletId, w.id), sql`${walletTransactions.createdAt} < '2026-12-01T00:00:00+05:30'::timestamptz`));
+  if (!old.length) return;
+  const n = await dropWalletEntries(w.id, old.map((r) => r.id));
+  console.log(`[wallet-billing] Zavli: removed ${n} entries up to November (paid directly)`);
+}
+
 let timer: NodeJS.Timeout | null = null;
 /** Moves old bills once, then every 10 minutes charges due plan months and published hosting bills. */
 export function startWalletBilling() {
   if (timer) return;
   const run = async (first: boolean) => {
     try {
-      if (first) await moveBillingToWallet();
+      if (first) { await moveBillingToWallet(); await clearPaidTillNovember(); }
       await chargePlanFees();
       await settleOpenUsageBills();
     } catch (e) { console.error("[wallet-billing]", e instanceof Error ? e.message : e); }

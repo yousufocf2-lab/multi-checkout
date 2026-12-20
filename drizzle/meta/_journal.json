@@ -1030,6 +1030,13 @@
       "when": 1799204407000,
       "tag": "0146_payu_return_base",
       "breakpoints": true
+    },
+    {
+      "idx": 147,
+      "version": "7",
+      "when": 1799204408000,
+      "tag": "0147_min_recharge_100",
+      "breakpoints": true
     }
   ]
 }

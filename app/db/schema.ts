@@ -1330,7 +1330,7 @@ export type SpecialLogic = { storeConnect?: { groups?: StoreConnectGroup[] }; or
 export const platformSettings = pgTable("platform_settings", {
   id: integer("id").primaryKey(),
   rates: jsonb("rates").$type<WalletRates>().notNull(),
-  minRechargePaise: integer("min_recharge_paise").notNull().default(200000),
+  minRechargePaise: integer("min_recharge_paise").notNull().default(10000),
   defaultNegativeLimitPaise: integer("default_negative_limit_paise").notNull().default(50000),
   defaultLowAlertPaise: integer("default_low_alert_paise").notNull().default(50000),
   billing: jsonb("billing").$type<BillingDetails & { sac?: string; invoicePrefix?: string }>().notNull().default({}),

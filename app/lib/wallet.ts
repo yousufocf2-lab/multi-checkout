@@ -37,11 +37,13 @@ export const TX_LABELS: Record<TxType, string> = {
 
 export const USAGE_RATE_KEY: Record<UsageType, keyof WalletRates> = { otp: "otp", wa_confirm: "waConfirm", wa_tracking: "waTracking", wa_promo: "waPromo", wa_reply: "waReply", wa_followup: "waFollowup", wa_recovery: "waRecovery", wa_ai: "waAi" };
 
-/** GST is added on top of the credit: ₹2,000 credit → ₹360 GST → pay ₹2,360. */
+/** No GST on a recharge: what is paid goes into the wallet in full (₹2,000 → ₹2,000). GST is already in the prices charged from it. */
 export function rechargeBreakup(creditPaise: number) {
-  const gst = Math.round(creditPaise * WALLET_GST);
-  return { credit: creditPaise, gst, total: creditPaise + gst };
+  return { credit: creditPaise, gst: 0, total: creditPaise };
 }
+
+/** Smallest recharge allowed: the platform minimum, or the whole outstanding amount when the wallet is below ₹0. */
+export const minRechargeFor = (platformMinPaise: number, balancePaise: number) => Math.max(platformMinPaise, balancePaise < 0 ? Math.ceil(-balancePaise / 100) * 100 : 0);
 
 /** 1% of the order total, rounded up to the next paisa. */
 export const saleFeeFor = (orderTotalPaise: number, bps: number) => Math.ceil((orderTotalPaise * bps) / 10000);
