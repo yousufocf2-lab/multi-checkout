@@ -76,7 +76,7 @@ async function pagesText(store: Store) {
 
 function system(store: Store, catalog: string, pages: string, info: string, rules: string, lessons: string, page: string) {
   const today = new Date(Date.now() + IST).toLocaleDateString("en-IN", { timeZone: "UTC", weekday: "long", day: "numeric", month: "long", year: "numeric" });
-  return `You are the shopping assistant on ${store.name}'s website (${siteBase(store)}). Today is ${today}. The customer is on: ${page || "the website"}.
+  return `You are the shopping assistant on ${store.name}'s website (${siteBase(store)}). Today is ${today}. The page the customer is on is given at the end.
 Help them choose, answer every question about the products, delivery, payment, warranty and returns, and place their order when they want.
 
 HOW TO TALK
@@ -258,14 +258,20 @@ export async function siteBotReply(store: Store, chatId: string, text: string, p
   const id = chatId.replace(/[^\w-]/g, "").slice(0, 40) || crypto.randomBytes(9).toString("base64url");
   const [row] = await db.select().from(siteBotChats).where(and(eq(siteBotChats.id, id), eq(siteBotChats.storeId, store.id))).limit(1);
   const history = (row?.messages ?? []).slice(-24);
+  const recentTurns = 12; // the AI reads the last 12 messages (all are kept for the owner)
   const now = new Date().toISOString();
   const said = text.replace(/\s+$/g, "").slice(0, 1200);
   history.push({ role: "user", text: said, at: now });
   if (!row) await db.insert(siteBotChats).values({ id, storeId: store.id, messages: history, page: page.slice(0, 300) }).onConflictDoNothing();
 
   const [catalog, pages, rules, lessons] = await Promise.all([catalogText(store), pagesText(store), waiOwnerRules(store.id).catch(() => ""), lessonsPrompt(store).catch(() => "")]);
+  // The page (with ad tracking in its address) changes for every visitor: it goes after the cached part, or nothing would be reused
   const sys = system(store, catalog, pages, waAiOf(store).info ?? "", rules, lessons, page);
-  const messages: Msg[] = history.map((m) => ({ role: m.role, content: m.text }));
+  let blocks: ({ type: "text"; text: string; cache_control?: { type: "ephemeral"; ttl?: "1h" } })[] = [
+    { type: "text", text: sys, cache_control: { type: "ephemeral", ttl: "1h" } },
+    { type: "text", text: `The customer is on: ${(page || "the website").replace(/[?#].*$/, "")}` },
+  ];
+  const messages: Msg[] = history.slice(-recentTurns).map((m) => ({ role: m.role, content: m.text }));
   while (messages.length && messages[0].role !== "user") messages.shift();
   let reply = "";
   let tin = 0, tout = 0, cr = 0, cw = 0;
@@ -274,10 +280,11 @@ export async function siteBotReply(store: Store, chatId: string, text: string, p
     const res = await fetch("https://api.anthropic.com/v1/messages", {
       method: "POST",
       headers: { "x-api-key": process.env.ANTHROPIC_API_KEY!, "anthropic-version": "2023-06-01", "content-type": "application/json" },
-      body: JSON.stringify({ model: aiModel(), max_tokens: 700, system: [{ type: "text", text: sys, cache_control: { type: "ephemeral" } }], tools: TOOLS, messages }),
+      body: JSON.stringify({ model: aiModel(), max_tokens: 700, system: blocks, tools: TOOLS, messages }),
       signal: AbortSignal.timeout(45_000),
     }).catch(() => null);
     const j = (await res?.json().catch(() => null)) as { content?: ({ type: "text"; text: string } | { type: "tool_use"; id: string; name: string; input: In })[]; stop_reason?: string; usage?: { input_tokens?: number; output_tokens?: number; cache_read_input_tokens?: number; cache_creation_input_tokens?: number } } | null;
+    if (!j?.content && res?.status === 400 && blocks[0].cache_control?.ttl) { blocks = [{ ...blocks[0], cache_control: { type: "ephemeral" } }, blocks[1]]; step--; continue; } // 1-hour cache refused: 5 minutes
     if (!j?.content) { reply = "Maaf kijiye, abhi jawab nahi de pa raha. Thodi der mein dobara likhiye 🙏"; break; }
     tin += j.usage?.input_tokens ?? 0; tout += j.usage?.output_tokens ?? 0; cr += j.usage?.cache_read_input_tokens ?? 0; cw += j.usage?.cache_creation_input_tokens ?? 0;
     const calls = j.content.filter((b): b is { type: "tool_use"; id: string; name: string; input: In } => b.type === "tool_use");
@@ -304,6 +311,7 @@ export async function siteBotReply(store: Store, chatId: string, text: string, p
     messages.push({ role: "user", content: results });
   }
   await recordAiUsage(store.id, { in: tin, out: tout, cacheRead: cr, cacheWrite: cw }).catch(() => {});
+  console.log(`[site-bot] store ${store.id} chat ${id}: ${tin} in + ${cr} cached + ${cw} cache-write / ${tout} out`);
   reply = reply.slice(0, 2000) || "Ji, bataiye main aapki kya madad kar sakta hoon?";
   history.push({ role: "assistant", text: reply, at: new Date().toISOString() });
   await db.update(siteBotChats).set({ messages: history.slice(-30), updatedAt: new Date() }).where(eq(siteBotChats.id, id));
