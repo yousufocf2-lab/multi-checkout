@@ -84,6 +84,8 @@ export function atDoor(o: { shipStatus?: string | null; rtoStartedAt?: Date | nu
 }
 export const RTO_SAVE_HOURS = 48;
 /** The same rule in SQL. */
+/** Delivered or going back in the last 7 days: shown under Solved / Failed in the notifications. */
+export const finishedSql = () => sql`(${orders.shipStatus} in ('delivered','rto_transit','rto','returned') and coalesce(${orders.shipStatusAt}, ${orders.deliveredAt}, now()) > now() - interval '7 days')`;
 export const atDoorSql = () => sql`(${orders.shipStatus} in ('out_for_delivery','ndr') or (${orders.shipStatus} = 'rto_transit' and coalesce(${orders.rtoStartedAt}, ${orders.shipStatusAt}, now()) > now() - interval '48 hours'))`;
 const IN_TRANSIT = "This parcel is still IN TRANSIT (not out for delivery yet), so it is not a complaint for the delivery manager: nothing was sent to anyone. Handle it yourself as GETTING A PARCEL DELIVERED / IN TRANSIT says: use expectedDelivery from ORDERS, be warm and patient, and never promise a date.";
 
@@ -205,13 +207,14 @@ export async function closeIssue(store: Store, id: number, by: string) {
 }
 
 /** Cards for the Calls page: a delivery manager sees theirs, a manager / owner sees all. */
-export async function issueBoard(store: Store, me: number | null) {
+export async function issueBoard(store: Store, me: number | null, withFinished = false) {
   const rows = await db.select({ i: deliveryIssues, name: orders.shopifyOrderName, customer: orders.customer, total: orders.total, method: orders.paymentMethod, awb: orders.awb, ship: orders.shipStatus, ndrReason: orders.ndrReason, attempts: orders.ofdAttempts, rtoStartedAt: orders.rtoStartedAt, shipStatusAt: orders.shipStatusAt })
     .from(deliveryIssues).innerJoin(orders, eq(orders.id, deliveryIssues.orderId))
     .where(and(eq(deliveryIssues.storeId, store.id), inArray(deliveryIssues.status, ["open", "ticket"]), me != null ? eq(deliveryIssues.memberId, me) : undefined))
     .orderBy(asc(deliveryIssues.createdAt)).limit(100);
   // A complaint on a parcel still in transit waits (Wai handles the customer) until it is out for delivery / NDR
-  return rows.filter((r) => atDoor({ shipStatus: r.ship, rtoStartedAt: r.rtoStartedAt, shipStatusAt: r.shipStatusAt })).map(({ i, ...o }) => ({
+  const finished = (r: { ship: string | null; shipStatusAt: Date | null }) => withFinished && ["delivered", "rto_transit", "rto", "returned"].includes(r.ship ?? "") && (!r.shipStatusAt || r.shipStatusAt > new Date(Date.now() - 7 * 86400_000));
+  return rows.filter((r) => atDoor({ shipStatus: r.ship, rtoStartedAt: r.rtoStartedAt, shipStatusAt: r.shipStatusAt }) || finished(r)).map(({ i, ...o }) => ({
     id: i.id, orderId: i.orderId, convId: i.convId, kind: ISSUE_KINDS[i.kind] ?? i.kind, summary: i.summary, wants: i.wants, angry: i.angry, ticket: i.ticket,
     status: i.status, at: i.createdAt.toISOString(), dueAt: i.dueAt?.toISOString() ?? null, late: i.status === "open" && !!i.dueAt && i.dueAt < new Date(), ticketBy: i.ticketBy,
     name: o.name ?? `#${i.orderId.slice(-6).toUpperCase()}`, customer: [o.customer.firstName, o.customer.lastName].filter(Boolean).join(" "), phone: digits(o.customer.phone),
@@ -245,10 +248,28 @@ async function escalate() {
 }
 
 let started = false;
+/** Serious case: the customer told Wai they HAVE the parcel, and the courier then marked it a failed delivery (NDR) or started
+ *  sending it back. Wai mails the courier's NDR team once, by AWB (no ticket needed). Out for delivery alone never mails. */
+async function mailReceivedButNdr() {
+  const { mailConnected, ndrMailsFor, sendNdrMail } = await import("./mail.server");
+  const rows = await db.select({ id: orders.id, storeId: orders.storeId, name: orders.shopifyOrderName, awb: orders.awb }).from(orders)
+    .where(and(sql`${orders.waiFlag}->>'kind' = 'received'`, inArray(orders.shipStatus, ["ndr", "rto_transit"]), sql`${orders.awb} is not null`,
+      isNull(orders.cancelledAt), sql`(${orders.waiFlag}->>'at')::timestamptz > now() - interval '10 days'`)).limit(30);
+  for (const o of rows) {
+    const [store] = await db.select().from(stores).where(eq(stores.id, o.storeId)).limit(1);
+    if (!store || !mailConnected(store) || !store.mailbox?.ndrTo) continue;
+    const sent = (await ndrMailsFor(store.id, [o.id])).get(o.id);
+    if (sent?.level1) continue; // already mailed (by Wai or the team)
+    const r = await sendNdrMail(store, o.id, 1, "", "Wai", "The customer has already received this parcel (they told us on WhatsApp), but it is marked as not delivered. Please mark it Delivered and stop the return (RTO).", true, true);
+    console.log(`[delivery-issue] store ${store.id} ${o.name ?? o.id}: customer has it but courier shows NDR/RTO → ${"ok" in r ? `mailed the courier (AWB ${o.awb})` : `mail not sent: ${r.error}`}`);
+  }
+}
+
 export function startIssueWatcher() {
   if (started) return;
   started = true;
   setInterval(() => void escalate().catch((e) => console.error("[delivery-issue] escalate", e instanceof Error ? e.message : e)), 5 * 60_000).unref?.();
+  setInterval(() => void mailReceivedButNdr().catch((e) => console.error("[delivery-issue] received mail", e instanceof Error ? e.message : e)), 10 * 60_000).unref?.();
 }
 
 /**

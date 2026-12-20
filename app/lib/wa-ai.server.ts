@@ -144,14 +144,15 @@ const TOOLS = [
   },
   {
     name: "cancel_order",
-    description: "The customer TYPED in their own words that they don't want the order (e.g. 'mujhe ghadi nahi chahiye', 'mera order cancel kar do', 'cancel kar dijiye mera order'). Not for a bare 'cancel' / a button tap / unclear messages. Cancels it if it hasn't gone to the courier yet.",
+    description: "The customer TYPED in their own words that they don't want the order (e.g. 'mujhe ghadi nahi chahiye', 'mera order cancel kar do', 'cancel kar dijiye mera order'). Not for a bare 'cancel' / a button tap / unclear messages. First talk to them and try warmly to keep the order (ask what happened, at most twice with different reasons); call this only when they still clearly want to cancel, with triedToKeep true. Cancels it if it hasn't been picked up by the courier (not confirmed, confirmed, booked or ready for pickup: the courier booking is cancelled too). Once it is in transit it can't be cancelled here.",
     input_schema: {
       type: "object",
       properties: {
         order: { type: "string", description: "Order number from THIS CUSTOMER'S ORDERS (optional if they have one open order)" },
         reason: { type: "string", description: "What they said, short, in their words" },
+        triedToKeep: { type: "boolean", description: "true only after you already tried to keep the order in this chat and they still insist on cancelling" },
       },
-      required: ["reason"],
+      required: ["reason", "triedToKeep"],
     },
   },
   {
@@ -210,7 +211,7 @@ const TOOLS = [
   },
   {
     name: "parcel_received",
-    description: "EMERGENCY. The customer complains about the PRODUCT itself (wants to return it, wrong product, different from the photo, damaged / broken / not working, wants another colour or size, any complaint about the item), which only happens once they HAVE it, but ORDERS shows that order as something other than Delivered (in transit, out for delivery, failed delivery, going back). First ask them once: 'Sir, kya aapko parcel mil gaya hai?'. When they say YES, they have it, call this right away (alerts the delivery manager, the store owner and the administrators at once). It returns what to ask next (3 photos). When those photos come in (📷 messages), call it again with photos true. Not when the order is already Delivered, and not when they say they don't have it yet.",
+    description: "EMERGENCY. The customer HAS the parcel but ORDERS shows that order as something other than Delivered (in transit, out for delivery, failed delivery, going back). Call it STRAIGHT AWAY, without asking first, when any of these shows they have it: they send a return / OTP / delivery code (e.g. 'Return cord 242001800008', 'OTP 4821'), a photo of the product or the opened box, a complaint about the item in hand ('1899 me ye kya diya', 'ye kya bheja', wrong / different / damaged / broken / not working, wants return or another colour), or they say they got it. Only when it's really unclear, first ask once: 'Sir, kya aapko parcel mil gaya hai?', and call it when they say yes. It alerts the delivery manager, the store owner and the administrators at once (alerts the delivery manager, the store owner and the administrators at once). It returns what to ask next (3 photos). When those photos come in (📷 messages), call it again with photos true. Not when the order is already Delivered, and not when they say they don't have it yet.",
     input_schema: { type: "object", properties: {
       order: { type: "string", description: "Order number from THIS CUSTOMER'S ORDERS (optional if only one is with the courier)" },
       said: { type: "string", description: "Their complaint and that they got it, one short line in Hinglish, e.g. 'Parcel subah mil gaya, galat colour aaya, return karna hai'" },
@@ -399,7 +400,7 @@ async function prepayLink(store: Store, phone: string, num: string, dryRun = fal
  * The customer typed that they don't want their order: cancelled if it hasn't gone to the courier.
  * (A bare "Cancel" button tap never comes here: that can be a mistake.) Cancelled orders leave the callers' lists.
  */
-async function cancelForCustomer(store: Store, phone: string, num: string, reason: string) {
+async function cancelForCustomer(store: Store, phone: string, num: string, reason: string, triedToKeep = false) {
   const rows = (await db.select().from(orders)
     .where(and(eq(orders.storeId, store.id), sql`right(regexp_replace(${orders.customer}->>'phone', '\\D', '', 'g'), 10) = ${phone.slice(-10)}`))
     .orderBy(desc(orders.createdAt)).limit(5)).filter((o) => ["cod_placed", "paid"].includes(o.status) && !o.cancelledAt);
@@ -407,13 +408,22 @@ async function cancelForCustomer(store: Store, phone: string, num: string, reaso
   const o = n ? rows.find((x) => (x.shopifyOrderName ?? "").replace(/[^0-9A-Za-z]/g, "") === n || x.id.slice(-6).toUpperCase() === n.slice(-6).toUpperCase()) : rows[0];
   if (!o) return { error: "No open order of this customer to cancel." };
   if (!n && rows.length > 1) return { error: `They have ${rows.length} open orders (${rows.map((x) => x.shopifyOrderName ?? x.id.slice(-6)).join(", ")}). Ask which one to cancel.` };
-  if (o.awb || o.courierRef) return { error: "It's already with the courier, so it can't be cancelled. Don't call delivery_issue for this. Follow CANCEL AFTER SHIPPING: convince them warmly (at most twice, with different reasons); only if they still insist, call refuse_parcel. Don't tell them to refuse the parcel." };
+  // Booked but not picked up yet (ready for pickup) can still be stopped; once it moves it can't
+  const notPicked = !o.shipStatus || o.shipStatus === "pickup_pending";
+  if ((o.awb || o.courierRef) && !notPicked) return { error: "It's already with the courier, so it can't be cancelled. Don't call delivery_issue for this. Follow CANCEL AFTER SHIPPING: convince them warmly (at most twice, with different reasons); only if they still insist, call refuse_parcel. Don't tell them to refuse the parcel." };
   if (o.paymentMethod !== "cod") return { error: "It's a prepaid order (refund needed). Call tell_team so the team cancels and refunds it; tell the customer the team will do it." };
+  if (!triedToKeep) return { error: "Not cancelled yet. First talk to them warmly: ask what happened, and try to keep the order (at most twice, with different reasons: the deal is much cheaper than the market, a family member can receive it, ordering again later costs more and this deal may not be there). Only if they still clearly want to cancel, call cancel_order again with triedToKeep true." };
   const { cancelOrders } = await import("./order-actions.server");
   const r = await cancelOrders(store, [o.id], { refund: false, reason: `Customer on WhatsApp: ${reason}`.slice(0, 200), by: WAI_SENDER });
   if (!r.done.length) return { error: r.failed[0]?.error ?? "Couldn't cancel it. Call tell_team." };
-  console.log(`[wa-ai] store ${store.id}: cancelled ${o.shopifyOrderName ?? o.id} on the customer's request`);
-  return { cancelled: true, order: o.shopifyOrderName ?? o.id, tell: "Confirm in one short line that the order is cancelled. Don't argue or push them to keep it." };
+  // Booked: the courier may not have stopped it; the team then cancels it in the courier panel
+  if ((o.awb || o.courierRef) && r.notes.length) {
+    const [conv] = await db.select({ id: waConversations.id }).from(waConversations)
+      .where(and(eq(waConversations.storeId, store.id), sql`right(regexp_replace(${waConversations.phone}, '\\D', '', 'g'), 10) = ${phone.slice(-10)}`)).limit(1);
+    if (conv) await setHandoff(store.id, conv.id, "note", `Wai cancelled ${o.shopifyOrderName ?? o.id}, but the courier didn't cancel AWB ${o.awb ?? ""}. Cancel it in the courier panel.`, null, true).catch(() => 0);
+  }
+  console.log(`[wa-ai] store ${store.id}: cancelled ${o.shopifyOrderName ?? o.id} on the customer's request${o.awb ? ` (AWB ${o.awb} ${r.notes.length ? "NOT stopped at the courier" : "cancelled at the courier"})` : ""}`);
+  return { cancelled: true, order: o.shopifyOrderName ?? o.id, tell: "Confirm in one short line that the order is cancelled." };
 }
 
 /** A product's own photos (website gallery), as Wai can send them: photos converted to JPEG for WhatsApp, MP4 videos as they are. */
@@ -546,7 +556,7 @@ HOW YOU TALK: like a smart, friendly showroom salesman, not a plain helpdesk
 - End with a light nudge when it fits (a question that moves them forward), not every time.
 - Don't end messages with "koi sawal ho to poochiye" / "aur kuch madad chahiye to bataiye". Say it at most once in a whole chat.
 - When they only acknowledge or close (ok, okay, no, nahi, theek hai, thanks, 👍, 🙏) and nothing is pending from your side, DON'T reply at all: answer with exactly [[quiet]] and nothing else. They'll write again when they need something. (If you had just asked them a yes/no question like "order place kar dun?" or "confirm karke ship kar sakta hun?", treat ok / haan as their answer: for the confirm question call confirm_order.)
-- Cancelling: if they TYPE that they don't want their order ("mujhe ghadi nahi chahiye", "mera order cancel kar do"), call cancel_order. Ask once which order only if they have more than one. A bare "cancel" or a button tap is not enough (it can be by mistake): ask "Kya aap sach mein ye order cancel karna chahte hain?" first.
+- Cancelling (order not yet picked up by the courier): if they TYPE that they don't want their order ("mujhe ghadi nahi chahiye", "mera order cancel kar do"), don't cancel straight away. Ask gently what happened and try to keep it, warmly, at most twice with different reasons (the deal, a family member can receive it, the product's benefit, ordering again later costs more). Only if they still clearly insist, call cancel_order with triedToKeep true. Ask once which order only if they have more than one. A bare "cancel" or a button tap is not enough (it can be by mistake): ask "Kya aap sach mein ye order cancel karna chahte hain?" first. Never be pushy or rude, and never refuse a clear second "nahi chahiye".
 - Never say what you CAN'T tell unless they asked for it (e.g. never bring up discounts, coupons or prices on your own just to say there are none). The only offer you bring up yourself is the prepaid-conversion offer for COD orders (below).
 
 CUSTOMER MOOD (for the team, never shown to the customer)
@@ -785,7 +795,8 @@ Our team will help you as soon as we get them.`
 2. अंदर का प्रोडक्ट।
 3. लेबल की एक क्लोज़-अप फोटो, जो आसानी से पढ़ी जा सके।
 फोटो मिलते ही हमारी टीम आपकी मदद करेगी।`;
-const HOLD_TEXT = (lang: "en" | "hi", order: string) => lang === "en"
+// (kept for reference; unconfirmed customers now talk to Wai)
+export const HOLD_TEXT = (lang: "en" | "hi", order: string) => lang === "en"
   ? `Hello 🙏 Your order ${order} is yet to be confirmed. Our team will call you shortly to confirm it and answer your question.`
   : `नमस्ते 🙏 आपका ऑर्डर ${order} अभी कन्फर्म होना बाकी है। हमारी टीम आपको जल्द ही कॉल करके इसे कन्फर्म करेगी और आपके सवाल का जवाब भी देगी।`;
 const STATUS_TEXT = (lang: "en" | "hi", order: string, status: string, edd: string | undefined, link: string) => lang === "en"
@@ -882,11 +893,21 @@ async function replyWithAi(storeId: number, convId: number, waMessageId: string)
   // 2. An order nobody has confirmed yet (not on a call, not with Wai): no AI chat, the caller confirms and answers
   const unconfirmed = !!latest && !latest.cancelledAt && ["paid", "cod_placed"].includes(latest.status) && latest.paymentMethod !== "prepaid"
     && !latest.awb && !latest.courierRef && latest.callStatus !== "confirmed" && latest.callStatus !== "cancelled" && latest.confirmStatus !== "confirmed";
-  if (unconfirmed && latest && !waiFlow) {
-    if (isCloser(lastIn.body)) return;
-    const lang = await chatLanguage(conv.id);
-    await hold(latest, "unconfirmed", HOLD_TEXT(lang, orderName(latest)), `Order not confirmed yet, customer wrote: "${lastIn.body.slice(0, 120)}"`);
-    return;
+  // (Wai talks to them and can confirm on chat: confirmed this way, orders deliver better than through calls)
+  void unconfirmed;
+  // 2b. The customer clearly HAS the parcel (return / OTP code, product photo + complaint) while the courier doesn't show Delivered:
+  //     emergency alert at once, whatever the AI then says
+  if (latest && (latest.awb || latest.courierRef) && !latest.cancelledAt && !afterDelivery
+    && ["in_transit", "out_for_delivery", "ndr", "rto_transit"].includes(String(latest.shipStatus ?? ""))) {
+    const recentIn = recent.filter((m) => m.direction === "in" && Date.now() - m.createdAt.getTime() < 6 * 3600_000);
+    const textIn = recentIn.map((m) => m.body ?? "").join(" \n ");
+    const photo = recentIn.some((m) => m.kind === "image" || (m.media as { type?: string } | null)?.type === "image");
+    const code = /(return|retrun|ritern|rtn|delivery|otp)\s*(code|cord|kod|cod|otp|no\.?|number)?\s*[:\-]?\s*\d{4,}/i.test(textIn);
+    const complaint = /(ye|yeh|kya)\s*(kya\s*)?(diya|bheja|bheja\s*hai|aaya|aya)|galat|wrong|kharab|toota|tuta|damage|broken|fake|nakli|duplicate|chalu\s*nahi|kaam\s*nahi|not\s*working|return\s*(karna|kar)|replace|mil\s*gaya|mil\s*gya|received|aa\s*gaya|aa\s*gya/i.test(textIn);
+    if (code || (photo && complaint)) {
+      const r = await parcelReceived(store, conv, { order: orderName(latest), said: lastIn.body.slice(0, 200), photos: photo }).catch(() => null);
+      if (r && "ok" in r) console.log(`[wa-ai] store ${store.id} conv ${conv.id}: customer has the parcel (${code ? "code" : "photo + complaint"}), emergency alert`);
+    }
   }
   // 3. "ok", "thanks", 👍 with nothing pending: no reply
   if (isCloser(lastIn.body) && !waiFlow) {
@@ -925,7 +946,10 @@ async function replyWithAi(storeId: number, convId: number, waMessageId: string)
 
   // A long back-and-forth costs the most: after 8 Wai replies in a day, the team takes the chat
   const waiToday = recent.filter((m) => m.direction === "out" && m.sentBy === WAI_SENDER && Date.now() - m.createdAt.getTime() < 24 * 3600_000).length;
-  if (waiToday >= 8 && !conv.ai?.confirmAsk && !conv.ai?.collect) {
+  // Order work (confirming, out for delivery, failed delivery, going back, a running issue) never hits the cap
+  const orderWork = !!latest && !latest.cancelledAt && !afterDelivery
+    && (unconfirmed || ["pickup_pending", "in_transit", "out_for_delivery", "ndr", "rto_transit"].includes(String(latest.shipStatus ?? "")));
+  if (waiToday >= 8 && !conv.ai?.confirmAsk && !conv.ai?.collect && !conv.ai?.issue && !orderWork) {
     await setHandoff(store.id, conv.id, "other", `Long chat: Wai replied ${waiToday} times today. Last: "${lastIn.body.slice(0, 120)}"`, handoffFor(cfg, conv.id));
     const text = "Aapka sawaal humari team tak pahuncha diya hai, wo aapse jaldi baat karenge 🙏";
     await out({ type: "text", text: { body: text } }, { kind: "text", body: text });
@@ -1059,7 +1083,7 @@ AFTER DELIVERY (most important): this customer's latest order is DELIVERED. Now 
         } else if (c.name === "product_issue") {
           res = await productIssue(store, conv.id, c.input as never);
         } else if (c.name === "cancel_order") {
-          res = await cancelForCustomer(store, conv.phone, String(c.input.order ?? ""), String(c.input.reason ?? ""));
+          res = await cancelForCustomer(store, conv.phone, String(c.input.order ?? ""), String(c.input.reason ?? ""), c.input.triedToKeep === true);
         } else if (c.name === "place_abandoned_order") {
           res = await placeAbandonedForWai(store, conv.phone, conv.id);
         } else if (c.name === "address_change") {

@@ -432,6 +432,7 @@ export async function ndrMailInfo(store: Store, orderId: string) {
 
 /** The mail, written by AI in clear professional English from the facts and the problem (any language). Falls back to a plain template. */
 async function writeNdrMail(store: Store, facts: NonNullable<Awaited<ReturnType<typeof ndrFacts>>>, ticket: string, level: 1 | 2, problem: string) {
+  const byAwb = !!facts.awb && ticket === facts.awb;
   const fallbackAsk = facts.received
     ? "The customer confirms they have already received this parcel. Please mark it Delivered and make sure it is not returned (RTO)."
     : "The customer is available and wants this parcel. Please re-attempt the delivery, and ask the delivery boy to call the customer before reaching.";
@@ -439,8 +440,8 @@ async function writeNdrMail(store: Store, facts: NonNullable<Awaited<ReturnType<
     level === 2 ? "Hello," : "Hello Team,", "",
     level === 2
       ? `We are escalating this shipment. Ticket ${ticket} was raised on the Delhivery panel and escalated to the first level, but it is not solved yet. Please help.`
-      : `Ticket ${ticket} is raised on the Delhivery panel for this shipment. Please help us get it delivered.`,
-    "", `Ticket: ${ticket}`, ...facts.lines, ...(problem ? [`Issue: ${problem}`] : []), "", `Request: ${fallbackAsk}`, "", "Thank you,", `${store.name} team`,
+      : byAwb ? `This is urgent about the shipment below (AWB ${ticket}). Please help.` : `Ticket ${ticket} is raised on the Delhivery panel for this shipment. Please help us get it delivered.`,
+    "", ...(byAwb ? [] : [`Ticket: ${ticket}`]), ...facts.lines, ...(problem ? [`Issue: ${problem}`] : []), "", `Request: ${fallbackAsk}`, "", "Thank you,", `${store.name} team`,
   ].join("\n");
   if (!process.env.ANTHROPIC_API_KEY) return template;
   try {
@@ -453,7 +454,7 @@ async function writeNdrMail(store: Store, facts: NonNullable<Awaited<ReturnType<
         system: `You write emails from an Indian online store's delivery manager to the courier company's (Delhivery) NDR / escalation team.
 Write ONLY the email body (no subject), in clear, polite, professional English. Plain text, no markdown, no asterisks.
 Use only the facts and the problem given; never invent anything. The problem may be written in Hindi or Hinglish: translate it into English.
-Layout: "${level === 2 ? "Hello," : "Hello Team,"}", a blank line, one or two sentences that ${level === 2 ? `escalate ticket ${ticket} (raised on the Delhivery panel and already escalated once, still not solved)` : `say ticket ${ticket} is raised on the Delhivery panel for this shipment`}, a blank line, the facts as "Label: value" lines (keep every fact line given, plus "Ticket: ${ticket}"), a blank line, "Issue:" with the problem in 1–3 sentences, a blank line, "Request:" with one clear ask that fits the problem (e.g. re-attempt delivery and call the customer first; mark it Delivered and stop RTO; take action on the delivery boy), a blank line, then "Thank you," and "${store.name} team" on the next line.
+Layout: "${level === 2 ? "Hello," : "Hello Team,"}", a blank line, one or two sentences that ${level === 2 ? `escalate ${byAwb ? `the earlier mail about AWB ${ticket}` : `ticket ${ticket} (raised on the Delhivery panel and already escalated once, still not solved)`}` : byAwb ? `say this is urgent about the shipment with AWB ${ticket}` : `say ticket ${ticket} is raised on the Delhivery panel for this shipment`}, a blank line, the facts as "Label: value" lines (keep every fact line given${byAwb ? "" : `, plus "Ticket: ${ticket}"`}), a blank line, "Issue:" with the problem in 1–3 sentences, a blank line, "Request:" with one clear ask that fits the problem (e.g. re-attempt delivery and call the customer first; mark it Delivered and stop RTO; take action on the delivery boy), a blank line, then "Thank you," and "${store.name} team" on the next line.
 Never mention Shopify, Railway, Growpefy or any staff member's name.`,
         messages: [{ role: "user", content: `Facts:\n${facts.lines.join("\n")}\n\nProblem:\n${problem || (facts.received ? "Customer says they already received the parcel but the courier does not show it delivered." : "Customer wants the parcel; the delivery was not completed.")}` }],
       }),
@@ -472,7 +473,7 @@ export async function ndrDraft(store: Store, orderId: string, ticket: string, le
   const f = await ndrFacts(store, orderId);
   if (!f?.awb) return null;
   return {
-    subject: `${level === 2 ? "Escalation 2: " : ""}NDR - AWB ${f.awb} - Ticket ${ticket}`,
+    subject: ticket === f.awb ? `${level === 2 ? "Escalation 2: " : ""}URGENT - Customer has the parcel - AWB ${f.awb}` : `${level === 2 ? "Escalation 2: " : ""}NDR - AWB ${f.awb} - Ticket ${ticket}`,
     text: await writeNdrMail(store, f, ticket, level, problem.trim().slice(0, 1500)),
     awb: f.awb, orderId: f.order.id,
   };
@@ -480,11 +481,15 @@ export async function ndrDraft(store: Store, orderId: string, ticket: string, le
 
 /** Send the NDR escalation: level 1 to the first contact, level 2 (in the same thread) to the second.
  *  The problem is what the delivery manager wrote (any language), or Wai's noted issue when useIssue is set. */
-export async function sendNdrMail(store: Store, orderId: string, level: 1 | 2, ticketIn: string, sentBy: string, note = "", useIssue = false) {
+export async function sendNdrMail(store: Store, orderId: string, level: 1 | 2, ticketIn: string, sentBy: string, note = "", useIssue = false, awbOk = false) {
   const m = store.mailbox;
   if (!mailConnected(store) || !m) return { error: "The mailbox isn't connected (Mail → Settings)." };
   const prior = (await ndrMailsFor(store.id, [orderId])).get(orderId);
-  const ticket = (ticketIn || prior?.level1?.ticket || "").replace(/[^\w\-/]/g, "").slice(0, 40);
+  let ticket = (ticketIn || prior?.level1?.ticket || "").replace(/[^\w\-/]/g, "").slice(0, 40);
+  if (!ticket && awbOk) {
+    const [o] = await db.select({ awb: orders.awb }).from(orders).where(and(eq(orders.id, orderId), eq(orders.storeId, store.id))).limit(1);
+    ticket = o?.awb ?? "";
+  }
   if (!ticket) return { error: "Type the courier's ticket number first." };
   if (level === 2 && !prior?.level1) return { error: "Send the first mail before escalating." };
   const to = level === 1 ? m.ndrTo : m.ndrEscalate;

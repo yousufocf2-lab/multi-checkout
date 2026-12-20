@@ -8,7 +8,7 @@ import { mailConnected, ndrMailsFor, sendNdrMail } from "./mail.server";
 import { and, desc, eq, gte, inArray, or, sql } from "drizzle-orm";
 import { db, orders, stores, waConversations, type Store } from "~/db.server";
 import type { Viewer } from "./auth.server";
-import { atDoorSql, closeIssue, issueBoard, ticketCopied } from "./delivery-issues.server";
+import { atDoorSql, finishedSql, closeIssue, issueBoard, ticketCopied } from "./delivery-issues.server";
 import { flipStores } from "./delivery-flips.server";
 import { ofdCallersFor } from "./ofd-calls.server";
 import { storePath } from "./store-code";
@@ -96,7 +96,20 @@ export type WaiAlert = {
   boy?: { phone?: string; shots: string[]; said?: string };
   /** The store's mailbox is connected: the delivery manager can mail the courier's NDR team (level 1, then 2) */
   mail?: { level1?: { at: string; ticket: string | null }; level2?: { at: string }; ready: boolean };
+  /** open: still to act on · solved: the parcel got delivered · failed: going back (RTO code verified, or RTO for 2+ days) */
+  state?: "open" | "solved" | "failed";
 };
+
+/** Where an alert belongs now: delivered → Solved; RTO with the code verified, or RTO for 2 days → Failed; else Open. */
+function stateOf(o: { shipStatus: string | null; deliveredAt: Date | null; rtoStartedAt: Date | null; shipStatusAt: Date | null; shipStatusRaw: string | null; ndrReason: string | null }): "open" | "solved" | "failed" {
+  if (o.shipStatus === "delivered" || o.deliveredAt) return "solved";
+  if (["rto_transit", "rto", "returned"].includes(o.shipStatus ?? "")) {
+    if (/verif/i.test(`${o.shipStatusRaw ?? ""} ${o.ndrReason ?? ""}`) || o.shipStatus !== "rto_transit") return "failed";
+    const since = (o.rtoStartedAt ?? o.shipStatusAt)?.getTime() ?? Date.now();
+    return Date.now() - since >= 48 * 3600_000 ? "failed" : "open";
+  }
+  return "open";
+}
 
 const nameOf = (o: { name: string | null; id: string }) => o.name ?? `#${o.id.slice(-6).toUpperCase()}`;
 const digits = (p: unknown) => String(p ?? "").replace(/\D/g, "").slice(-10);
@@ -117,7 +130,7 @@ export async function waiAlerts(viewer: Viewer): Promise<WaiAlert[]> {
     const me = await meIn(store, viewer);
     const base = storePath(store.id);
     // Complaints Wai wrote up (with the ticket)
-    const issues = await issueBoard(store, me).catch(() => []);
+    const issues = await issueBoard(store, me, true).catch(() => []);
     const withIssue = new Set(issues.map((i) => i.orderId));
     for (const i of issues) {
       if (looksEnglish(`${i.summary} ${i.wants}`)) void toHinglish(i.id, i.summary, i.wants);
@@ -132,7 +145,7 @@ export async function waiAlerts(viewer: Viewer): Promise<WaiAlert[]> {
       .from(orders).where(and(eq(orders.storeId, store.id), gte(orders.createdAt, new Date(Date.now() - 40 * 86400_000)),
         sql`${orders.waiFlag} is not null and coalesce(${orders.waiFlag}->>'seen', '') <> 'true' and (${orders.waiFlag}->>'at')::timestamptz >= ${new Date(Date.now() - 72 * 3600_000).toISOString()}::timestamptz`,
         // "Customer already has it" stays up whatever the courier's status (it may still show in transit)
-        or(atDoorSql(), sql`${orders.waiFlag}->>'kind' = 'received'`), me != null ? sql`(${orders.waiFlag}->>'kind' = 'received' or ${orders.ofdAssignedTo} is null or ${orders.ofdAssignedTo} = ${me})` : undefined))
+        or(atDoorSql(), finishedSql(), sql`${orders.waiFlag}->>'kind' = 'received'`), me != null ? sql`(${orders.waiFlag}->>'kind' = 'received' or ${orders.ofdAssignedTo} is null or ${orders.ofdAssignedTo} = ${me})` : undefined))
       .limit(40);
     for (const o of flags) {
       if (!o.f) continue;
@@ -151,8 +164,8 @@ export async function waiAlerts(viewer: Viewer): Promise<WaiAlert[]> {
     const rows = await db.select({ id: orders.id, name: orders.shopifyOrderName, customer: orders.customer, wc: orders.waiCall, ndrReason: orders.ndrReason, ship: orders.shipStatus, ofd: orders.ofdAssignedTo })
       .from(orders).where(and(eq(orders.storeId, store.id), gte(orders.createdAt, new Date(Date.now() - 40 * 86400_000)),
         sql`${orders.waiCall}->>'kind' in ('ndr','rto') and coalesce(${orders.waiCall}->>'seen', '') <> 'true' and (${orders.waiCall}->>'at')::timestamptz >= ${since.toISOString()}::timestamptz`,
-        atDoorSql(), me != null ? sql`(${orders.ofdAssignedTo} is null or ${orders.ofdAssignedTo} = ${me})` : undefined))
-      .orderBy(desc(sql`${orders.waiCall}->>'at'`)).limit(60);
+        or(atDoorSql(), finishedSql()), me != null ? sql`(${orders.ofdAssignedTo} is null or ${orders.ofdAssignedTo} = ${me})` : undefined))
+      .orderBy(desc(sql`${orders.waiCall}->>'at'`)).limit(80);
     for (const o of rows) {
       if (withIssue.has(o.id) || !o.wc) continue;
       const phone = digits(o.customer.phone);
@@ -184,7 +197,7 @@ export async function waiAlerts(viewer: Viewer): Promise<WaiAlert[]> {
       const boys = await db.select({ id: orders.id, name: orders.shopifyOrderName, customer: orders.customer, b: orders.deliveryBoy, ndrReason: orders.ndrReason })
         .from(orders).where(and(eq(orders.storeId, store.id), gte(orders.createdAt, new Date(Date.now() - 40 * 86400_000)),
           sql`${orders.deliveryBoy} is not null and coalesce(${orders.deliveryBoy}->>'seen', '') <> 'true' and (${orders.deliveryBoy}->>'at')::timestamptz >= ${new Date(Date.now() - 36 * 3600_000).toISOString()}::timestamptz`,
-          atDoorSql(), me != null ? sql`(${orders.ofdAssignedTo} is null or ${orders.ofdAssignedTo} = ${me})` : undefined)).limit(40);
+          or(atDoorSql(), finishedSql()), me != null ? sql`(${orders.ofdAssignedTo} is null or ${orders.ofdAssignedTo} = ${me})` : undefined)).limit(40);
       for (const o of boys) {
         if (!o.b) continue;
         const boy = { phone: o.b.phone, shots: (o.b.shots ?? []).map((m) => `${base}/inbox/media/${m}`), said: o.b.said };
@@ -207,8 +220,16 @@ export async function waiAlerts(viewer: Viewer): Promise<WaiAlert[]> {
     const sent = await ndrMailsFor(store.id, [...new Set(mine.map((a) => a.orderId))]).catch(() => new Map());
     for (const a of mine) a.mail = { ...(sent.get(a.orderId) ?? {}), ready: Boolean(store.mailbox?.ndrTo) };
   }
-  const rank: Record<WaiAlert["kind"], number> = { received: 0, complaint: 0, boy: 1, no_reply: 1, not_sent: 2, no_money: 3, later_date: 3, refused: 3, replied: 4, asked: 5 };
-  return out.sort((a, b) => rank[a.kind] - rank[b.kind] || Date.parse(b.at) - Date.parse(a.at)).slice(0, 60);
+  // Each alert's tab from the parcel's status now
+  const ids2 = [...new Set(out.map((a) => a.orderId))];
+  if (ids2.length) {
+    const st = await db.select({ id: orders.id, shipStatus: orders.shipStatus, deliveredAt: orders.deliveredAt, rtoStartedAt: orders.rtoStartedAt, shipStatusAt: orders.shipStatusAt, shipStatusRaw: orders.shipStatusRaw, ndrReason: orders.ndrReason })
+      .from(orders).where(inArray(orders.id, ids2));
+    const by = new Map(st.map((o) => [o.id, stateOf(o)]));
+    for (const a of out) a.state = by.get(a.orderId) ?? "open";
+  }
+  // Open: newest first. Solved / Failed: newest first too.
+  return out.sort((a, b) => Date.parse(b.at) - Date.parse(a.at)).slice(0, 120);
 }
 
 /** Popup actions: ticket copied (Wai tells the customer), complaint solved, or "Got it" on an order alert. */

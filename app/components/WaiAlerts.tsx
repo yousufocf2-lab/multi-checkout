@@ -15,9 +15,10 @@ type A = {
   said: string; text: string; summary?: string; at: string; chat: string | null; link: string; issueId?: number; ticket?: string[]; late?: boolean;
   boy?: { phone?: string; shots: string[]; said?: string };
   mail?: { level1?: { at: string; ticket: string | null }; level2?: { at: string }; ready: boolean };
+  state?: "open" | "solved" | "failed";
 };
 type Due = { id: string; kind?: "confirm" | "ofd"; name: string; customer: string; city: string; total: number; cod: boolean; followUpAt: string; note: string; items: string; link: string };
-type Tab = "follow" | "delivery";
+type Tab = "follow" | "delivery" | "solved" | "failed";
 
 const LOOK: Record<A["kind"], { label: string; dot: string; chip: string }> = {
   complaint: { label: "Complaint · ticket ready", dot: "#d92d20", chip: "bg-[#fef3f2] text-[#b42318]" },
@@ -97,7 +98,7 @@ export function WaiAlerts({ followUps = true }: { followUps?: boolean }) {
         followUps ? fetch("/api/follow-ups-due", { credentials: "same-origin", headers: { Accept: "application/json" } }).then((r) => (r.ok ? r.json() : { items: [] })).catch(() => ({ items: [] })) : Promise.resolve({ items: [] }),
       ]) as [{ items: A[] }, { items: Due[] }];
       const next = a.items ?? [], nextDue = f.items ?? [];
-      const urgentNew = next.filter((x) => (x.kind === "complaint" || x.kind === "received" || x.kind === "no_reply" || x.kind === "no_money" || x.kind === "later_date" || x.kind === "refused") && known.current && !known.current.has(`${x.key}:${x.kind}`));
+      const urgentNew = next.filter((x) => (x.state ?? "open") === "open" && (x.kind === "complaint" || x.kind === "received" || x.kind === "no_reply" || x.kind === "no_money" || x.kind === "later_date" || x.kind === "refused") && known.current && !known.current.has(`${x.key}:${x.kind}`));
       const dueNew = nextDue.filter((x) => knownDue.current && !knownDue.current.has(x.id));
       const firstDue = knownDue.current == null && nextDue.length > 0;
       known.current = new Set(next.map((x) => `${x.key}:${x.kind}`));
@@ -115,14 +116,19 @@ export function WaiAlerts({ followUps = true }: { followUps?: boolean }) {
   }, [load]);
 
   const dueList = due.filter((d) => !done.has(d.id));
-  const total = dueList.length + items.length;
+  // Open: still to act on (newest first). Delivered → Solved; going back → Failed. Only Open rings and counts on the bell.
+  const openItems = items.filter((a) => (a.state ?? "open") === "open");
+  const solved = items.filter((a) => a.state === "solved");
+  const failed = items.filter((a) => a.state === "failed");
+  const total = dueList.length + openItems.length;
   // Show the tab that has something
   useEffect(() => {
-    if (tab === "follow" && !dueList.length && items.length) setTab("delivery");
-    if (tab === "delivery" && !items.length && dueList.length) setTab("follow");
-  }, [tab, dueList.length, items.length]);
+    if (tab === "follow" && !dueList.length && openItems.length) setTab("delivery");
+    if (tab === "delivery" && !openItems.length && dueList.length) setTab("follow");
+  }, [tab, dueList.length, openItems.length]);
 
-  if (!total) return null;
+  if (!total && !solved.length && !failed.length) return null;
+  const shownItems = tab === "solved" ? solved : tab === "failed" ? failed : openItems;
 
   const act = async (a: A, intent: "copied" | "done" | "seen" | "seen_flag" | "seen_boy") => {
     const fd = new FormData();
@@ -169,10 +175,12 @@ export function WaiAlerts({ followUps = true }: { followUps?: boolean }) {
     } catch { setMsg("No connection. Try again."); setTimeout(() => setMsg(null), 3500); } finally { setBusy(null); }
   };
 
-  const urgent = dueList.length + items.filter((a) => a.kind === "complaint" || a.kind === "no_reply" || a.kind === "not_sent").length;
+  const urgent = dueList.length + openItems.filter((a) => a.kind === "complaint" || a.kind === "no_reply" || a.kind === "not_sent").length;
   const tabs: { id: Tab; label: string; n: number }[] = [
-    ...(items.length ? [{ id: "delivery" as const, label: "OFD/NDR", n: items.length }] : []),
+    { id: "delivery" as const, label: "Open", n: openItems.length },
     ...(dueList.length ? [{ id: "follow" as const, label: "Follow-ups", n: dueList.length }] : []),
+    { id: "solved" as const, label: "Solved", n: solved.length },
+    { id: "failed" as const, label: "Failed", n: failed.length },
   ];
 
   return (
@@ -197,14 +205,14 @@ export function WaiAlerts({ followUps = true }: { followUps?: boolean }) {
         aria-expanded={open} aria-label={`Notifications: ${total}`} title="Notifications (drag to move)"
         style={{ right: pos.r, bottom: pos.b, touchAction: "none" }}
         className="fixed z-[45] grid h-12 w-12 cursor-grab select-none place-items-center rounded-full outline-none active:cursor-grabbing focus-visible:ring-4 focus-visible:ring-[#f79009]/40">
-        {urgent > 0 && <span className="wa-ring absolute inset-0 rounded-full bg-[#f04438]" />}
+        {urgent > 0 && total > 0 && <span className="wa-ring absolute inset-0 rounded-full bg-[#f04438]" />}
         <span className="wa-halo absolute inset-0 rounded-full bg-[conic-gradient(from_0deg,#f04438,#f79009,#12b76a,#2e90fa,#f04438)] p-[2.5px] shadow-[0_8px_20px_-8px_rgba(16,24,40,.55)]">
           <span className="block h-full w-full rounded-full bg-[#0e1714]" />
         </span>
         <span key={bump} className={`relative grid place-items-center text-white ${bump ? "wa-shake" : ""}`}><Icon name="bell" className="h-[22px] w-[22px]" /></span>
-        <span key={`n${total}`} className="wa-pop absolute -right-1 -top-1 grid h-5 min-w-5 place-items-center rounded-full bg-[#d92d20] px-1 text-[11px] font-bold text-white ring-2 ring-white">
+        {total > 0 && <span key={`n${total}`} className="wa-pop absolute -right-1 -top-1 grid h-5 min-w-5 place-items-center rounded-full bg-[#d92d20] px-1 text-[11px] font-bold text-white ring-2 ring-white">
           {total > 99 ? "99+" : total}
-        </span>
+        </span>}
       </button>
 
       {/* The panel */}
@@ -225,7 +233,7 @@ export function WaiAlerts({ followUps = true }: { followUps?: boolean }) {
               {tabs.map((t) => (
                 <button key={t.id} type="button" role="tab" aria-selected={tab === t.id} onClick={() => setTab(t.id)}
                   className={`flex h-8 flex-1 items-center justify-center gap-1.5 rounded-lg text-[12.5px] font-semibold transition ${tab === t.id ? "bg-white text-ink" : "text-white/80 hover:bg-white/10"}`}>
-                  {t.label}<span className={`rounded-full px-1.5 text-[11px] ${tab === t.id ? "bg-[#d92d20] text-white" : "bg-white/20"}`}>{t.n}</span>
+                  {t.label}<span className={`rounded-full px-1.5 text-[11px] ${tab === t.id ? (t.id === "solved" ? "bg-[#067647] text-white" : t.id === "failed" ? "bg-[#667085] text-white" : "bg-[#d92d20] text-white") : "bg-white/20"}`}>{t.n}</span>
                 </button>
               ))}
             </div>
@@ -265,7 +273,8 @@ export function WaiAlerts({ followUps = true }: { followUps?: boolean }) {
             </ul>
           ) : (
             <ul className="scroll-thin min-h-0 flex-1 divide-y divide-rule overflow-y-auto">
-              {items.map((a) => {
+              {!shownItems.length && <li className="px-4 py-8 text-center text-[12.5px] text-ink-faint">{tab === "solved" ? "Nothing solved in the last few days." : tab === "failed" ? "No failed parcels." : "All clear. Nothing open right now."}</li>}
+              {shownItems.map((a) => {
                 const L = LOOK[a.kind];
                 return (
                   <li key={a.key} className="px-4 py-3">
@@ -273,7 +282,9 @@ export function WaiAlerts({ followUps = true }: { followUps?: boolean }) {
                       <span className="relative h-2.5 w-2.5 shrink-0 rounded-full" style={{ background: L.dot }}>
                         {(a.kind === "complaint" || a.kind === "no_reply") && <span className="wa-ring absolute inset-0 rounded-full" style={{ background: L.dot }} />}
                       </span>
-                      <span className={`rounded-full px-2 py-0.5 text-[11px] font-semibold ${L.chip}`}>{L.label}</span>
+                      {a.state === "solved" ? <span className="rounded-full bg-[#ecfdf3] px-2 py-0.5 text-[11px] font-semibold text-[#067647]">Delivered · Solved</span>
+                        : a.state === "failed" ? <span className="rounded-full bg-[#f2f4f7] px-2 py-0.5 text-[11px] font-semibold text-[#344054]">RTO · Failed</span>
+                        : <span className={`rounded-full px-2 py-0.5 text-[11px] font-semibold ${L.chip}`}>{L.label}</span>}
                       {a.late && <span className="rounded-full bg-[#d92d20] px-2 py-0.5 text-[10.5px] font-bold text-white">LATE</span>}
                       <span className="ml-auto shrink-0 text-[11px] text-ink-faint">{ago(a.at)}</span>
                     </div>
@@ -354,7 +365,7 @@ export function WaiAlerts({ followUps = true }: { followUps?: boolean }) {
                   </li>
                 );
               })}
-              {items[0] && <li><Link to={items[0].link} onClick={() => setOpen(false)} className="block px-4 py-2.5 text-center text-[12.5px] font-semibold text-pine hover:bg-paper">Open Parcel alerts</Link></li>}
+              {tab === "delivery" && openItems[0] && <li><Link to={openItems[0].link} onClick={() => setOpen(false)} className="block px-4 py-2.5 text-center text-[12.5px] font-semibold text-pine hover:bg-paper">Open Parcel alerts</Link></li>}
             </ul>
           )}
         </div>
