@@ -249,8 +249,23 @@ async function pullShiprocketChanges() {
 }
 
 declare global { var __autoShip: NodeJS.Timeout | undefined; }
+/** One-time (21 Dec 2026): the owner takes today and tomorrow off, so Fusion Prime (and A One Market, which ships on
+ *  its rule) and Zavli don't book until 23 Dec. Applied only to a rule that never had a pause, so a Resume stays. */
+async function breakDec21() {
+  if (new Date(Date.now() + 5.5 * 3600_000).toISOString().slice(0, 10) >= "2026-12-23") return;
+  for (const id of [8, 3]) {
+    const [s] = await db.select().from(stores).where(eq(stores.id, id)).limit(1);
+    if (!s) continue;
+    const rule = shipRuleOf(s);
+    if (rule.pausedUntil !== undefined) continue;
+    await db.update(stores).set({ shipRule: { ...rule, pausedUntil: "2026-12-23" } }).where(eq(stores.id, id));
+    console.log(`[auto-ship] ${s.name}: shipping paused until 23 Dec (owner's break)`);
+  }
+}
+
 export function startAutoShip() {
   if (globalThis.__autoShip || !process.env.DATABASE_URL) return;
+  void breakDec21().catch((e) => console.error("[auto-ship] break", e));
   globalThis.__autoShip = setInterval(() => {
     void runAutoShip().catch((e) => console.error("[auto-ship]", e));
     // New orders reach the calling team even when nobody has the page open

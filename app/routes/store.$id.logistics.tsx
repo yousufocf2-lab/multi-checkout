@@ -124,9 +124,18 @@ export async function action({ request, params }: ActionFunctionArgs) {
     return json<R>({ ok: `Synced. ${r.linked} new shipment${r.linked === 1 ? "" : "s"} found, ${r.updated} status update${r.updated === 1 ? "" : "s"}.`, error: null });
   }
   if (intent === "shipRule") {
-    const rule = cleanShipRule({ mode: String(fd.get("mode")) as ShipRule["mode"], by: String(fd.get("by")) as ShipRule["by"], prepaidNow: fd.get("prepaidNow") === "on", at: fd.get("when") === "at" ? String(fd.get("at") ?? "") : null });
+    const rule = cleanShipRule({ mode: String(fd.get("mode")) as ShipRule["mode"], by: String(fd.get("by")) as ShipRule["by"], prepaidNow: fd.get("prepaidNow") === "on", at: fd.get("when") === "at" ? String(fd.get("at") ?? "") : null, pausedUntil: shipRuleOf(store).pausedUntil ?? null });
     await db.update(stores).set({ shipRule: rule, autoShip: rule.mode !== "off" }).where(eq(stores.id, store.id));
     return json<R>({ ok: "Shipping rules saved.", error: null });
+  }
+  if (intent === "pause" || intent === "resume") {
+    const until = String(fd.get("until") ?? "");
+    const today = new Date(Date.now() + 5.5 * 3600_000).toISOString().slice(0, 10);
+    if (intent === "pause" && until !== "manual" && !(/^\d{4}-\d{2}-\d{2}$/.test(until) && until > today)) return json<R>({ ok: null, error: "Pick the day shipping should start again (after today), or pause until you resume." });
+    const rule = cleanShipRule({ ...shipRuleOf(store), pausedUntil: intent === "pause" ? until : null });
+    await db.update(stores).set({ shipRule: rule }).where(eq(stores.id, store.id));
+    console.log(`[auto-ship] ${store.name}: shipping ${intent === "pause" ? `paused until ${until}` : "resumed"}`);
+    return json<R>({ ok: intent === "pause" ? "Shipping paused. Orders keep coming in and wait; they all go to the courier when it starts again." : "Shipping started again. Every order that waited goes to the courier in the next few minutes.", error: null });
   }
   if (intent === "arrange") {
     let order: number[] = [], patch: Record<number, { name?: string; autoShip?: boolean }> = {};
@@ -1065,6 +1074,7 @@ function ShipRules({ d }: { d: D }) {
   const base = storePath(d.storeId);
   return (
     <section>
+      <ShipPause rule={d.rule} />
       <p className="text-[12.5px] text-ink-soft">When orders are booked with your courier on their own.</p>
       <Form method="post" className="mt-4 space-y-4">
         <input type="hidden" name="intent" value="shipRule" />
@@ -1114,6 +1124,37 @@ function ShipRules({ d }: { d: D }) {
   );
 }
 
+
+/** Take a break from shipping: orders wait (nothing is lost) and all go out when it starts again. */
+function ShipPause({ rule }: { rule: ShipRule }) {
+  const today = new Date(Date.now() + 5.5 * 3600_000).toISOString().slice(0, 10);
+  const paused = !!rule.pausedUntil && (rule.pausedUntil === "manual" || rule.pausedUntil > today);
+  const [until, setUntil] = useState(() => new Date(Date.now() + 5.5 * 3600_000 + 2 * 86400_000).toISOString().slice(0, 10));
+  const [manual, setManual] = useState(false);
+  const day = (s: string) => new Date(`${s}T00:00:00+05:30`).toLocaleDateString("en-IN", { weekday: "short", day: "numeric", month: "short", timeZone: "Asia/Kolkata" });
+  if (paused) return (
+    <Form method="post" className="mb-5 flex flex-wrap items-center justify-between gap-3 rounded-xl bg-[#fff6e5] px-4 py-3 shadow-[inset_0_0_0_1px_#f1d9a6]">
+      <input type="hidden" name="intent" value="resume" />
+      <p className="text-[13px]"><b className="font-semibold">Shipping is paused</b>{rule.pausedUntil === "manual" ? " until you resume it." : <> until {day(rule.pausedUntil!)} (starts again on its own that morning).</>}
+        <span className="block text-[12px] text-ink-soft">New orders still come in and get confirmed. Nothing goes to the courier until then; then every order that waited is booked.</span></p>
+      <SubmitButton intent="resume" className="btn-primary btn h-8" busyText="Starting">Resume shipping now</SubmitButton>
+    </Form>
+  );
+  return (
+    <Form method="post" className="mb-5 rounded-xl p-3.5 shadow-[inset_0_0_0_1px_#e3e3e3]">
+      <input type="hidden" name="intent" value="pause" />
+      <input type="hidden" name="until" value={manual ? "manual" : until} />
+      <p className="text-[13px] font-semibold">Take a break from shipping</p>
+      <p className="mt-0.5 text-[12px] text-ink-soft">Orders keep coming in and wait. When shipping starts again, all of them go to the courier.</p>
+      <div className="mt-2.5 flex flex-wrap items-center gap-3 text-[12.5px]">
+        <label className="flex cursor-pointer items-center gap-2"><input type="radio" checked={!manual} onChange={() => setManual(false)} className="h-3.5 w-3.5 accent-[#0B5D4B]" />Start again on
+          <input type="date" value={until} min={new Date(Date.now() + 5.5 * 3600_000 + 86400_000).toISOString().slice(0, 10)} onChange={(e) => { setUntil(e.target.value); setManual(false); }} className="input h-8 w-40 text-[12.5px]" /></label>
+        <label className="flex cursor-pointer items-center gap-2"><input type="radio" checked={manual} onChange={() => setManual(true)} className="h-3.5 w-3.5 accent-[#0B5D4B]" />Until I resume</label>
+        <SubmitButton intent="pause" className="btn h-8" busyText="Pausing">Pause shipping</SubmitButton>
+      </div>
+    </Form>
+  );
+}
 
 /** Lost by the courier / stolen in RTO: shown first, until the courier pays (or rejects) the claim. */
 function LostParcels({ d }: { d: { lost: { id: number; orderId: string; kind: "lost" | "stolen"; status: LostClaimStatus; value: number | null; amount: number | null; receivedOn: string | null; note: string | null; by: string | null; since: string; name: string; awb: string | null; courier: string | null; total: number; customer: string; city: string; raw: string | null }[] } }) {

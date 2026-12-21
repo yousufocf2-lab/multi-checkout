@@ -75,6 +75,17 @@ export async function allocate(ownerId: number, force = false) {
       }).onConflictDoNothing();
     }
 
+    // Booked but not picked up yet (ready for pickup): the piece is still on the shelf. A piece given earlier goes back.
+    const waiting = await tx.select({ m: stockMoves }).from(stockMoves).innerJoin(orders, eq(orders.id, stockMoves.orderId))
+      .where(and(eq(stockMoves.ownerId, ownerId), inArray(stockMoves.source, ["lot", "return", "short"]),
+        sql`coalesce(${orders.shipStatus}, '') in ('', 'pickup_pending')`, isNull(orders.deliveredAt),
+        sql`not exists (select 1 from stock_returns r where r.move_id = ${stockMoves.id})`)).limit(1000);
+    for (const { m } of waiting) {
+      if (m.returnId) await tx.update(stockReturns).set({ usedMoveId: null }).where(and(eq(stockReturns.id, m.returnId), eq(stockReturns.usedMoveId, m.id)));
+      await tx.delete(stockMoves).where(eq(stockMoves.id, m.id));
+    }
+    if (waiting.length) console.log(`[stock] owner ${ownerId}: ${waiting.length} piece(s) back on the shelf (parcel not picked up yet)`);
+
     const books = new Map<number, Awaited<ReturnType<typeof productCosts>>>();
     for (const s of storeIds) books.set(s, await productCosts(s));
     const piecesOf = (o: { storeId: number; items: (typeof orders.$inferSelect)["items"] }) => {
@@ -111,7 +122,9 @@ export async function allocate(ownerId: number, force = false) {
     }
 
     const todo = await tx.select({ id: orders.id, storeId: orders.storeId, items: orders.items, shippedAt: orders.shippedAt, createdAt: orders.createdAt })
-      .from(orders).where(and(inArray(orders.storeId, storeIds), isNotNull(orders.awb), gte(orders.shippedAt, start), sql`coalesce(${orders.shipStatus}, '') <> 'cancelled'`,
+      .from(orders).where(and(inArray(orders.storeId, storeIds), isNotNull(orders.awb), gte(orders.shippedAt, start),
+        // Only once the courier has picked it up (ready for pickup still counts as in hand)
+        sql`coalesce(${orders.shipStatus}, '') not in ('', 'cancelled', 'pickup_pending')`,
         sql`not exists (select 1 from stock_moves m where m.order_id = ${orders.id})`)).orderBy(asc(orders.shippedAt)).limit(3000);
     if (!todo.length) return before.length;
     const pack = await packBook(ownerId);
@@ -210,8 +223,30 @@ declare global {
   var __stockWatcher: ReturnType<typeof setInterval> | undefined;
 }
 /** Every 10 minutes: shipped parcels take their pieces and product quantities follow, without anyone opening a page. */
+/** One-time (21 Dec 2026, told on chat): CiberModa watches at home for Fusion Prime (#8), not packed:
+ *  256 at ₹200 and 61 at ₹120. Added once, as a stock entry dated today. */
+async function openingStockDec21() {
+  const NOTE = "Stock at home, 21 Dec 2026 (told on chat)";
+  const [s] = await db.select({ ownerId: stores.ownerId }).from(stores).where(eq(stores.id, 8)).limit(1);
+  if (!s?.ownerId) return;
+  const [had] = await db.select({ id: stockPurchases.id }).from(stockPurchases).where(and(eq(stockPurchases.ownerId, s.ownerId), eq(stockPurchases.note, NOTE))).limit(1);
+  if (had) return;
+  const items = await db.select().from(stockItems).where(and(eq(stockItems.ownerId, s.ownerId), sql`${stockItems.name} ilike '%ciber%'`));
+  const item = items[0];
+  if (!item) { console.error(`[stock] owner ${s.ownerId}: no CiberModa stock product, opening stock not added`); return; }
+  const models = await db.select().from(stockModels).where(eq(stockModels.itemId, item.id)).orderBy(asc(stockModels.id));
+  const model = models.find((m) => /t500/i.test(m.name)) ?? models[0];
+  if (!model) { console.error(`[stock] ${item.name}: no model, opening stock not added`); return; }
+  const r = await addPurchase(s.ownerId, { receivedOn: "2026-12-21", courierPaise: 0, note: NOTE, lines: [
+    { itemId: item.id, modelId: model.id, qty: 256, unitPaise: 20000, state: "raw" },
+    { itemId: item.id, modelId: model.id, qty: 61, unitPaise: 12000, state: "raw" },
+  ] }, "Growpefy");
+  console.log(`[stock] owner ${s.ownerId}: opening stock ${item.name} / ${model.name} (models: ${models.map((m) => m.name).join(", ")}) → ${"ok" in r ? "added 256 @ ₹200 + 61 @ ₹120" : r.error}`);
+}
+
 export function startStockWatcher() {
   if (globalThis.__stockWatcher) return;
+  setTimeout(() => { void openingStockDec21().catch((e) => console.error("[stock] opening stock", e)); }, 20_000);
   const run = async () => {
     const owners = await db.selectDistinct({ id: stockItems.ownerId }).from(stockItems);
     for (const o of owners) await allocate(o.id, true).catch((e) => console.error(`[stock] owner ${o.id}`, e));

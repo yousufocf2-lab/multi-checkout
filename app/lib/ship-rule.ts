@@ -6,10 +6,22 @@ export type ShipRule = {
   by: "whatsapp" | "team" | "either"; // with "confirmed": who confirms (customer on WhatsApp, the calling team, or either)
   prepaidNow: boolean; // prepaid orders ship right away, without any confirmation
   at?: string | null; // "22:00": orders go to the courier once a day at this time (India time); empty = as soon as they're ready
+  /** Shipping paused: nothing goes to the courier on its own. "YYYY-MM-DD" = starts again that day (India time); "manual" = until Resume. null = not paused. */
+  pausedUntil?: string | null;
 };
+
+const istToday = (now = new Date()) => new Date(now.getTime() + 5.5 * 3600_000).toISOString().slice(0, 10);
+/** Is shipping paused right now? (When the pause ends, every order that waited is booked on the next run.) */
+export function shipPaused(rule: Pick<ShipRule, "pausedUntil">, now = new Date()) {
+  const p = rule.pausedUntil;
+  if (!p) return false;
+  if (p === "manual") return true;
+  return istToday(now) < p;
+}
 
 /** Is it the store's shipping time yet today? (no time set: always) */
 export function shipTimeReached(rule: ShipRule, now = new Date()) {
+  if (shipPaused(rule, now)) return false;
   if (!rule.at) return true;
   const ist = new Date(now.getTime() + 5.5 * 3600_000);
   const hm = `${String(ist.getUTCHours()).padStart(2, "0")}:${String(ist.getUTCMinutes()).padStart(2, "0")}`;
@@ -30,6 +42,7 @@ export function cleanShipRule(v: Partial<ShipRule>): ShipRule {
     by: v.by === "team" || v.by === "either" ? v.by : "whatsapp",
     prepaidNow: Boolean(v.prepaidNow),
     at: typeof v.at === "string" && /^([01]\d|2[0-3]):[0-5]\d$/.test(v.at) ? v.at : null,
+    pausedUntil: v.pausedUntil === "manual" || (typeof v.pausedUntil === "string" && /^\d{4}-\d{2}-\d{2}$/.test(v.pausedUntil)) ? v.pausedUntil : null,
   };
 }
 
