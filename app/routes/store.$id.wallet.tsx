@@ -227,7 +227,7 @@ export default function WalletPage() {
       {d.wallet.status === "suspended" && <Notice tone="error">This wallet is suspended by Growpefy. Only OTP and order confirmation messages go out.</Notice>}
       {d.wallet.state === "locked" && (
         <Notice tone="error">
-          Your balance is below the allowed limit of {rupees(-d.wallet.negativeLimit, 0)}. Checkout keeps working, but promotional and tracking messages are paused. Add money to unlock everything.
+          Your balance is below {rupees(-d.wallet.negativeLimit, 0)}. Everything keeps working (OTP, WhatsApp, Wai, shipping). Please add money to clear the balance.
         </Notice>
       )}
 
