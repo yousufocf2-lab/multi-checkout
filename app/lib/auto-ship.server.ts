@@ -266,6 +266,7 @@ async function breakDec21() {
 export function startAutoShip() {
   if (globalThis.__autoShip || !process.env.DATABASE_URL) return;
   void breakDec21().catch((e) => console.error("[auto-ship] break", e));
+  void import("./stand-in.server").then((m) => m.startStandInWatcher());
   globalThis.__autoShip = setInterval(() => {
     void runAutoShip().catch((e) => console.error("[auto-ship]", e));
     // New orders reach the calling team even when nobody has the page open

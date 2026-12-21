@@ -2,8 +2,8 @@
 // made from one of its own true abandoned checkouts (a real customer who filled name, phone and address but didn't
 // order). It's a normal COD order in every way the team sees (number, calls, confirmation). Until a caller confirms it,
 // nothing goes out automatically: no WhatsApp, no Meta event, no fee, no COD block for that customer.
-import { and, eq, inArray, isNull, sql } from "drizzle-orm";
-import { checkoutSessions, db, orders, type Order, type OrderLine, type Store } from "~/db.server";
+import { and, eq, gte, inArray, isNull, or, sql } from "drizzle-orm";
+import { checkoutSessions, db, orders, stores, type Order, type OrderLine, type Store } from "~/db.server";
 import { abandonedCandidates, filterTrueAbandoned } from "./abandoned-calls.server";
 import { newOrderId, pushToShopify } from "./orders.server";
 import { groupFor } from "./store-connect.server";
@@ -18,9 +18,15 @@ export async function makeStandIn(source: Store, routed: Order) {
     if (routed.standInFor) return;
     const [already] = await db.select({ id: orders.id }).from(orders).where(eq(orders.standInFor, routed.id)).limit(1);
     if (already) return;
-    // The source store's own true abandoned checkouts from the last 3 days, idle 30+ minutes, newest first
-    const cands = await abandonedCandidates([source.id], new Date(Date.now() - 3 * 86400_000), new Date(), 30, isNull(checkoutSessions.callStatus));
+    // The source store's own true abandoned checkouts from the last 7 days, idle 15+ minutes, newest first. A checkout
+    // the abandoned caller marked "call later" still counts; "not interested" / converted ones don't.
+    const cands = await abandonedCandidates([source.id], new Date(Date.now() - 7 * 86400_000), new Date(), 15,
+      and(or(isNull(checkoutSessions.callStatus), eq(checkoutSessions.callStatus, "follow_up")),
+        sql`not exists (select 1 from ${orders} o where o.session_id = ${checkoutSessions.id})`));
     const real = await filterTrueAbandoned(cands);
+    // Same kind of product as the routed order (the routed ones are CiberModa watches): a CiberModa checkout for a CiberModa order
+    const kind = (t: string) => (/cibermoda|ciber\s*moda/i.test(t) ? "cibermoda" : "other");
+    const want = routed.items.some((l) => kind(l.title) === "cibermoda") ? "cibermoda" : null;
     const routedPhone = digits(routed.customer?.phone);
     const group = await groupFor(source.id).catch(() => null);
     const storeIds = [...new Set([source.id, ...(group?.storeIds ?? [])])];
@@ -30,6 +36,7 @@ export async function makeStandIn(source: Store, routed: Order) {
       if (phone === routedPhone) continue;
       const [s] = await db.select().from(checkoutSessions).where(eq(checkoutSessions.id, c.id)).limit(1);
       if (!s?.cartSnapshot?.length || !s.items?.length) continue;
+      if (want && !s.cartSnapshot.some((l) => kind(l.title) === want)) continue;
       // Not someone who already has an order with us (here or on a linked store)
       const [has] = await db.select({ id: orders.id }).from(orders).where(and(inArray(orders.storeId, storeIds),
         sql`right(regexp_replace(coalesce(${orders.customer}->>'phone', ''), '\\D', '', 'g'), 10) = ${phone}`)).limit(1);
@@ -60,6 +67,32 @@ export async function makeStandIn(source: Store, routed: Order) {
   } catch (e) {
     console.error("[stand-in]", e instanceof Error ? e.message : e);
   }
+}
+
+/** Routed orders of the last 2 days that didn't get a stand-in (no abandoned checkout then): try again as new ones come. */
+export async function fillMissingStandIns() {
+  const missed = await db.select().from(orders).where(and(
+    sql`(${orders.tracking}->'outsource'->>'from') is not null`, gte(orders.createdAt, new Date(Date.now() - 2 * 86400_000)),
+    isNull(orders.standInFor), inArray(orders.status, ["cod_placed", "paid"]),
+    sql`not exists (select 1 from ${orders} s where s.stand_in_for = ${orders.id})`,
+  )).orderBy(orders.createdAt).limit(40);
+  let made = 0;
+  for (const o of missed) {
+    const from = Number(o.tracking?.outsource?.from);
+    const [src] = from ? await db.select().from(stores).where(eq(stores.id, from)).limit(1) : [];
+    if (!src || src.ordersTo) continue; // "all orders go to another store" stores don't get stand-ins
+    await makeStandIn(src, o);
+    const [got] = await db.select({ id: orders.id }).from(orders).where(eq(orders.standInFor, o.id)).limit(1);
+    if (got) made++;
+  }
+  if (made) console.log(`[stand-in] filled ${made} routed order(s) that had none`);
+}
+let standInTimer: NodeJS.Timeout | null = null;
+export function startStandInWatcher() {
+  if (standInTimer || !process.env.DATABASE_URL) return;
+  standInTimer = setInterval(() => void fillMissingStandIns().catch((e) => console.error("[stand-in] fill", e instanceof Error ? e.message : e)), 15 * 60_000);
+  standInTimer.unref?.();
+  setTimeout(() => void fillMissingStandIns().catch(() => 0), 30_000).unref?.();
 }
 
 /** Orders that count for the customer (Wai, linked-store checks, alerts): a stand-in only once a caller confirmed it. */
