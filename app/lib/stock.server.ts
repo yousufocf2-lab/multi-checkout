@@ -244,8 +244,51 @@ async function openingStockDec21() {
   console.log(`[stock] owner ${s.ownerId}: opening stock ${item.name} / ${model.name} (models: ${models.map((m) => m.name).join(", ")}) → ${"ok" in r ? "added 256 @ ₹200 + 61 @ ₹120" : r.error}`);
 }
 
+/** One-time (21 Dec 2026, told on chat): the packing bought on 16–17 Dec, as the owner gave it (incl. GST), with how many
+ *  orders each lot covers. Fusion ₹13,532 · Zavli ₹6,747 (Zavli also had 100 printed boxes from before, so 400 boxes). */
+async function fixPackingDec17() {
+  const plan: Record<number, { transport: number; lines: { key: PackKey | "other"; name: string; qty: number; perUnit: number; cost: number; parcels: number; box?: boolean }[] }> = {
+    20: { transport: 109000, lines: [
+      { key: "meesho_panni", name: "Meesho panni", qty: 300, perUnit: 1, cost: 67614, parcels: 400 },
+      { key: "label", name: "Labels (roll of 400)", qty: 5, perUnit: 400, cost: 100300, parcels: 2000 },
+      { key: "other", name: "Self adhesive tape", qty: 1, perUnit: 1, cost: 56286, parcels: 2000 },
+      { key: "inner_box", name: "Printed inner box", qty: 850, perUnit: 1, cost: 1020000, parcels: 3400, box: true },
+    ] },
+    2: { transport: 50500, lines: [
+      { key: "meesho_panni", name: "Meesho panni", qty: 300, perUnit: 1, cost: 67614, parcels: 300 },
+      { key: "label", name: "Labels (roll of 400)", qty: 5, perUnit: 400, cost: 100300, parcels: 2000 },
+      { key: "other", name: "Self adhesive tape", qty: 1, perUnit: 1, cost: 56286, parcels: 2000 },
+      { key: "inner_box", name: "Printed inner box (300 new + 100 from before)", qty: 400, perUnit: 1, cost: 400000, parcels: 1600, box: true },
+    ] },
+  };
+  for (const [oid, pl] of Object.entries(plan)) {
+    const ownerId = Number(oid);
+    const ps = await db.select().from(stockPurchases).where(and(eq(stockPurchases.ownerId, ownerId), eq(stockPurchases.receivedOn, "2026-12-17"))).orderBy(asc(stockPurchases.id));
+    if (!ps.length) continue;
+    const ids = ps.map((x) => x.id);
+    const cur = await db.select().from(stockPackBuys).where(inArray(stockPackBuys.purchaseId, ids));
+    if (cur.some((b) => b.parcels != null)) continue; // done already
+    const bill = ps.find((x) => x.invoiceNo) ?? ps[0];
+    const boxP = ps.find((x) => x.id !== bill.id && cur.some((b) => b.purchaseId === x.id && b.key === "inner_box")) ?? bill;
+    const total = pl.lines.reduce((a, l) => a + l.cost, 0);
+    let given = 0;
+    const rows = pl.lines.map((l, i) => {
+      const t = i === pl.lines.length - 1 ? pl.transport - given : Math.round((pl.transport * l.cost) / total);
+      given += t;
+      return { purchaseId: l.box ? boxP.id : bill.id, ownerId, key: l.key, name: l.name, qty: l.qty, perUnit: l.perUnit, costPaise: l.cost, transportPaise: t, parcels: l.parcels };
+    });
+    await db.transaction(async (tx) => {
+      await tx.delete(stockPackBuys).where(inArray(stockPackBuys.purchaseId, ids));
+      await tx.insert(stockPackBuys).values(rows);
+      for (const p of ps) await tx.update(stockPurchases).set({ courierPaise: rows.filter((r) => r.purchaseId === p.id).reduce((a, r) => a + r.transportPaise, 0) }).where(eq(stockPurchases.id, p.id));
+    });
+    console.log(`[stock] owner ${ownerId}: packing of 17 Dec set as told (₹${(total + pl.transport) / 100})`);
+  }
+}
+
 export function startStockWatcher() {
   if (globalThis.__stockWatcher) return;
+  setTimeout(() => { void fixPackingDec17().catch((e) => console.error("[stock] packing fix", e)); }, 25_000);
   setTimeout(() => { void openingStockDec21().catch((e) => console.error("[stock] opening stock", e)); }, 20_000);
   const run = async () => {
     const owners = await db.selectDistinct({ id: stockItems.ownerId }).from(stockItems);
@@ -552,7 +595,8 @@ export async function stockAlerts(ownerId: number) {
   }
   for (const m of page.pack.runway) {
     if (m.left <= 0) out.push({ text: `${m.label}: finished by the count (buy more)`, tone: "bad" });
-    else if (m.daysLeft != null && m.daysLeft <= 7) out.push({ text: `${m.label}: about ${m.left} left, ~${m.daysLeft} day${m.daysLeft === 1 ? "" : "s"}`, tone: m.daysLeft <= 3 ? "bad" : "warn" });
+    else if ((m.daysLeft != null && m.daysLeft <= 7) || m.left <= Math.max(30, m.bought * 0.15))
+      out.push({ text: `${m.label}: only ${m.left} order${m.left === 1 ? "" : "s"} left${m.daysLeft != null ? `, ~${m.daysLeft} day${m.daysLeft === 1 ? "" : "s"}` : ""} (order more)`, tone: (m.daysLeft != null && m.daysLeft <= 3) || m.left <= Math.max(15, m.bought * 0.05) ? "bad" : "warn" });
   }
   return out;
 }
@@ -581,7 +625,8 @@ export async function stockPage(ownerId: number) {
     db.select().from(stockPackBuys).where(eq(stockPackBuys.ownerId, ownerId)),
     itemRunway(ownerId),
   ]);
-  const runway: PackRunway[] = await packRunway(ownerId, pack).catch((e) => { console.error("[stock] runway", e); return []; });
+  const ledgerNow = await packLedger(ownerId).catch((e) => { console.error("[stock] pack ledger", e); return null; });
+  const runway: PackRunway[] = ledgerNow?.runway ?? [];
   const usedOf = new Map(used.map((u) => [u.lot, u.n]));
   const today = istDay(new Date());
   const modelName = new Map(models.map(({ m }) => [m.id, m.name]));
@@ -646,7 +691,7 @@ export async function stockPage(ownerId: number) {
       rates: PACK_KEYS.map((k) => ({ ...k, now: pack.rate(k.key, today), history: pack.rates.filter((r) => r.key === k.key).map((r) => ({ paise: r.paise, from: r.fromDate })).reverse() })),
       newCost: { box: pack.sum(NEW_PACK.box, today), panni: pack.sum(NEW_PACK.panni, today) },
       runway,
-      periods: await packPeriods(ownerId).catch(() => [] as PackPeriod[]),
+      ledger: ledgerNow?.rows ?? [],
       repack: {
         box_ok: pack.sum(["label"], today), box_outer: pack.sum(["outer_box", "label"], today),
         panni_ok: pack.sum(["meesho_panni", "label"], today), panni_inner: pack.sum(["outer_box", "label"], today),
@@ -665,24 +710,72 @@ export async function linkableProducts(ownerId: number) {
   return rows.map((r) => ({ ...r, store: name.get(r.storeId) ?? "" }));
 }
 
-// ---------- packing spend, spread per order ----------
-export type PackPeriod = { from: string; to: string | null; spend: number; orders: number; perOrder: number };
-/** Packing is costed by purchase: everything bought on a day (labels, panni, boxes, tape…, this account's share, before
- *  GST) is shared equally by the parcels sent from that day until the next packing purchase. The running period's
- *  per-order cost comes down as more parcels go out. Before the first packing purchase the old per-piece rates stay. */
-export async function packPeriods(ownerId: number): Promise<PackPeriod[]> {
-  const buys = await db.select({ day: stockPurchases.receivedOn, spend: sql<number>`sum(${stockPackBuys.costPaise} + ${stockPackBuys.transportPaise})::int` })
-    .from(stockPackBuys).innerJoin(stockPurchases, eq(stockPurchases.id, stockPackBuys.purchaseId))
-    .where(eq(stockPackBuys.ownerId, ownerId)).groupBy(stockPurchases.receivedOn).orderBy(asc(stockPurchases.receivedOn));
-  const out: PackPeriod[] = [];
-  for (let i = 0; i < buys.length; i++) {
-    const from = buys[i].day, to = buys[i + 1]?.day ?? null;
-    const [c] = await db.select({ n: sql<number>`count(distinct ${stockMoves.orderId})::int` }).from(stockMoves).where(and(
-      eq(stockMoves.ownerId, ownerId), sql`${stockMoves.source} not in ('skip', 'legacy')`,
-      gte(stockMoves.at, new Date(`${from}T00:00:00+05:30`)), to ? lt(stockMoves.at, new Date(`${to}T00:00:00+05:30`)) : undefined,
-    ));
-    const orders = c?.n ?? 0;
-    out.push({ from, to, spend: buys[i].spend, orders, perOrder: orders ? Math.round(buys[i].spend / orders) : buys[i].spend });
+// ---------- packing, order by order ----------
+export type PackLedgerRow = { id: number; key: string; label: string; on: string; covers: number; used: number; left: number; perOrder: number; spend: number };
+/** Packing material is charged order by order: each lot (cost incl. GST + its transport share) ÷ the orders it covers
+ *  (labels: one per parcel; 300 panni may cover 400 orders with RTO re-use; 850 printed boxes 3,400 orders). Parcels
+ *  take the oldest lot of each material first, from the day it came; when a lot is used up the next takes over, and a
+ *  material with no lot left costs nothing (and alerts). */
+export async function packLedger(ownerId: number) {
+  const buys = await db.select({ b: stockPackBuys, on: stockPurchases.receivedOn }).from(stockPackBuys)
+    .innerJoin(stockPurchases, eq(stockPurchases.id, stockPackBuys.purchaseId)).where(eq(stockPackBuys.ownerId, ownerId))
+    .orderBy(asc(stockPurchases.receivedOn), asc(stockPackBuys.id));
+  const perOrder = new Map<string, number>();
+  if (!buys.length) return { rows: [] as PackLedgerRow[], perOrder, runway: [] as PackRunway[] };
+  const first = buys[0].on;
+  const parcels = await db.select({ o: stockMoves.orderId, at: sql<string>`min(${stockMoves.at})` }).from(stockMoves)
+    .where(and(eq(stockMoves.ownerId, ownerId), sql`${stockMoves.source} not in ('skip', 'legacy')`, gte(stockMoves.at, new Date(`${first}T00:00:00+05:30`))))
+    .groupBy(stockMoves.orderId).orderBy(sql`min(${stockMoves.at})`);
+  const groups = new Map<string, typeof buys>();
+  for (const x of buys) { const g = x.b.key === "other" ? `other:${x.b.name.toLowerCase()}` : x.b.key; groups.set(g, [...(groups.get(g) ?? []), x]); }
+  const rows: PackLedgerRow[] = [];
+  const today = istDay(new Date());
+  const recent = istDay(new Date(Date.now() - DAYS_SEEN * 86400_000));
+  const runway: PackRunway[] = [];
+  for (const [g, list] of groups) {
+    const lots = list.map((x) => {
+      const covers = Math.max(1, x.b.parcels ?? x.b.qty * x.b.perUnit);
+      const spend = x.b.costPaise + x.b.transportPaise;
+      return { x, covers, spend, rate: spend / covers, used: 0 };
+    });
+    let i = 0, recentUse = 0;
+    for (const p of parcels) {
+      const day = istDay(new Date(p.at));
+      while (i < lots.length && lots[i].used >= lots[i].covers) i++;
+      if (i >= lots.length) break;
+      if (lots[i].x.on > day) continue; // that lot hadn't come yet
+      lots[i].used++;
+      perOrder.set(p.o, (perOrder.get(p.o) ?? 0) + lots[i].rate);
+      if (day > recent) recentUse++;
+    }
+    for (const l of lots) rows.push({ id: l.x.b.id, key: g, label: l.x.b.name, on: l.x.on, covers: l.covers, used: l.used, left: l.covers - l.used, perOrder: Math.round(l.rate), spend: l.spend });
+    const label = PACK_KEYS.find((k) => k.key === list[0].b.key)?.label ?? list[0].b.name;
+    const covers = lots.reduce((a, l) => a + l.covers, 0), used = lots.reduce((a, l) => a + l.used, 0);
+    const perDay = recentUse / DAYS_SEEN;
+    if (list[0].b.key !== "other") runway.push({ key: list[0].b.key as PackKey, label, bought: covers, used, left: covers - used, perDay: Math.round(perDay * 10) / 10, daysLeft: perDay > 0 ? Math.floor(Math.max(0, covers - used) / perDay) : null, since: list[0].on });
+  }
+  void today;
+  return { rows, perOrder, runway };
+}
+
+/** Packing paid before the stock book (one amount for a month), shared by that month's parcels. */
+const PACK_LUMPS: { ownerId: number; month: string; paise: number }[] = [{ ownerId: 20, month: "2026-11", paise: 95600 }];
+async function packLumps(ownerId: number, orderIds: string[]) {
+  const out = new Map<string, number>();
+  for (const l of PACK_LUMPS.filter((x) => x.ownerId === ownerId)) {
+    const own = (await db.select({ id: stores.id }).from(stores).where(eq(stores.ownerId, ownerId))).map((x) => x.id);
+    const { servedIds } = await import("./served.server");
+    const served = (await Promise.all(own.map((id) => servedIds(id).catch(() => [id])))).flat();
+    const ids = [...new Set([...own, ...served])];
+    if (!ids.length) continue;
+    const from = new Date(`${l.month}-01T00:00:00+05:30`);
+    const [y, m] = l.month.split("-").map(Number);
+    const to = new Date(`${m === 12 ? y + 1 : y}-${String(m === 12 ? 1 : m + 1).padStart(2, "0")}-01T00:00:00+05:30`);
+    const list = await db.select({ id: orders.id }).from(orders).where(and(inArray(orders.storeId, ids), isNotNull(orders.awb), gte(orders.shippedAt, from), lt(orders.shippedAt, to), sql`coalesce(${orders.shipStatus}, '') <> 'cancelled'`));
+    if (!list.length) continue;
+    const each = l.paise / list.length;
+    const want = new Set(orderIds);
+    for (const o of list) if (want.has(o.id)) out.set(o.id, (out.get(o.id) ?? 0) + each);
   }
   return out;
 }
@@ -691,9 +784,10 @@ export async function packPeriods(ownerId: number): Promise<PackPeriod[]> {
 /** Per order: product cost of its pieces (null if any piece had no stock) and their packing; plus losses in a range. */
 export async function stockCostsFor(storeId: number, ownerId: number | null, orderIds: string[], from: Date, to: Date) {
   const per = new Map<string, { product: number | null; pack: number }>();
-  if (!ownerId) return { per, loss: 0, lossPieces: 0 };
+  if (!ownerId) return { per, loss: 0, lossPieces: 0, packTracked: false, lumps: new Map<string, number>() };
   await allocate(ownerId).catch(() => 0);
-  const periods = await packPeriods(ownerId).catch((e) => { console.error("[stock] pack periods", e); return [] as PackPeriod[]; });
+  const ledger = await packLedger(ownerId).catch((e) => { console.error("[stock] pack ledger", e); return null; });
+  const lumps = await packLumps(ownerId, orderIds).catch(() => new Map<string, number>());
   for (let i = 0; i < orderIds.length; i += 1000) {
     const rows = await db.select({ o: stockMoves.orderId, p: stockMoves.productPaise, k: stockMoves.packPaise, s: stockMoves.source, at: stockMoves.at })
       .from(stockMoves).where(and(inArray(stockMoves.orderId, orderIds.slice(i, i + 1000)), sql`${stockMoves.source} not in ('skip', 'legacy')`));
@@ -701,15 +795,13 @@ export async function stockCostsFor(storeId: number, ownerId: number | null, ord
     for (const r of rows) {
       const x = per.get(r.o) ?? { product: 0, pack: 0 };
       x.product = x.product == null || r.p == null ? null : x.product + r.p;
-      // Packing: the period's spend shared per parcel (once per order); before any packing purchase, the old rates
-      const day = istDay(r.at);
-      const pd = [...periods].reverse().find((q) => q.from <= day && (!q.to || day < q.to));
-      if (!pd) x.pack += r.k;
-      else if (!seen.has(r.o)) { x.pack += pd.perOrder; seen.add(r.o); }
+      // Packing: charged order by order from the packing lots (see packLedger), once per order
+      if (!seen.has(r.o)) { x.pack += ledger ? ledger.perOrder.get(r.o) ?? 0 : r.k; seen.add(r.o); }
       per.set(r.o, x);
     }
   }
   const [l] = await db.select({ v: sql<number>`coalesce(sum(${stockReturns.productPaise}), 0)::int`, n: sql<number>`count(*)::int` }).from(stockReturns)
     .where(and(eq(stockReturns.storeId, storeId), inArray(stockReturns.condition, ["stolen", "product_damaged"]), gte(stockReturns.receivedAt, from), lt(stockReturns.receivedAt, to)));
-  return { per, loss: l?.v ?? 0, lossPieces: l?.n ?? 0 };
+  // Owners whose packing is in the stock book: orders without stock moves pay only a stated lump (else nothing)
+  return { per, loss: l?.v ?? 0, lossPieces: l?.n ?? 0, packTracked: !!ledger?.rows.length, lumps };
 }

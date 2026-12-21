@@ -2278,6 +2278,8 @@ export const stockPackBuys = pgTable("stock_pack_buys", {
   costPaise: integer("cost_paise").notNull(),
   transportPaise: integer("transport_paise").notNull().default(0),
   rateId: integer("rate_id"),
+  /** Orders this lot of material covers (300 panni can last 400 orders when RTO packs are reused). Empty = one per piece. */
+  parcels: integer("parcels"),
 }, (t) => [index("stock_pack_buys_owner_idx").on(t.ownerId)]);
 
 /** Packing material rates from a date (label ₹0.40, outer box ₹12.5 …). */

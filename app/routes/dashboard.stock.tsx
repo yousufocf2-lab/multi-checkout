@@ -536,24 +536,33 @@ function Packing({ d }: { d: D }) {
   const P = d.pack;
   return (
     <div className="space-y-4">
-      {P.periods.length > 0 && (
+      {P.ledger.length > 0 && (
         <div className="panel p-4">
           <h2 className="text-[15px] font-bold">Packing cost per order</h2>
-          <p className="text-[12.5px] text-ink-soft">Each packing purchase (labels, panni, boxes, tape…) is shared equally by every parcel sent from that day until the next packing purchase. The running one comes down as more parcels go out.</p>
-          <table className="mt-2 w-full text-[13px]">
-            <thead><tr className="text-left text-[11.5px] uppercase tracking-wide text-ink-faint"><th className="py-1.5">From</th><th className="py-1.5">Till</th><th className="py-1.5 text-right">Spent</th><th className="py-1.5 text-right">Parcels</th><th className="py-1.5 text-right">Per order</th></tr></thead>
-            <tbody className="divide-y divide-rule">
-              {[...P.periods].reverse().map((q) => (
-                <tr key={q.from}>
-                  <td className="py-1.5 font-semibold">{dayLabel(q.from)}</td>
-                  <td className="py-1.5 text-ink-soft">{q.to ? dayLabel(q.to) : "Now (running)"}</td>
-                  <td className="py-1.5 text-right">{inr(q.spend)}</td>
-                  <td className="py-1.5 text-right">{q.orders.toLocaleString("en-IN")}</td>
-                  <td className="py-1.5 text-right font-semibold">{inr(q.perOrder)}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
+          <p className="text-[12.5px] text-ink-soft">Each lot of packing (with its share of transport) is charged order by order: its cost ÷ the orders it covers. The oldest lot is used first; when it runs out the next one takes over.</p>
+          <div className="mt-2 overflow-x-auto">
+            <table className="w-full min-w-[560px] text-[13px]">
+              <thead><tr className="text-left text-[11.5px] uppercase tracking-wide text-ink-faint"><th className="py-1.5">Material</th><th className="py-1.5">Came on</th><th className="py-1.5 text-right">Cost</th><th className="py-1.5 text-right">Covers</th><th className="py-1.5 text-right">Used</th><th className="py-1.5 text-right">Left</th><th className="py-1.5 text-right">Per order</th></tr></thead>
+              <tbody className="divide-y divide-rule">
+                {P.ledger.map((q) => {
+                  const low = q.left <= Math.max(30, q.covers * 0.15);
+                  return (
+                    <tr key={q.id}>
+                      <td className="py-1.5 font-semibold">{q.label}</td>
+                      <td className="py-1.5 text-ink-soft">{dayLabel(q.on)}</td>
+                      <td className="py-1.5 text-right">{inr(q.spend)}</td>
+                      <td className="py-1.5 text-right">{q.covers.toLocaleString("en-IN")}</td>
+                      <td className="py-1.5 text-right">{q.used.toLocaleString("en-IN")}</td>
+                      <td className={`py-1.5 text-right font-semibold ${q.left <= 0 ? "text-[#b42318]" : low ? "text-[#b54708]" : ""}`}>{q.left <= 0 ? "Finished" : q.left.toLocaleString("en-IN")}</td>
+                      <td className="py-1.5 text-right font-semibold">{inr(q.perOrder)}</td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+              <tfoot><tr className="border-t border-rule"><td colSpan={6} className="py-1.5 text-right text-[12px] text-ink-soft">Per order now (all running lots)</td>
+                <td className="py-1.5 text-right font-bold">{inr([...new Map([...P.ledger].reverse().filter((q) => q.left > 0).map((q) => [q.key, q.perOrder])).values()].reduce((a, b) => a + b, 0))}</td></tr></tfoot>
+            </table>
+          </div>
         </div>
       )}
       {P.runway.length > 0 && (

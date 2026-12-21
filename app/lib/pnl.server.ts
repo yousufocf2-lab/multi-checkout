@@ -210,7 +210,7 @@ export async function pnl(store: Store, range: Range, opts: { all?: boolean; exc
   // Money the courier paid back for lost / stolen parcels, on the day it came
   const claims = await claimsReceived(store.id, from, to).catch(() => ({ paise: 0, count: 0 }));
   const legacyPackOf = packOf;
-  const packOfOrder = (id: string) => { const x = stock?.per.get(id); return x ? x.pack : legacyPackOf(id); };
+  const packOfOrder = (id: string) => { const x = stock?.per.get(id); return x ? x.pack : stock?.packTracked ? stock.lumps.get(id) ?? 0 : legacyPackOf(id); };
   const packTotal = Math.round(shipped.reduce((a, o) => a + packOfOrder(o.id), 0));
   const pack = { total: packTotal, fresh: [...perSet.values()].reduce((a, p) => a + p.fresh, 0), repacks: [...perSet.values()].reduce((a, p) => a + p.repacks, 0) };
   const packEach = n ? pack.total / n : 0;
