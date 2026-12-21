@@ -71,6 +71,8 @@ export const teamMembers = pgTable(
     role: text("role").notNull().default("custom"), // preset the permissions came from (label only)
     perms: jsonb("perms").$type<string[]>().notNull().default([]),
     storeIds: jsonb("store_ids").$type<number[] | null>(), // owner scope: null = all the owner's stores
+    /** A CA login the super admin made: storeIds may belong to different owners (Accounts view, read only) */
+    anyOwner: boolean("any_owner").notNull().default(false),
     // "collaborator" = someone outside the business (agency, freelancer) let in through a request code; can expire
     kind: text("kind").$type<"staff" | "collaborator">().notNull().default("staff"),
     company: text("company"),
@@ -2242,6 +2244,8 @@ export const stockPurchases = pgTable("stock_purchases", {
   billTotalPaise: integer("bill_total_paise"),
   sharePct: integer("share_pct").notNull().default(100),
   billPending: boolean("bill_pending").notNull().default(false),
+  /** The supplier's bill itself (PDF / photo), kept private: the owner, stock manager and CA can download it */
+  billFiles: jsonb("bill_files").$type<{ key: string; name: string; type: string; at: string }[]>().notNull().default([]),
   createdBy: text("created_by"),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
 }, (t) => [index("stock_purchases_owner_idx").on(t.ownerId, t.receivedOn)]);

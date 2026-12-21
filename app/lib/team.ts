@@ -121,7 +121,7 @@ function needFor(scope: Scope, path: string): Need {
   if (p.startsWith("/dashboard/my-pay")) return "open"; // own pay, breaks and leave
   if (p === "/dashboard/app-settings") return "open"; // own notification sounds
   if (p === "/dashboard/attendance") return "team";
-  if (p === "/dashboard/stock") return "stock|finance"; // Accounts view: read only (purchases and bills for the CA)
+  if (p === "/dashboard/stock" || p.startsWith("/dashboard/stock/bill/")) return "stock|finance"; // Accounts view: read only (purchases and bills for the CA)
   if (p === "/dashboard/ads" || p === "/dashboard/compare") return "ads";
   if (p.startsWith("/dashboard/wallet/")) return "billing";
   if (store) return store[2] ? STORE_SECTION[store[2]] ?? null : "open";

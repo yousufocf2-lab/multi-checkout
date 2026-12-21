@@ -130,6 +130,7 @@ export async function loader({ request }: LoaderFunctionArgs) {
       perms: team ? team.perms : null, // null = everything (super admin / store owner)
       isTeam: Boolean(team),
       isMember: viewer.role === "owner" && Boolean(viewer.member),
+      caMulti: viewer.role === "owner" && Boolean(viewer.member?.anyOwner),
       // A CA / accountant login (Accounts view only) isn't on the payroll: no My pay, salary bar, breaks or leave
       paid: viewer.role === "owner" && Boolean(viewer.member) && viewer.member!.perms.some((p) => p !== "finance"),
       pay: myPay,
@@ -217,7 +218,7 @@ export default function DashboardLayout() {
     { label: "Mail", to: storeHref("mail"), icon: "mail", match: /\/mail$|next=mail\b/, show: Boolean(focus?.mailOn) && (may("inbox") || may("ofd_calls") || may("settings")), badge: mailUnread || undefined },
     { label: "Team performance", to: storeHref("team-report"), icon: "users", match: /\/team-report$|next=team-report\b/, show: may("team") || may("analytics") },
     { label: "Team attendance", to: isAdmin ? `/dashboard/attendance?owner=${focus?.ownerId ?? ""}` : "/dashboard/attendance", icon: "clock", show: isAdmin ? Boolean(focus?.ownerId) : may("team"), badge: leavesPending || undefined },
-    { label: "Stock", to: isAdmin ? `/dashboard/stock?owner=${focus?.ownerId ?? ""}` : "/dashboard/stock", icon: "box", match: /\/dashboard\/stock/, show: isAdmin ? Boolean(focus?.ownerId) : may("stock") },
+    { label: "Stock", to: isAdmin || viewer.caMulti ? `/dashboard/stock?owner=${focus?.ownerId ?? ""}` : "/dashboard/stock", icon: "box", match: /\/dashboard\/stock/, show: isAdmin ? Boolean(focus?.ownerId) : may("stock") || may("finance") },
     { label: "Call logs", to: storeHref("call-logs"), icon: "phone", match: /\/call-logs$|next=call-logs\b/, show: may("team") || may("analytics") },
     { label: "Analytics", to: storeHref("live"), icon: "chart", match: /\/(live|funnel|diagnostics)$|next=(live|funnel|diagnostics)\b/, show: may("analytics"), children: [
       { label: "Live view", to: storeHref("live"), match: /\/live$|next=live\b/, show: true },
@@ -282,6 +283,7 @@ export default function DashboardLayout() {
     { label: "Owner accounts", to: "/dashboard/owners", icon: "lock", show: may("clients") },
     { label: "Store domains", to: "/dashboard/cloudflare", icon: "globe", show: !viewer.isTeam },
     { label: "Store PINs", to: "/dashboard/store-pins", icon: "lock", show: !viewer.isTeam }, // super admin only
+    { label: "CA logins", to: "/dashboard/ca", icon: "users", show: !viewer.isTeam }, // super admin only: a CA with any stores
     { label: "Wai (AI)", to: "/dashboard/wai", icon: "sparkle", show: !viewer.isTeam }, // super admin only
     { label: "Special logic", to: "/dashboard/special-logic", icon: "sparkle", show: !viewer.isTeam }, // super admin only, never shown to stores or team
     { label: "Demo stores", to: "/dashboard/demo-stores", icon: "stores", show: !viewer.isTeam },

@@ -6,7 +6,7 @@ import { Form, Link, useActionData, useLoaderData, useNavigation, useSearchParam
 import { useEffect, useMemo, useState } from "react";
 import { requireViewer } from "~/lib/auth.server";
 import {
-  addItem, addModel, addPurchase, checkInReturns, deleteItem, deleteModel, deletePurchase, linkableProducts, recheckReturn, renameItem, setBill, setLinks, setRate, setStyle, stockPage,
+  addBillFile, addItem, addModel, addPurchase, checkInReturns, removeBillFile, deleteItem, deleteModel, deletePurchase, linkableProducts, recheckReturn, renameItem, setBill, setLinks, setRate, setStyle, stockPage,
   type BillInput, type PackLine,
 } from "~/lib/stock.server";
 import { CONDITION_LABEL, LOT_STATES, PACK_KEYS, STYLE_LABEL, conditionsFor } from "~/lib/stock";
@@ -30,7 +30,8 @@ export async function loader({ request }: LoaderFunctionArgs) {
   const o = await owner(request);
   const tab = new URL(request.url).searchParams.get("tab") ?? "stock";
   const [page, products] = await Promise.all([stockPage(o.ownerId), tab === "setup" ? linkableProducts(o.ownerId) : Promise.resolve([])]);
-  return json({ ...page, products, readOnly: o.readOnly });
+  const ownerQ = new URL(request.url).searchParams.get("owner") ? `?owner=${o.ownerId}` : "";
+  return json({ ...page, products, readOnly: o.readOnly, ownerQ });
 }
 
 const paise = (v: FormDataEntryValue | null) => Math.round(Number(String(v ?? "").replace(/[^0-9.]/g, "")) * 100);
@@ -50,6 +51,11 @@ export async function action({ request }: ActionFunctionArgs) {
   const fd = await request.formData();
   const intent = String(fd.get("intent") ?? "");
   const day = (k: string) => { const d = String(fd.get(k) ?? ""); return DAY.test(d) ? d : new Date(Date.now() + 5.5 * 3600_000).toISOString().slice(0, 10); };
+  if (intent === "bill-file") {
+    const f = fd.get("file");
+    return json(await addBillFile(o.ownerId, Number(fd.get("id")), f instanceof File ? f : (null as unknown as File)).catch((e) => ({ error: e instanceof Error ? e.message : "Upload failed." })));
+  }
+  if (intent === "bill-file-remove") return json(await removeBillFile(o.ownerId, Number(fd.get("id")), Number(fd.get("n"))));
   if (intent === "check-in") {
     const marks = fd.getAll("mark").map((x) => { const [m, c, st] = String(x).split(":"); return { moveId: Number(m), condition: c as ReturnCondition, style: (st === "panni" ? "panni" : "box") as PackStyle }; }).filter((m) => m.moveId > 0);
     const n = await checkInReturns(o.ownerId, marks, o.by);
@@ -457,9 +463,27 @@ function Purchases({ d }: { d: D }) {
                 <p key={i} className="text-[12.5px] text-ink-soft">{l.item} · <b className="text-ink">{l.model}</b> · {LOT_STATES.find((x) => x.id === l.state)?.label ?? ""} · {l.qty} × {inr(l.unitPaise)} + {inr(l.courierEachPaise)} transport · <b className="text-ink">{l.left} left</b></p>
               ))}
               {p.packs.map((x, i) => (
-                <p key={`k${i}`} className="text-[12.5px] text-ink-soft">{x.name} · {x.qty}{x.perUnit > 1 ? ` × ${x.perUnit} pcs` : ""} · {inr(x.costPaise)} + {inr(x.transportPaise)} transport{x.key !== "other" ? <> · <b className="text-ink">{inr(x.eachPaise)} each</b></> : " · not a per-parcel cost"}</p>
+                <p key={`k${i}`} className="text-[12.5px] text-ink-soft">{x.name} · {x.qty}{x.perUnit > 1 ? ` × ${x.perUnit} pcs` : ""} · {inr(x.costPaise)} + {inr(x.transportPaise)} transport{x.key !== "other" ? <> · <b className="text-ink">{inr(x.eachPaise)} each</b></> : " · shared by every parcel"}</p>
               ))}
               <BillLine b={p.bill} />
+              {(p.bill.files.length > 0 || !d.readOnly) && (
+                <div className="mt-1 flex flex-wrap items-center gap-2 text-[12.5px]">
+                  {p.bill.files.map((f) => (
+                    <span key={f.n} className="inline-flex items-center gap-1.5 rounded-full bg-pine-tint/60 px-2.5 py-1">
+                      <a href={`/dashboard/stock/bill/${p.id}/${f.n}${d.ownerQ}`} className="font-semibold text-pine underline" download>⬇ {f.name}</a>
+                      {!d.readOnly && <Form method="post" className="inline"><input type="hidden" name="intent" value="bill-file-remove" /><input type="hidden" name="id" value={p.id} /><input type="hidden" name="n" value={f.n} /><button className="text-ink-faint hover:text-[#b42318]" title="Remove this file">×</button></Form>}
+                    </span>
+                  ))}
+                  {!d.readOnly && (
+                    <Form method="post" encType="multipart/form-data" className="inline-flex items-center gap-1.5">
+                      <input type="hidden" name="intent" value="bill-file" /><input type="hidden" name="id" value={p.id} />
+                      <label className="cursor-pointer font-semibold text-pine">+ Attach bill (PDF / photo)
+                        <input type="file" name="file" accept="application/pdf,image/jpeg,image/png,image/webp" className="sr-only" onChange={(e) => e.currentTarget.form?.requestSubmit()} />
+                      </label>
+                    </Form>
+                  )}
+                </div>
+              )}
               <p className="text-[11.5px] text-ink-faint">Transport {inr(p.courierPaise)}{p.by ? ` · added by ${p.by}` : ""}
                 {!d.readOnly && <button type="button" onClick={() => setEditBill(editBill === p.id ? null : p.id)} className="ml-2 font-semibold text-pine">{p.bill.invoiceNo ? "Edit bill" : "Add bill details"}</button>}
               </p>
@@ -512,6 +536,26 @@ function Packing({ d }: { d: D }) {
   const P = d.pack;
   return (
     <div className="space-y-4">
+      {P.periods.length > 0 && (
+        <div className="panel p-4">
+          <h2 className="text-[15px] font-bold">Packing cost per order</h2>
+          <p className="text-[12.5px] text-ink-soft">Each packing purchase (labels, panni, boxes, tape…) is shared equally by every parcel sent from that day until the next packing purchase. The running one comes down as more parcels go out.</p>
+          <table className="mt-2 w-full text-[13px]">
+            <thead><tr className="text-left text-[11.5px] uppercase tracking-wide text-ink-faint"><th className="py-1.5">From</th><th className="py-1.5">Till</th><th className="py-1.5 text-right">Spent</th><th className="py-1.5 text-right">Parcels</th><th className="py-1.5 text-right">Per order</th></tr></thead>
+            <tbody className="divide-y divide-rule">
+              {[...P.periods].reverse().map((q) => (
+                <tr key={q.from}>
+                  <td className="py-1.5 font-semibold">{dayLabel(q.from)}</td>
+                  <td className="py-1.5 text-ink-soft">{q.to ? dayLabel(q.to) : "Now (running)"}</td>
+                  <td className="py-1.5 text-right">{inr(q.spend)}</td>
+                  <td className="py-1.5 text-right">{q.orders.toLocaleString("en-IN")}</td>
+                  <td className="py-1.5 text-right font-semibold">{inr(q.perOrder)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
       {P.runway.length > 0 && (
         <div className="panel p-4">
           <h2 className="text-[15px] font-bold">Packing material left</h2>

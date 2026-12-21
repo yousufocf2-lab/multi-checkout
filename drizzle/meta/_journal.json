@@ -1037,6 +1037,13 @@
       "when": 1799204408000,
       "tag": "0147_min_recharge_100",
       "breakpoints": true
+    },
+    {
+      "idx": 148,
+      "version": "7",
+      "when": 1799204409000,
+      "tag": "0148_purchase_bill_files",
+      "breakpoints": true
     }
   ]
 }

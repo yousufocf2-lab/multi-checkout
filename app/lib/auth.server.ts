@@ -1,7 +1,7 @@
 import { createCookieSessionStorage, redirect } from "@remix-run/node";
 import { clearUnlocksHeader, guardStore, readUnlocks } from "~/lib/store-pin.server";
 type Unlocks = Awaited<ReturnType<typeof readUnlocks>>;
-import { and, asc, eq } from "drizzle-orm";
+import { and, asc, eq, inArray } from "drizzle-orm";
 import crypto from "node:crypto";
 import { promisify } from "node:util";
 import { db, stores, teamMembers, users, type SignupProfile, type Store, type TeamMember, type User } from "~/db.server";
@@ -129,7 +129,7 @@ function safeEqual(a: string, b: string) {
 
 /** A team login acting inside the super admin's panel (staff) or a store owner's dashboard (member). */
 export type Staff = { id: number; name: string; perms: string[] };
-export type Member = { id: number; name: string; perms: string[]; storeIds: number[] | null };
+export type Member = { id: number; name: string; perms: string[]; storeIds: number[] | null; /** CA across owners (made by the super admin) */ anyOwner?: boolean };
 
 export type Viewer =
   | { role: "admin"; name: string; email: string; staff?: Staff; /** stores opened with their super admin PIN, and this page */ unlocked?: Unlocks; path?: string }
@@ -159,7 +159,7 @@ export async function getViewer(request: Request): Promise<Viewer | null> {
   if (isIdle(s.get("seen"))) return null;
   if (s.get("admin")) return { role: "admin", name: "Super admin", email: adminEmail() };
   const tid = s.get("tid");
-  if (tid) return memberViewer(tid);
+  if (tid) return memberViewer(tid, request);
   const uid = s.get("uid");
   if (!uid) return null;
   const [u] = await db.select().from(users).where(eq(users.id, uid)).limit(1);
@@ -167,11 +167,29 @@ export async function getViewer(request: Request): Promise<Viewer | null> {
   return { role: "owner", name: u.name, email: ownerContact(u), userId: u.id, kycStatus: u.kycStatus, kycDone: !kycIncomplete(u) };
 }
 
-async function memberViewer(tid: number): Promise<Viewer | null> {
+async function memberViewer(tid: number, request?: Request): Promise<Viewer | null> {
   const [m] = await db.select().from(teamMembers).where(eq(teamMembers.id, tid)).limit(1);
   if (!m || !m.active || (m.expiresAt && m.expiresAt.getTime() < Date.now())) return null;
   const contact = m.login.includes("@") ? m.login : `+91 ${m.login}`;
   if (m.scope === "platform") return { role: "admin", name: m.name, email: contact, staff: { id: m.id, name: m.name, perms: m.perms } };
+  if (m.anyOwner) {
+    // A CA the super admin gave stores of different owners: the owner is the one of the store being looked at
+    const ids = m.storeIds ?? [];
+    if (!ids.length) return null;
+    const list = await db.select({ id: stores.id, ownerId: stores.ownerId }).from(stores).where(inArray(stores.id, ids));
+    const url = request ? new URL(request.url) : null;
+    const code = url?.pathname.match(/^\/store\/([a-z0-9-]+)/)?.[1];
+    const sid = code ? storeIdFromCode(code) : null;
+    const wanted = Number(url?.searchParams.get("owner")) || null;
+    const pick = list.find((s) => s.id === sid) ?? list.find((s) => s.ownerId === wanted) ?? list[0];
+    if (!pick?.ownerId) return null;
+    const [u] = await db.select().from(users).where(eq(users.id, pick.ownerId)).limit(1);
+    if (!u) return null;
+    return {
+      role: "owner", name: u.name, email: contact, userId: u.id, kycStatus: u.kycStatus, kycDone: !kycIncomplete(u),
+      member: { id: m.id, name: m.name, perms: ["finance"], storeIds: ids, anyOwner: true },
+    };
+  }
   if (!m.ownerId) return null;
   const [u] = await db.select().from(users).where(eq(users.id, m.ownerId)).limit(1);
   if (!u || !u.active) return null;
@@ -229,6 +247,7 @@ export async function requireAdmin(request: Request) {
 export async function viewerStores(v: Viewer) {
   const q = db.select().from(stores).orderBy(asc(stores.name));
   if (v.role === "admin") return q;
+  if (v.member?.anyOwner) return (await q).filter((s) => v.member!.storeIds!.includes(s.id));
   const list = await q.where(eq(stores.ownerId, v.userId));
   const only = v.role === "owner" ? v.member?.storeIds : null;
   return only ? list.filter((s) => only.includes(s.id)) : list;
@@ -238,7 +257,7 @@ export async function viewerStores(v: Viewer) {
 export async function requireStore(v: Viewer, id: string | number | undefined): Promise<Store> {
   const sid = typeof id === "number" ? id : storeIdFromCode(id) ?? NaN;
   if (!Number.isInteger(sid)) throw new Response("Store not found", { status: 404 });
-  const where = v.role === "admin" ? eq(stores.id, sid) : and(eq(stores.id, sid), eq(stores.ownerId, v.userId));
+  const where = v.role === "admin" || (v.role === "owner" && v.member?.anyOwner) ? eq(stores.id, sid) : and(eq(stores.id, sid), eq(stores.ownerId, v.userId));
   const [s] = await db.select().from(stores).where(where).limit(1);
   if (!s) throw new Response("Store not found", { status: 404 });
   if (v.role === "owner" && v.member?.storeIds && !v.member.storeIds.includes(s.id)) throw new Response("Store not found", { status: 404 });

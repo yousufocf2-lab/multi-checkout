@@ -422,6 +422,36 @@ export async function addPurchase(ownerId: number, p: { receivedOn: string; cour
   return { ok: true, id: pu.id };
 }
 
+const BILL_TYPES = ["application/pdf", "image/jpeg", "image/png", "image/webp"];
+/** Attach the supplier's bill (PDF or photo) to a purchase. Kept private; downloaded through /dashboard/stock/bill/:id/:n. */
+export async function addBillFile(ownerId: number, id: number, file: File) {
+  const [p] = await db.select().from(stockPurchases).where(and(eq(stockPurchases.id, id), eq(stockPurchases.ownerId, ownerId))).limit(1);
+  if (!p) return { error: "Purchase not found." };
+  if (!file || !file.size) return { error: "Pick the bill file." };
+  if (!BILL_TYPES.includes(file.type)) return { error: "The bill must be a PDF or a photo (JPG, PNG)." };
+  const [s] = await db.select({ id: stores.id }).from(stores).where(eq(stores.ownerId, ownerId)).orderBy(asc(stores.id)).limit(1);
+  if (!s) return { error: "No store." };
+  const { uploadMedia } = await import("./media.server");
+  const up = await uploadMedia(s.id, file.type, file.stream(), file.size, { private: true, documents: true });
+  const files = [...(p.billFiles ?? []), { key: up.key, name: (file.name || "bill").slice(0, 120), type: file.type, at: new Date().toISOString() }];
+  await db.update(stockPurchases).set({ billFiles: files }).where(eq(stockPurchases.id, id));
+  return { ok: "Bill attached." };
+}
+export async function removeBillFile(ownerId: number, id: number, n: number) {
+  const [p] = await db.select().from(stockPurchases).where(and(eq(stockPurchases.id, id), eq(stockPurchases.ownerId, ownerId))).limit(1);
+  const f = p?.billFiles?.[n];
+  if (!p || !f) return { error: "Bill not found." };
+  await db.update(stockPurchases).set({ billFiles: p.billFiles.filter((_, i) => i !== n) }).where(eq(stockPurchases.id, id));
+  const { deleteMedia } = await import("./media.server");
+  await deleteMedia(f.key).catch(() => undefined);
+  return { ok: "Bill removed." };
+}
+export async function billFileOf(id: number, n: number) {
+  const [p] = await db.select({ ownerId: stockPurchases.ownerId, files: stockPurchases.billFiles, invoiceNo: stockPurchases.invoiceNo }).from(stockPurchases).where(eq(stockPurchases.id, id)).limit(1);
+  const f = p?.files?.[n];
+  return p && f ? { ownerId: p.ownerId, ...f } : null;
+}
+
 /** Fill in a bill that came later (invoice no., GST…), without touching the stock. */
 export async function setBill(ownerId: number, id: number, b: BillInput) {
   const clean = (v: string | undefined, n: number) => v?.trim().slice(0, n) || null;
@@ -596,7 +626,8 @@ export async function stockPage(ownerId: number) {
       lines: ls.map((l) => ({ item: items.find((i) => i.id === l.itemId)?.name ?? "?", model: l.model, state: l.state, qty: l.qty, unitPaise: l.unitPaise, courierEachPaise: l.courierEachPaise, left: l.left })),
       packs: pk.map((x) => ({ key: x.key, name: x.name, qty: x.qty, perUnit: x.perUnit, costPaise: x.costPaise, transportPaise: x.transportPaise, eachPaise: Math.round((x.costPaise + x.transportPaise) / Math.max(1, x.qty * x.perUnit)) })),
       pieces: ls.reduce((a, l) => a + l.qty, 0), value: ls.reduce((a, l) => a + l.qty * l.unitPaise, 0) + pk.reduce((a, x) => a + x.costPaise, 0) + p.courierPaise,
-      bill: { supplier: p.supplier, gstin: p.supplierGstin, invoiceNo: p.invoiceNo, invoiceDate: p.invoiceDate, taxable: p.taxablePaise, gst: p.gstPaise, total: p.billTotalPaise, share: p.sharePct, pending: p.billPending },
+      bill: { supplier: p.supplier, gstin: p.supplierGstin, invoiceNo: p.invoiceNo, invoiceDate: p.invoiceDate, taxable: p.taxablePaise, gst: p.gstPaise, total: p.billTotalPaise, share: p.sharePct, pending: p.billPending,
+        files: (p.billFiles ?? []).map((f, n) => ({ n, name: f.name })) },
     };
   });
 
@@ -615,6 +646,7 @@ export async function stockPage(ownerId: number) {
       rates: PACK_KEYS.map((k) => ({ ...k, now: pack.rate(k.key, today), history: pack.rates.filter((r) => r.key === k.key).map((r) => ({ paise: r.paise, from: r.fromDate })).reverse() })),
       newCost: { box: pack.sum(NEW_PACK.box, today), panni: pack.sum(NEW_PACK.panni, today) },
       runway,
+      periods: await packPeriods(ownerId).catch(() => [] as PackPeriod[]),
       repack: {
         box_ok: pack.sum(["label"], today), box_outer: pack.sum(["outer_box", "label"], today),
         panni_ok: pack.sum(["meesho_panni", "label"], today), panni_inner: pack.sum(["outer_box", "label"], today),
@@ -633,19 +665,47 @@ export async function linkableProducts(ownerId: number) {
   return rows.map((r) => ({ ...r, store: name.get(r.storeId) ?? "" }));
 }
 
+// ---------- packing spend, spread per order ----------
+export type PackPeriod = { from: string; to: string | null; spend: number; orders: number; perOrder: number };
+/** Packing is costed by purchase: everything bought on a day (labels, panni, boxes, tape…, this account's share, before
+ *  GST) is shared equally by the parcels sent from that day until the next packing purchase. The running period's
+ *  per-order cost comes down as more parcels go out. Before the first packing purchase the old per-piece rates stay. */
+export async function packPeriods(ownerId: number): Promise<PackPeriod[]> {
+  const buys = await db.select({ day: stockPurchases.receivedOn, spend: sql<number>`sum(${stockPackBuys.costPaise} + ${stockPackBuys.transportPaise})::int` })
+    .from(stockPackBuys).innerJoin(stockPurchases, eq(stockPurchases.id, stockPackBuys.purchaseId))
+    .where(eq(stockPackBuys.ownerId, ownerId)).groupBy(stockPurchases.receivedOn).orderBy(asc(stockPurchases.receivedOn));
+  const out: PackPeriod[] = [];
+  for (let i = 0; i < buys.length; i++) {
+    const from = buys[i].day, to = buys[i + 1]?.day ?? null;
+    const [c] = await db.select({ n: sql<number>`count(distinct ${stockMoves.orderId})::int` }).from(stockMoves).where(and(
+      eq(stockMoves.ownerId, ownerId), sql`${stockMoves.source} not in ('skip', 'legacy')`,
+      gte(stockMoves.at, new Date(`${from}T00:00:00+05:30`)), to ? lt(stockMoves.at, new Date(`${to}T00:00:00+05:30`)) : undefined,
+    ));
+    const orders = c?.n ?? 0;
+    out.push({ from, to, spend: buys[i].spend, orders, perOrder: orders ? Math.round(buys[i].spend / orders) : buys[i].spend });
+  }
+  return out;
+}
+
 // ---------- P&L ----------
 /** Per order: product cost of its pieces (null if any piece had no stock) and their packing; plus losses in a range. */
 export async function stockCostsFor(storeId: number, ownerId: number | null, orderIds: string[], from: Date, to: Date) {
   const per = new Map<string, { product: number | null; pack: number }>();
   if (!ownerId) return { per, loss: 0, lossPieces: 0 };
   await allocate(ownerId).catch(() => 0);
+  const periods = await packPeriods(ownerId).catch((e) => { console.error("[stock] pack periods", e); return [] as PackPeriod[]; });
   for (let i = 0; i < orderIds.length; i += 1000) {
-    const rows = await db.select({ o: stockMoves.orderId, p: stockMoves.productPaise, k: stockMoves.packPaise, s: stockMoves.source })
+    const rows = await db.select({ o: stockMoves.orderId, p: stockMoves.productPaise, k: stockMoves.packPaise, s: stockMoves.source, at: stockMoves.at })
       .from(stockMoves).where(and(inArray(stockMoves.orderId, orderIds.slice(i, i + 1000)), sql`${stockMoves.source} not in ('skip', 'legacy')`));
+    const seen = new Set<string>();
     for (const r of rows) {
       const x = per.get(r.o) ?? { product: 0, pack: 0 };
       x.product = x.product == null || r.p == null ? null : x.product + r.p;
-      x.pack += r.k;
+      // Packing: the period's spend shared per parcel (once per order); before any packing purchase, the old rates
+      const day = istDay(r.at);
+      const pd = [...periods].reverse().find((q) => q.from <= day && (!q.to || day < q.to));
+      if (!pd) x.pack += r.k;
+      else if (!seen.has(r.o)) { x.pack += pd.perOrder; seen.add(r.o); }
       per.set(r.o, x);
     }
   }
