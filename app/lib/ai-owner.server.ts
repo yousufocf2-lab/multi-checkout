@@ -60,7 +60,7 @@ export async function profitAndCosts(store: Store, input: Record<string, unknown
     orders: { shipped: p.shipped, delivered: p.delivered, rto: p.rto, stillMoving: p.inTransit },
     rupees: {
       revenueDelivered: r(p.revenue), adSpend: r(p.ads), shipping: r(p.shipping), rtoLossInShipping: r(p.rtoLoss), growpefyFees: r(p.growpefy.total), packing: r(p.packing),
-      salaries: r(p.salaries), incentives: r(p.incentives), productCost: r(p.product), stockLost: r(p.stockLoss), moneyPutIn: r(putIn), profit: r(p.profit),
+      salaries: r(p.salaries), incentives: r(p.incentives), productCost: r(p.product), stockLost: r(p.stockLoss), otherExpenses: r(p.other), moneyPutIn: r(putIn), profit: r(p.profit),
     },
     profitPct: putIn > 0 ? Math.round((p.profit / putIn) * 1000) / 10 : null,
     perShippedOrder: { ads: r(p.perShipped.ads), salary: r(p.perShipped.salary), packing: r(p.perShipped.packing), shipping: r(p.perShipped.shipping) },

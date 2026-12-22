@@ -1051,6 +1051,13 @@
       "when": 1799204410000,
       "tag": "0149_pack_parcels",
       "breakpoints": true
+    },
+    {
+      "idx": 150,
+      "version": "7",
+      "when": 1799204411000,
+      "tag": "0150_store_expenses",
+      "breakpoints": true
     }
   ]
 }

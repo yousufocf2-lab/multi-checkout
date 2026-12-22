@@ -23,7 +23,7 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
     summary: [
       ["Shipped", p.shipped], ["Delivered", p.delivered], ["RTO", p.rto], ["In transit", p.inTransit],
       ["Delivered value", rs(p.revenue)], ["Product cost", rs(p.product)], ["Ads", rs(p.ads)], ["Shipping (incl. RTO)", rs(p.shipping)],
-      ["RTO cost", rs(p.rtoLoss)], ["Packing", rs(p.packing)], ["Salaries", rs(p.salaries)], ["Incentives", rs(p.incentives)],
+      ["RTO cost", rs(p.rtoLoss)], ["Packing", rs(p.packing)], ["Salaries", rs(p.salaries)], ["Incentives", rs(p.incentives)], ["Growpefy", rs(p.growpefy.total)], ["Other expenses", rs(p.other)],
       [p.profit >= 0 ? "Profit" : "Loss", rs(p.profit)], ["Ads per shipped order", rs(p.perShipped.ads)], ["Shipping per order", rs(p.perShipped.shipping)], ["Team pay per shipped order", rs(p.perShipped.salary)],
     ],
     note: "Ad spend is shared across orders that shipped. Shipping is the courier's rate per parcel; RTO parcels count the trip out and back. Product cost counts on delivered orders, at the cost on the order's date.",

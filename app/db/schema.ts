@@ -2425,3 +2425,16 @@ export const adSpendDaily = pgTable(
   },
   (t) => [primaryKey({ columns: [t.storeId, t.day] })],
 );
+
+/** A store's own other expenses (rent, electricity, internet, tea …) entered by the owner: a cost in the P&L on their day. */
+export const storeExpenses = pgTable("store_expenses", {
+  id: serial("id").primaryKey(),
+  storeId: integer("store_id").notNull().references(() => stores.id, { onDelete: "cascade" }),
+  day: date("day", { mode: "string" }).notNull(),
+  category: text("category").notNull(),
+  amountPaise: integer("amount_paise").notNull(),
+  note: text("note"),
+  createdBy: text("created_by"),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+}, (t) => [index("store_expenses_store_day_idx").on(t.storeId, t.day)]);
+export type StoreExpense = typeof storeExpenses.$inferSelect;

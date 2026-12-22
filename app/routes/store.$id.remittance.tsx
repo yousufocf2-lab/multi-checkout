@@ -14,6 +14,7 @@ import { DownloadMenu } from "~/components/DownloadMenu";
 import { storePath } from "~/lib/store-code";
 import { isPrincipal } from "~/lib/auth.server";
 import { codIncoming, pnl } from "~/lib/pnl.server";
+import { addExpense, EXPENSE_CATEGORIES, listExpenses, removeExpense } from "~/lib/expenses.server";
 import { RevenueChart } from "~/components/charts";
 import { Icon } from "~/components/Icons";
 import { OrderSheet } from "~/components/OrderSheet";
@@ -41,7 +42,7 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
     const size = [10, 25, 50, 100].includes(Number(url.searchParams.get(n))) ? Number(url.searchParams.get(n)) : 10;
     return { size, page: Math.max(1, Number(url.searchParams.get(k)) || 1) };
   };
-  const [rem, money, cod, products] = await Promise.all([remittance(store.id, range, pay), pnl(store, range, { all: true }), codIncoming(store), owner ? catalogCosts(store.id) : Promise.resolve([])]);
+  const [rem, money, cod, products, expenses] = await Promise.all([remittance(store.id, range, pay), pnl(store, range, { all: true }), codIncoming(store), owner ? catalogCosts(store.id) : Promise.resolve([]), listExpenses(store.id, range.since, range.until).catch(() => [])]);
   const op = pg("op", "os"), dp = pg("dp", "ds");
   const cut = <T,>(list: T[], p: { size: number; page: number }) => { const pages = Math.max(1, Math.ceil(list.length / p.size)); const page = Math.min(p.page, pages); return { rows: list.slice((page - 1) * p.size, page * p.size), page, pages, size: p.size, total: list.length }; };
   const orders = cut(money.list, op), delivered = cut(rem.list, dp);
@@ -51,6 +52,7 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
     // Every shipped order in the period, for the "which orders" list behind the shipped / delivered / RTO numbers
     shipList: money.list.map((o) => ({ id: o.id, name: o.name, status: o.status, product: o.items, customer: o.customer, city: o.city, paise: o.price, method: o.method, at: o.deliveredAt ?? o.at })),
     cod, owner, products, today: istDay(new Date()), costAction: `${storePath(store.id)}/product-costs`,
+    expenses: expenses.map((e) => ({ id: e.id, day: e.day, category: e.category, paise: e.amountPaise, note: e.note, by: e.createdBy })), categories: EXPENSE_CATEGORIES,
   });
 }
 
@@ -71,6 +73,21 @@ export async function action({ request, params }: ActionFunctionArgs) {
     const [m] = store.ownerId ? await db.select({ id: teamMembers.id, name: teamMembers.name, salary: teamMembers.salaryPaise }).from(teamMembers).where(and(eq(teamMembers.id, id), eq(teamMembers.ownerId, store.ownerId), eq(teamMembers.scope, "owner"))).limit(1) : [];
     return m ?? null;
   };
+  if (intent === "expense-add") {
+    const amt = rs("amount"); const on = day("day");
+    const category = String(fd.get("category") ?? "").trim().slice(0, 40);
+    if (!amt) return bad("Enter the amount.");
+    if (!on || on > istDay(new Date())) return bad("Pick the day of the expense (not a future day).");
+    if (!category) return bad("Pick what the expense is for.");
+    await addExpense(store.id, { day: on, category, amountPaise: amt, note: String(fd.get("note") ?? "").trim().slice(0, 120) || null, by });
+    return ok("Expense added. It's in the P&L now.");
+  }
+  if (intent === "expense-delete") {
+    const id = Number(fd.get("id"));
+    if (!Number.isInteger(id)) return bad("Expense not found.");
+    await removeExpense(store.id, id);
+    return ok("Expense removed.");
+  }
   if (intent === "cod-days") {
     const days = Number(fd.get("codDays"));
     const gst = Number(fd.get("adsGst"));
@@ -155,7 +172,7 @@ const when = (iso: string) => new Date(iso).toLocaleDateString("en-IN", { timeZo
 export default function Remittance() {
   const d = useLoaderData<typeof loader>();
   const [params] = useSearchParams();
-  const [costs, setCosts] = useState(false);
+  const [costs, setCosts] = useState<false | "products" | "other">(false);
   const base = d.costAction.replace(/\/product-costs$/, "");
   const tab = (v: string) => { const q = new URLSearchParams(params); v === "pnl" ? q.delete("view") : q.set("view", v); return `?${q}`; };
   return (
@@ -164,7 +181,7 @@ export default function Remittance() {
       <PageHeader title="P&L Analytics" description="What every shipped order cost you and what it earned." icon="rupee"
         actions={<div className="flex flex-wrap items-center gap-2">
           <DownloadMenu href={`${base}/remittance/export?${params.toString()}`} />
-          {d.owner && <button type="button" onClick={() => setCosts(true)} title="Costs: product, packing, team pay" aria-label="Cost settings" className="pnl-gear grid h-9 w-9 place-items-center rounded-lg border border-rule-strong bg-surface text-ink-soft shadow-sm transition hover:text-ink">
+          {d.owner && <button type="button" onClick={() => setCosts("products")} title="Costs: product, packing, team pay, other expenses" aria-label="Cost settings" className="pnl-gear grid h-9 w-9 place-items-center rounded-lg border border-rule-strong bg-surface text-ink-soft shadow-sm transition hover:text-ink">
             <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden><path d="M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6Z" /><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z" /></svg>
           </button>}
           <RangePicker current={d.range} align="right" months />
@@ -174,8 +191,8 @@ export default function Remittance() {
           <Link key={v} to={tab(v)} preventScrollReset className={`-mb-px border-b-2 pb-2.5 transition ${d.view === v ? "border-ink text-ink" : "border-transparent text-ink-soft hover:text-ink"}`}>{l}</Link>
         ))}
       </nav>
-      {d.view === "pnl" ? <PnlView d={d} onCosts={() => setCosts(true)} /> : <DeliveredView d={d} />}
-      {costs && d.owner && <CostsSheet d={d} onClose={() => setCosts(false)} />}
+      {d.view === "pnl" ? <PnlView d={d} onCosts={() => setCosts("products")} onOther={() => setCosts("other")} /> : <DeliveredView d={d} />}
+      {costs && d.owner && <CostsSheet d={d} start={costs} onClose={() => setCosts(false)} />}
     </div>
   );
 }
@@ -220,9 +237,9 @@ function Money({ paise, className = "" }: { paise: number; className?: string })
 type LD = ReturnType<typeof useLoaderData<typeof loader>>;
 const rp = (p: number) => inr(p / 100);
 
-function PnlView({ d, onCosts }: { d: LD; onCosts: () => void }) {
+function PnlView({ d, onCosts, onOther }: { d: LD; onCosts: () => void; onOther: () => void }) {
   const p = d.pnl;
-  const cost = p.product + p.ads + p.shipping + p.packing + p.salaries + p.incentives + p.growpefy.total;
+  const cost = p.product + p.ads + p.shipping + p.packing + p.salaries + p.incentives + p.growpefy.total + p.other;
   // Profit on the money put in (every cost: product, ads, shipping, packing, team, Growpefy), the same way targets count it
   const putIn = p.revenue + (p.claims ?? 0) - p.profit;
   const margin = p.revenue && putIn > 0 ? Math.round((p.profit / putIn) * 100) : null;
@@ -244,7 +261,7 @@ function PnlView({ d, onCosts }: { d: LD; onCosts: () => void }) {
       </div>
       <Funnel d={d} />
       <div className="grid gap-4 lg:grid-cols-[minmax(0,1.45fr)_minmax(0,1fr)]">
-        <Breakdown d={d} />
+        <Breakdown d={d} onOther={onOther} />
         <div className="space-y-4">
           <UnitEconomics d={d} />
           <CodComing d={d} />
@@ -314,7 +331,7 @@ function TeamTip({ team }: { team: { name: string; full: number; stores: number;
   );
 }
 
-function Breakdown({ d }: { d: LD }) {
+function Breakdown({ d, onOther }: { d: LD; onOther: () => void }) {
   const p = d.pnl;
   const rows = [
     { l: "Delivered value", v: p.revenue, c: "#0B5D4B" },
@@ -326,7 +343,8 @@ function Breakdown({ d }: { d: LD }) {
     { l: "Team pay", v: -(p.salaries + p.incentives), c: "#7a5af8", team: p.teamPay },
     { l: "Growpefy", v: -p.growpefy.total, c: "#0e9384",
       sub: [["Subscription", p.growpefy.subscription], ["Sale fees", p.growpefy.saleFees], ["WhatsApp & Wai", p.growpefy.whatsapp], ["OTP", p.growpefy.otp], ["Server (Railway)", p.growpefy.hosting]].filter(([, v]) => (v as number) > 0).map(([k, v]) => `${k} ${rp(v as number)}`).join(" · ") },
-  ] as { l: string; v: number; c: string; sub?: string; team?: { name: string; full: number; stores: number; salary: number; incentive: number; hasIncentive?: boolean; note?: string }[] }[];
+    ...(p.other > 0 || d.owner ? [{ l: "Other expenses", v: -p.other, c: "#c11574", sub: p.otherBy.length ? p.otherBy.map((x) => `${x.category} ${rp(x.paise)}`).join(" · ") : "Rent, electricity, internet … add them with Other expenses", add: d.owner }] : []),
+  ] as { l: string; v: number; c: string; sub?: string; add?: boolean; team?: { name: string; full: number; stores: number; salary: number; incentive: number; hasIncentive?: boolean; note?: string }[] }[];
   const max = Math.max(1, ...rows.map((r) => Math.abs(r.v)), Math.abs(p.profit));
   return (
     <section className="panel rise p-4 sm:p-5" style={{ animationDelay: "300ms" }}>
@@ -337,7 +355,7 @@ function Breakdown({ d }: { d: LD }) {
             {r.team && r.team.length > 0 && <TeamTip team={r.team} />}
             <div className="mb-1.5 flex items-baseline justify-between gap-3 text-[13px]">
               <span className="text-ink-soft">{r.l}{r.team?.length ? <span className="ml-1 text-[11px] text-ink-faint underline decoration-dotted">who?</span> : null}{i > 0 && p.revenue > 0 && Math.abs(r.v) > 0 && <span className="ml-1.5 text-[11.5px] text-ink-faint">{Math.round((Math.abs(r.v) / p.revenue) * 100)}%</span>}</span>
-              <span className={`num font-semibold ${r.v < 0 ? "text-ink-soft" : ""}`}>{r.v < 0 ? "−" : ""}{rp(Math.abs(r.v))}</span>
+              <span className="flex items-baseline gap-2">{r.add && <button type="button" onClick={onOther} className="text-[11.5px] font-medium text-[#005bd3] hover:underline">+ Add</button>}<span className={`num font-semibold ${r.v < 0 ? "text-ink-soft" : ""}`}>{r.v < 0 ? "−" : ""}{rp(Math.abs(r.v))}</span></span>
             </div>
             {r.sub && <p className="-mt-1 mb-1.5 text-[11.5px] text-ink-faint">{r.sub}</p>}
             <div className="h-1.5 overflow-hidden rounded-full bg-paper-sunk">
@@ -406,10 +424,10 @@ function CodComing({ d }: { d: LD }) {
 
 
 /** Product costs, packing, team pay and COD payout days, in a side sheet (owner only). */
-function CostsSheet({ d, onClose }: { d: LD; onClose: () => void }) {
-  const [tab, setTab] = useState<"products" | "packing" | "team">("products");
+function CostsSheet({ d, start, onClose }: { d: LD; start: "products" | "other"; onClose: () => void }) {
+  const [tab, setTab] = useState<"products" | "packing" | "team" | "other">(start);
   useEffect(() => { const k = (e: KeyboardEvent) => e.key === "Escape" && onClose(); window.addEventListener("keydown", k); return () => window.removeEventListener("keydown", k); }, [onClose]);
-  const tabs = [["products", "Product costs"], ["packing", "Packing"], ["team", "Team pay"]] as const;
+  const tabs = [["products", "Product costs"], ["packing", "Packing"], ["team", "Team pay"], ["other", "Other expenses"]] as const;
   return (
     <div className="fixed inset-0 z-[60] flex justify-end">
       <button type="button" aria-label="Close" onClick={onClose} className="pnl-dim absolute inset-0 bg-black/30" />
@@ -425,8 +443,54 @@ function CostsSheet({ d, onClose }: { d: LD; onClose: () => void }) {
           {tab === "products" && <ProductCosts d={d} />}
           {tab === "packing" && <Packing d={d} />}
           {tab === "team" && <TeamPay d={d} />}
+          {tab === "other" && <OtherExpenses d={d} />}
         </div>
       </aside>
+    </div>
+  );
+}
+
+/** The store's own other expenses (rent, electricity …) for the period: add on a day, remove a wrong one. */
+function OtherExpenses({ d }: { d: LD }) {
+  const f = useFetcher<{ ok: string | null; error: string | null }>();
+  const del = useFetcher<{ ok: string | null; error: string | null }>();
+  const form = useRef<HTMLFormElement>(null);
+  useEffect(() => { if (f.state === "idle" && f.data?.ok) form.current?.reset(); }, [f.state, f.data]);
+  const total = d.expenses.reduce((a, e) => a + e.paise, 0);
+  return (
+    <div className="space-y-4 border-t border-rule px-5 py-4">
+      <p className="text-[12.5px] text-ink-soft">Anything else the store spends: rent, electricity, internet, tea, travel. Each one is a cost in the P&L on its day, so pick the range that includes that day to see it.</p>
+      <f.Form ref={form} method="post" className="grid gap-2.5 rounded-xl bg-paper p-3 sm:grid-cols-[auto_minmax(0,1fr)_auto] sm:items-end">
+        <input type="hidden" name="intent" value="expense-add" />
+        <label className="text-[11px]"><span className="block text-ink-soft">Date</span><input name="day" type="date" required max={d.today} defaultValue={d.today} className="input h-9" /></label>
+        <label className="text-[11px]"><span className="block text-ink-soft">What for</span>
+          <input name="category" required list="expense-categories" maxLength={40} placeholder="Rent, Electricity …" className="input h-9 w-full" />
+          <datalist id="expense-categories">{d.categories.map((c) => <option key={c} value={c} />)}</datalist>
+        </label>
+        <label className="text-[11px]"><span className="block text-ink-soft">Amount (₹)</span><input name="amount" inputMode="decimal" required placeholder="0" className="input h-9 w-28" /></label>
+        <label className="text-[11px] sm:col-span-2"><span className="block text-ink-soft">Note (optional)</span><input name="note" maxLength={120} placeholder="e.g. December rent" className="input h-9 w-full" /></label>
+        <button type="submit" disabled={f.state !== "idle"} className="btn-primary h-9">{f.state !== "idle" ? "Adding…" : "Add expense"}</button>
+        <div className="sm:col-span-3"><Msg f={f} /></div>
+      </f.Form>
+      <div>
+        <div className="mb-2 flex items-baseline justify-between text-[13px]"><span className="font-semibold">In {d.label}</span><span className="num font-semibold">{rp(total)}</span></div>
+        {d.expenses.length === 0 ? <p className="text-[12.5px] text-ink-faint">No other expenses in this period.</p> : (
+          <ul className="divide-y divide-rule rounded-xl ring-1 ring-rule">
+            {d.expenses.map((e) => (
+              <li key={e.id} className="flex items-center gap-3 px-3 py-2 text-[13px]">
+                <span className="w-24 shrink-0 text-ink-soft">{dmy(e.day)}</span>
+                <span className="min-w-0 flex-1"><span className="font-medium">{e.category}</span>{e.note && <span className="block truncate text-[11.5px] text-ink-faint">{e.note}</span>}</span>
+                <span className="num font-semibold">{rp(e.paise)}</span>
+                <del.Form method="post" onSubmit={(ev) => { if (!window.confirm(`Remove ${e.category} ${rp(e.paise)}?`)) ev.preventDefault(); }}>
+                  <input type="hidden" name="intent" value="expense-delete" /><input type="hidden" name="id" value={e.id} />
+                  <button type="submit" aria-label="Remove" className="grid h-7 w-7 place-items-center rounded-lg text-ink-faint transition hover:bg-paper hover:text-[#b42318]">×</button>
+                </del.Form>
+              </li>
+            ))}
+          </ul>
+        )}
+        <Msg f={del} />
+      </div>
     </div>
   );
 }

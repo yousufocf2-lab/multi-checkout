@@ -6,6 +6,7 @@
 //   Salaries – each member's salary on each day of the range (from their salary history) + incentives earned
 //   Revenue  – delivered orders only (RTO / in-transit earn nothing yet)
 import { claimsReceived } from "./lost-claims.server";
+import { expensesIn } from "./expenses.server";
 import { codPayoutDay } from "./cod-payout";
 import { and, eq, gte, inArray, isNotNull, lt, sql } from "drizzle-orm";
 import { db, incentiveRules, orders, stores, usageBills, waMessages, wallets, walletTransactions, type PackItem, type PackSet, type Store } from "~/db.server";
@@ -209,6 +210,8 @@ export async function pnl(store: Store, range: Range, opts: { all?: boolean; exc
   const stock = await stockCostsFor(store.id, store.ownerId ?? null, shipped.map((o) => o.id), from, to).catch((e) => { console.error("[pnl] stock", e); return null; });
   // Money the courier paid back for lost / stolen parcels, on the day it came
   const claims = await claimsReceived(store.id, from, to).catch(() => ({ paise: 0, count: 0 }));
+  // The store's own other expenses (rent, electricity …) on their days
+  const other = await expensesIn(store.id, range.since, range.until).catch(() => ({ total: 0, count: 0, byCategory: [] as { category: string; paise: number; count: number }[] }));
   const legacyPackOf = packOf;
   const packOfOrder = (id: string) => { const x = stock?.per.get(id); return x ? x.pack : stock?.packTracked ? stock.lumps.get(id) ?? 0 : legacyPackOf(id); };
   const packTotal = Math.round(shipped.reduce((a, o) => a + packOfOrder(o.id), 0));
@@ -244,7 +247,7 @@ export async function pnl(store: Store, range: Range, opts: { all?: boolean; exc
   }).sort((a, b) => (b.at ?? "").localeCompare(a.at ?? ""));
   const stockLoss = stock?.loss ?? 0;
   productPaise += stockLoss;
-  const costs = adsPaise + shipping + pack.total + salaryPaise + servedPaise + incentivePaise + productPaise + gp.total;
+  const costs = adsPaise + shipping + pack.total + salaryPaise + servedPaise + incentivePaise + productPaise + gp.total + other.total;
   // The serving team shows as one team-pay line (salaries: what this store pays for team work)
   if (servedPay) teamPay.push({ name: `${servedPay.host} team (per shipped order)`, full: servedPaise, stores: 1, salary: servedPaise, incentive: 0, hasIncentive: false, note: servedPay.note });
   const nameOf = new Map(team.list.map((m) => [m.id, m.name]));
@@ -252,6 +255,7 @@ export async function pnl(store: Store, range: Range, opts: { all?: boolean; exc
     shipped: n, delivered, rto, inTransit: n - delivered - rto, days,
     revenue, ads: adsPaise, shipping, rtoLoss, growpefy: gp, packing: pack.total, salaries: salaryPaise + servedPaise, incentives: incentivePaise, product: productPaise, profit: revenue + claims.paise - costs, teamPay,
     claims: claims.paise, claimsCount: claims.count,
+    other: other.total, otherCount: other.count, otherBy: other.byCategory,
     stockLoss, stockLossPieces: stock?.lossPieces ?? 0,
     perShipped: { ads: Math.round(adsEach), salary: Math.round(salaryEach), packing: Math.round(packEach), shipping: n ? Math.round(shipping / n) : 0 },
     pack: { ...pack, sets },
