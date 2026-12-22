@@ -336,7 +336,10 @@ function Breakdown({ d, onOther }: { d: LD; onOther: () => void }) {
   const rows = [
     { l: "Delivered value", v: p.revenue, c: "#0B5D4B" },
     ...(p.claims > 0 ? [{ l: `Lost / stolen money received (${p.claimsCount})`, v: p.claims, c: "#12b76a" }] : []),
-    { l: "Product cost", v: -p.product, c: "#667085" },
+    { l: "Product cost", v: -p.product, c: "#667085",
+      sub: [`${p.productSplit.delivered.count} delivered ${rp(p.productSplit.delivered.paise)}`,
+        p.productSplit.lost.count ? `${p.productSplit.lost.count} lost by courier ${rp(p.productSplit.lost.paise)}` : null,
+        p.productSplit.stolen.count ? `${p.productSplit.stolen.count} stolen / damaged ${rp(p.productSplit.stolen.paise)}` : null].filter(Boolean).join(" · ") },
     { l: "Ads", v: -p.ads, c: "#2e90fa" },
     { l: "Shipping & RTO", v: -p.shipping, c: "#f79009" },
     { l: "Packing", v: -p.packing, c: "#b54708" },

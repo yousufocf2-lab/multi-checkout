@@ -9,7 +9,7 @@ import { claimsReceived } from "./lost-claims.server";
 import { expensesIn } from "./expenses.server";
 import { codPayoutDay } from "./cod-payout";
 import { and, eq, gte, inArray, isNotNull, lt, sql } from "drizzle-orm";
-import { db, incentiveRules, orders, stores, usageBills, waMessages, wallets, walletTransactions, type PackItem, type PackSet, type Store } from "~/db.server";
+import { db, incentiveRules, lostClaims, orders, stores, usageBills, waMessages, wallets, walletTransactions, type PackItem, type PackSet, type Store } from "~/db.server";
 import { ratesFor } from "./wallet.server";
 import { accountFor } from "./subscription-billing.server";
 import { planById } from "./plans";
@@ -212,6 +212,9 @@ export async function pnl(store: Store, range: Range, opts: { all?: boolean; exc
   const claims = await claimsReceived(store.id, from, to).catch(() => ({ paise: 0, count: 0 }));
   // The store's own other expenses (rent, electricity …) on their days
   const other = await expensesIn(store.id, range.since, range.until).catch(() => ({ total: 0, count: 0, byCategory: [] as { category: string; paise: number; count: number }[] }));
+  // Parcels the courier lost on the way: the product never comes back, so its cost counts like a delivered one
+  const lostIds = n ? new Set((await db.select({ id: lostClaims.orderId }).from(lostClaims)
+    .where(and(eq(lostClaims.storeId, store.id), eq(lostClaims.kind, "lost"))).catch(() => [] as { id: string }[])).map((r) => r.id)) : new Set<string>();
   const legacyPackOf = packOf;
   const packOfOrder = (id: string) => { const x = stock?.per.get(id); return x ? x.pack : stock?.packTracked ? stock.lumps.get(id) ?? 0 : legacyPackOf(id); };
   const packTotal = Math.round(shipped.reduce((a, o) => a + packOfOrder(o.id), 0));
@@ -219,20 +222,22 @@ export async function pnl(store: Store, range: Range, opts: { all?: boolean; exc
   const packEach = n ? pack.total / n : 0;
   const servedPaise = servedPay?.paise ?? 0;
   const adsEach = n ? adsPaise / n : 0, salaryEach = n ? (salaryPaise + servedPaise + incentivePaise) / n : 0;
-  let revenue = 0, shipping = 0, rtoLoss = 0, delivered = 0, rto = 0, missing = 0, productPaise = 0, noCost = 0;
+  let revenue = 0, shipping = 0, rtoLoss = 0, delivered = 0, rto = 0, missing = 0, productPaise = 0, noCost = 0, lostCount = 0, lostProduct = 0, deliveredProduct = 0;
   const list = shipped.map((o) => {
     const isRto = RTO.has(o.ship ?? "");
     const isDel = o.ship === "delivered";
+    const isLost = !isDel && !isRto && lostIds.has(o.id);
     const value = isDel ? (o.method === "prepaid" ? (o.amountPaid ?? o.total) : o.total) : 0; // COD: cash at the door + any advance paid online
     const base = isRto ? o.rtoCost : o.shipCost;
     // Served store: the fee on the shipment, and again on the way back for an RTO
     const ship = base == null ? null : base + (shipFee ? (isRto ? 2 * shipFee : shipFee) : 0);
     // Product cost only once it's delivered (RTO stock comes back), at the cost on the order's date
     const sx = stock?.per.get(o.id);
-    const pc = !isDel ? { paise: 0, missing: 0 } : sx && sx.product != null ? { paise: sx.product, missing: 0 } : orderProductCost(o.items, istDay(o.createdAt), cost);
+    const pc = !isDel && !isLost ? { paise: 0, missing: 0 } : sx && sx.product != null ? { paise: sx.product, missing: 0 } : orderProductCost(o.items, istDay(o.createdAt), cost);
     if (ship == null) missing++;
     if (pc.missing) noCost++;
     revenue += value; shipping += ship ?? 0; productPaise += pc.paise;
+    if (isLost) { lostCount++; lostProduct += pc.paise; } else if (isDel) deliveredProduct += pc.paise;
     if (isRto) { rto++; rtoLoss += ship ?? 0; }
     if (isDel) delivered++;
     const packing = packOfOrder(o.id);
@@ -240,7 +245,7 @@ export async function pnl(store: Store, range: Range, opts: { all?: boolean; exc
     return {
       id: o.id, name: o.name ?? `#${o.id.slice(-6).toUpperCase()}`, status: o.ship, method: o.method === "prepaid" ? "Prepaid" : "COD", price: o.total,
       customer: `${o.customer.firstName} ${o.customer.lastName}`.trim(), city: o.customer.city, pin: o.customer.pincode, awb: o.awb, courier: o.courier,
-      deliveredAt: o.deliveredAt?.toISOString() ?? null, items: o.items.map((l) => `${l.title}${l.variantTitle ? ` (${l.variantTitle})` : ""} × ${l.quantity}`).join("; "), revenue: value, product: isDel ? (pc.missing ? null : pc.paise) : 0,
+      deliveredAt: o.deliveredAt?.toISOString() ?? null, items: o.items.map((l) => `${l.title}${l.variantTitle ? ` (${l.variantTitle})` : ""} × ${l.quantity}`).join("; "), revenue: value, product: isDel || isLost ? (pc.missing ? null : pc.paise) : 0,
       ads: Math.round(adsEach), shipping: ship, salary: Math.round(salaryEach), packing: Math.round(packing), net: value - total, costError: ship == null ? o.costError : null,
       at: o.shippedAt?.toISOString() ?? null,
     };
@@ -257,6 +262,7 @@ export async function pnl(store: Store, range: Range, opts: { all?: boolean; exc
     claims: claims.paise, claimsCount: claims.count,
     other: other.total, otherCount: other.count, otherBy: other.byCategory,
     stockLoss, stockLossPieces: stock?.lossPieces ?? 0,
+    productSplit: { delivered: { count: delivered, paise: deliveredProduct }, lost: { count: lostCount, paise: lostProduct }, stolen: { count: stock?.lossPieces ?? 0, paise: stockLoss } },
     perShipped: { ads: Math.round(adsEach), salary: Math.round(salaryEach), packing: Math.round(packEach), shipping: n ? Math.round(shipping / n) : 0 },
     pack: { ...pack, sets },
     adsError: store.metaAdAccountId ? spend?.error ?? null : "Connect Meta ads to include ad spend.", adsGst,
