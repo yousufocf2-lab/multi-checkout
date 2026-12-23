@@ -15,6 +15,7 @@ import { storePath } from "~/lib/store-code";
 import { isPrincipal } from "~/lib/auth.server";
 import { codIncoming, pnl } from "~/lib/pnl.server";
 import { addExpense, EXPENSE_CATEGORIES, listExpenses, removeExpense } from "~/lib/expenses.server";
+import { stockPage } from "~/lib/stock.server";
 import { RevenueChart } from "~/components/charts";
 import { Icon } from "~/components/Icons";
 import { OrderSheet } from "~/components/OrderSheet";
@@ -43,6 +44,11 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
     return { size, page: Math.max(1, Number(url.searchParams.get(k)) || 1) };
   };
   const [rem, money, cod, products, expenses] = await Promise.all([remittance(store.id, range, pay), pnl(store, range, { all: true }), codIncoming(store), owner ? catalogCosts(store.id) : Promise.resolve([]), listExpenses(store.id, range.since, range.until).catch(() => [])]);
+  // Live stock on top of the P&L: CiberModa for now (later: the products the store picks)
+  const live = store.ownerId ? await stockPage(store.ownerId).then((sp) => sp.items.filter((it) => /ciber\s*moda/i.test(it.name)).map((it) => ({
+    id: it.id, name: it.name, inHand: it.newLeft + it.readyBox + it.readyPanni, fresh: it.newLeft, rtoReady: it.readyBox + it.readyPanni,
+    withCourier: it.withCourier, coming: it.waiting, daysLeft: it.daysLeft, perDay: it.perDay, value: it.newValue + it.readyValue,
+  }))).catch((e) => { console.error("[pnl] live stock", e); return []; }) : [];
   const op = pg("op", "os"), dp = pg("dp", "ds");
   const cut = <T,>(list: T[], p: { size: number; page: number }) => { const pages = Math.max(1, Math.ceil(list.length / p.size)); const page = Math.min(p.page, pages); return { rows: list.slice((page - 1) * p.size, page * p.size), page, pages, size: p.size, total: list.length }; };
   const orders = cut(money.list, op), delivered = cut(rem.list, dp);
@@ -51,7 +57,7 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
     pnl: { ...money, list: orders.rows }, ordersPage: { ...orders, rows: undefined },
     // Every shipped order in the period, for the "which orders" list behind the shipped / delivered / RTO numbers
     shipList: money.list.map((o) => ({ id: o.id, name: o.name, status: o.status, product: o.items, customer: o.customer, city: o.city, paise: o.price, method: o.method, at: o.deliveredAt ?? o.at })),
-    cod, owner, products, today: istDay(new Date()), costAction: `${storePath(store.id)}/product-costs`,
+    live, stockLink: viewer.role === "admin" || viewer.member?.anyOwner ? `/dashboard/stock?owner=${store.ownerId ?? ""}` : "/dashboard/stock", cod, owner, products, today: istDay(new Date()), costAction: `${storePath(store.id)}/product-costs`,
     expenses: expenses.map((e) => ({ id: e.id, day: e.day, category: e.category, paise: e.amountPaise, note: e.note, by: e.createdBy })), categories: EXPENSE_CATEGORIES,
   });
 }
@@ -259,6 +265,7 @@ function PnlView({ d, onCosts, onOther }: { d: LD; onCosts: () => void; onOther:
         <Kpi i={2} label="Total cost" paise={cost} sub={`${rp(p.shipped ? cost / p.shipped : 0)} per shipped order`} />
         <Kpi i={3} label="Ads per shipped order" paise={p.perShipped.ads} sub={p.adsError ?? `${rp(p.ads)} incl. ${p.adsGst}% GST ÷ ${p.shipped.toLocaleString("en-IN")} shipped`} />
       </div>
+      <LiveStock d={d} />
       <Funnel d={d} />
       <div className="grid gap-4 lg:grid-cols-[minmax(0,1.45fr)_minmax(0,1fr)]">
         <Breakdown d={d} onOther={onOther} />
@@ -269,6 +276,45 @@ function PnlView({ d, onCosts, onOther }: { d: LD; onCosts: () => void; onOther:
       </div>
       <PnlOrders d={d} />
     </div>
+  );
+}
+
+/** Stock right now, whatever the range: pieces in hand, with the courier and RTO pieces on the way back. */
+function LiveStock({ d }: { d: LD }) {
+  if (!d.live.length) return null;
+  return (
+    <section className="panel rise p-4 sm:p-5" style={{ animationDelay: "200ms" }}>
+      <div className="mb-3 flex flex-wrap items-baseline justify-between gap-2">
+        <h2 className="flex items-center gap-2 text-[15px] font-semibold"><span className="relative flex h-2 w-2"><span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-emerald-400 opacity-60" /><span className="relative inline-flex h-2 w-2 rounded-full bg-emerald-500" /></span>Live stock</h2>
+        <Link to={d.stockLink} className="text-[12.5px] font-medium text-[#005bd3] hover:underline">Open stock →</Link>
+      </div>
+      <div className="space-y-3">
+        {d.live.map((it) => {
+          const low = it.daysLeft != null && it.daysLeft <= 7;
+          return (
+            <div key={it.id} className="grid grid-cols-2 gap-2 sm:grid-cols-5">
+              <div className="col-span-2 sm:col-span-1">
+                <p className="truncate text-[13px] font-semibold">{it.name}</p>
+                <p className={`text-[11.5px] ${low ? "font-semibold text-[#b42318]" : "text-ink-faint"}`}>{it.daysLeft == null ? "Not enough sales yet for days left" : `About ${it.daysLeft} day${it.daysLeft === 1 ? "" : "s"} left${it.perDay ? ` at ${Math.round(it.perDay * 10) / 10}/day` : ""}`}</p>
+              </div>
+              {([
+                ["In hand", it.inHand, `${it.fresh} new · ${it.rtoReady} RTO ready`, true],
+                ["With courier", it.withCourier, "Shipped, not delivered yet", false],
+                ["RTO coming", it.coming, "On the way back", false],
+                ["Stock value", null, rp(it.value), false],
+              ] as const).map(([l, n, sub, big]) => (
+                <div key={l} className={`rounded-xl px-3 py-2 ${big ? "bg-emerald-50 ring-1 ring-emerald-200" : "bg-paper"}`}>
+                  <p className="text-[11px] text-ink-soft">{l}</p>
+                  <p className={`num font-semibold ${big ? "text-[22px] leading-tight text-[#067647]" : "text-[17px]"}`}>{n == null ? sub : n.toLocaleString("en-IN")}</p>
+                  {n != null && <p className="truncate text-[11px] text-ink-faint">{sub}</p>}
+                </div>
+              ))}
+            </div>
+          );
+        })}
+      </div>
+      <p className="mt-2 text-[11px] text-ink-faint">Right now, not for the dates picked above. Goes down when the courier picks up a parcel, up when an RTO piece is checked in good.</p>
+    </section>
   );
 }
 
