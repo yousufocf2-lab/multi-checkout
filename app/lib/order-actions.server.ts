@@ -32,7 +32,9 @@ const name = (o: Order) => o.shopifyOrderName ?? `#${o.id.slice(-6).toUpperCase(
 export async function shipOrders(store: Store, ids: string[], courier: string | null, by: string) {
   const accs = await bookableCouriers([store.id]);
   if (!accs.length) return { shipped: [] as string[], failed: [{ name: "", error: "Connect a courier first (Shipping → Shipments)." }] };
-  const acc = (courier && (accs.find((a) => String(a.id) === courier) ?? accs.find((a) => a.courier === courier))) || accs[0];
+  // A courier picked by hand is used as picked; otherwise only an account with "Books orders" on
+  const acc = (courier && (accs.find((a) => String(a.id) === courier) ?? accs.find((a) => a.courier === courier && a.autoShip))) || accs.find((a) => a.autoShip);
+  if (!acc) return { shipped: [] as string[], failed: [{ name: "", error: "No courier account has \"Books orders\" on (Shipping → Couriers)." }] };
   const list = await db.select().from(orders).where(and(eq(orders.storeId, store.id), inArray(orders.id, ids.slice(0, 100))));
   const shipped: string[] = [], failed: { name: string; error: string }[] = [];
   for (const o of list) {

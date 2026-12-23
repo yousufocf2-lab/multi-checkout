@@ -89,6 +89,8 @@ export async function bookOrder(store: Store, o: Order, acc: Pick<CourierAccount
     await db.update(orders).set({ awb: r.awb, courier: "delhivery", courierAccountId: acc.id ?? null, shipStatus: "pickup_pending", shipStatusRaw: "Manifested", shipStatusAt: new Date(), shipCheckedAt: new Date(0), shipError: null, shipBookAt: new Date() }).where(eq(orders.id, o.id));
     console.log(`[auto-ship] ${store.name} ${o.id} -> Delhivery ${r.awb}`);
   } else {
+    // Delhivery's wallet ran out: say it plainly (the order books on its own after a recharge, on the same account)
+    if (/insufficient balance/i.test(r.error ?? "")) r.error = `${(acc as { name?: string | null }).name || "Delhivery"}: wallet balance is low. Recharge it in Delhivery One; the order books on its own after that.`;
     await db.update(orders).set({ shipError: r.error, shipBookAt: new Date() }).where(eq(orders.id, o.id));
     console.warn(`[auto-ship] ${store.name} ${o.id}: ${r.error}`);
   }
@@ -267,8 +269,10 @@ export function startAutoShip() {
   if (globalThis.__autoShip || !process.env.DATABASE_URL) return;
   void breakDec21().catch((e) => console.error("[auto-ship] break", e));
   void import("./stand-in.server").then((m) => m.startStandInWatcher());
+  setTimeout(() => void import("./courier-move.server").then((m) => m.moveOldBookingsDec23()).catch((e) => console.error("[courier-move]", e)), 20_000);
   globalThis.__autoShip = setInterval(() => {
-    void runAutoShip().catch((e) => console.error("[auto-ship]", e));
+    void import("./courier-move.server").then((m) => m.moveOldBookingsDec23()).catch((e) => console.error("[courier-move]", e))
+      .then(() => runAutoShip()).catch((e) => console.error("[auto-ship]", e));
     // New orders reach the calling team even when nobody has the page open
     void import("./calls.server").then((m) => m.assignAllCalls()).catch((e) => console.error("[calls]", e));
     void import("./abandoned-calls.server").then((m) => m.assignAllAbandoned()).catch((e) => console.error("[abandoned-calls]", e));
@@ -313,9 +317,10 @@ export async function failedShipments(storeId: number) {
  * a pincode error moves on to the next courier. Ignores the shipping rule and the retry wait (the store asked for it).
  */
 export async function reshipOrders(store: Store, ids: string[]) {
-  const couriers = (await db.select().from(courierAccounts).where(and(eq(courierAccounts.storeId, store.id), inArray(courierAccounts.courier, BOOKS)))
+  // Only accounts with "Books orders" on: an account the store turned off never books, not even as a fallback
+  const couriers = (await db.select().from(courierAccounts).where(and(eq(courierAccounts.storeId, store.id), inArray(courierAccounts.courier, BOOKS), eq(courierAccounts.autoShip, true)))
     .orderBy(asc(courierAccounts.priority), asc(courierAccounts.createdAt))).filter(bookable);
-  if (!couriers.length) return { error: "Connect Delhivery (with a pickup location) or Shiprocket under Shipments first.", results: [] as { id: string; name: string; ok: boolean; message: string }[] };
+  if (!couriers.length) return { error: "No courier account has \"Books orders\" on (Shipping → Couriers).", results: [] as { id: string; name: string; ok: boolean; message: string }[] };
   const list = ids.length ? await db.select().from(orders).where(and(
     eq(orders.storeId, store.id), inArray(orders.id, ids.slice(0, 200)), inArray(orders.status, ["paid", "cod_placed"]), isNull(orders.awb), isNull(orders.courierRef),
     or(isNull(orders.confirmStatus), ne(orders.confirmStatus, "cancelled"), eq(orders.callStatus, "confirmed")),
@@ -349,7 +354,7 @@ export async function shipAllConfirmed(store: Store) {
   const { servedIds, serveLinks } = await import("./served.server");
   const ids = await servedIds(store.id);
   const links = await serveLinks();
-  const couriersOf = async (storeId: number) => (await db.select().from(courierAccounts).where(and(eq(courierAccounts.storeId, storeId), inArray(courierAccounts.courier, BOOKS)))
+  const couriersOf = async (storeId: number) => (await db.select().from(courierAccounts).where(and(eq(courierAccounts.storeId, storeId), inArray(courierAccounts.courier, BOOKS), eq(courierAccounts.autoShip, true)))
     .orderBy(asc(courierAccounts.priority), asc(courierAccounts.createdAt))).filter(bookable);
   const list = await db.select().from(orders).where(and(
     inArray(orders.storeId, ids), inArray(orders.status, ["paid", "cod_placed"]), isNull(orders.awb), isNull(orders.courierRef),
