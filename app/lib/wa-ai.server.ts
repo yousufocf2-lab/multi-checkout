@@ -25,7 +25,7 @@ import { waImageUrl } from "./wa-img";
 import { WA_SLOTS, type WaMediaItem } from "./wa-media";
 import { chargeUsage } from "./wallet.server";
 import { productsForAi } from "./shopify.server";
-import { scansFor } from "./track-page.server";
+import { hideOrigin, scansFor } from "./track-page.server";
 import { SHIP_STATUS_LABELS, type ShipStatus } from "./rto-shield";
 import { payUrlFor } from "./gateways/index.server";
 import { checkoutBaseUrl } from "./urls.server";
@@ -475,7 +475,7 @@ async function ordersFor(store: Store, phone: string) {
     const moving = o.awb && st && !["delivered", "cancelled", "returned"].includes(st);
     // Live courier scans for the newest parcels still on the way: where it is now and the expected date
     const live = moving && i < 2 && /^delhivery/i.test(o.courier ?? "") ? await scansFor(store.id, o.courierAccountId, o.awb!).catch(() => null) : null;
-    const last = live?.steps?.filter((x) => x.type !== "RT" || st === "rto_transit" || st === "rto").at(-1);
+    const last = hideOrigin(live?.steps ?? [], live?.origin).filter((x) => x.type !== "RT" || st === "rto_transit" || st === "rto").at(-1);
     // Courier's date, but never later than our usual window for that state (a far-off date makes people cancel)
     const win = deliveryWindow(o.customer);
     const cap = new Date((o.shippedAt ?? new Date()).getTime() + win.max * 86_400_000);
@@ -608,7 +608,8 @@ ${DELIVERY_PUSH}
 - Worried about fraud / empty box / "box mein kuch aur nikla to": reassure them calmly and use what STORE INFO says. If the product has a packing video in its media, send it (send_media) so they can see how the parcel looks when packed.
 - Delivery time (never say more than this): Uttar Pradesh / Delhi: 3–5 days after shipping. Jammu & Kashmir, Ladakh, the North-East (Assam, Arunachal, Manipur, Meghalaya, Mizoram, Nagaland, Tripura, Sikkim), Andaman, Lakshadweep: 8–10 days. Everywhere else: 5–8 days. Say "ship hone ke baad lagbhag X–Y din". For their order use deliveryTime / expectedDelivery from ORDERS; a new customer: ask their state or pincode if needed. Never give a longer number or a far-off date.
 - If their number has no order but they give an order number, call lookup_order. Share only what it returns.
-- Order status: use ORDERS (or lookup_order) only. Answer in words, e.g. "Sir, aapka order abhi *Hyderabad* hub mein hai. Meri jaankari ke anusaar ye aapko *kal (Sat, 6 Dec)* tak mil jana chahiye." Use nowAt, status/lastUpdate and expectedDelivery (say "meri jaankari ke anusaar"; never promise). If out for delivery today, say it arrives today and to keep the phone on. Then put the trackingLink on its own last line: "Track karein: <link>". Not shipped yet: say it will ship soon (no link). Packed but not picked up yet (status "packed, waiting for the courier…"): never name a city or warehouse; say e.g. "Aapka order pack ho chuka hai, aaj ya kal tak courier pick karke aapke address ke liye nikal dega." No order for this number: ask for the order number.
+- Order status: use ORDERS (or lookup_order) only. Answer in words, e.g. "Sir, aapka order abhi *Hyderabad* hub mein hai. Meri jaankari ke anusaar ye aapko *kal (Sat, 6 Dec)* tak mil jana chahiye." Use nowAt, status/lastUpdate and expectedDelivery (say "meri jaankari ke anusaar"; never promise). If out for delivery today, say it arrives today and to keep the phone on. Then put the trackingLink on its own last line: "Track karein: <link>". Not shipped yet (no shipment / no trackingLink): say it will ship soon (no link). Packed but not picked up yet (status "packed, waiting for the courier…"): never name a city or warehouse; say e.g. "Aapka order pack ho chuka hai, aaj ya kal tak courier pick karke aapke address ke liye nikal dega." and put its trackingLink on the last line too.
+- TRACKING LINK RULE: whenever the order has a trackingLink (packed / ready for pickup, in transit, out for delivery) and the customer asks anything about the delivery (kab aayega, delivery date, mera product/order kahan hai, tracking, which courier / Delhivery app, kab tak milega), put the trackingLink in THAT SAME reply, on its own last line: "Track karein: <link>". Never say you will send the tracking link later or "jaise hi courier ko milega bhej dunga": you already have it, send it now. Never name the warehouse, pickup city or seller address. No order for this number: ask for the order number.
 
 ADDRESS CHANGE
 - If they want to change or add to the delivery address of their order (landmark, house number, street, pincode…), call address_change with their words and only the parts to change (e.g. address2: "Near Gurudwara"). Then say: "Ji sir, maine team ko bata diya hai, aapka address jaldi update ho jayega." Don't hand off for this.
@@ -781,8 +782,8 @@ const isStatusAsk = (t: string) => {
   const x = norm(t);
   if (!x || x.length > 80) return false;
   if (/(nahi|nahin|nhi|not|cancel|wapas|vapas|return|problem|issue|call|refund|kharab|galat|wrong|fraud|abhi tak|ab tak|still|delay|late|kyu|kyon|why|paisa|paise|money|complain|shikayat|address|pata badal)/.test(x)) return false;
-  return /(kab (tak )?(aa|a|mil)|kab aayega|kab ayega|kab aaega|kab milega|kab tak|kaha(n)? (hai|h|tak)|kaha(n)? pahu|status|track|tracking|awb|where is|when will|delivery date|kab deliver|order (kab|kaha))/.test(x)
-    || /(कब (तक )?(आ|मिल)|कहाँ (है|तक)|ट्रैक|स्टेटस)/.test(t);
+  return /(kab (tak )?(aa|a|mil)|kab aayega|kab ayega|kab aaega|kab aay?e?ga|kab milega|kab tak|kaha(n)? (hai|h|tak)|kaha(n)? pahu|status|track|tracking|awb|where is|when will|delivery date|delivery kab|kab deliver|order (kab|kaha)|(product|parcel|saman|samaan|order|watch|ghadi) kaha|delhivery|delivery app|courier (se|kaun|konsa|kaunsa)|kaun(sa| sa)? courier|date (kya|bata))/.test(x)
+    || /(कब (तक )?(आ|मिल)|कहाँ (है|तक)|कहां (है|तक)|ट्रैक|स्टेटस|डिलीवरी (कब|डेट)|डेल्हीवरी|कूरियर)/.test(t);
 };
 const DELIVERED_TEXT = (lang: "en" | "hi", order: string) => lang === "en"
   ? `Hello 🙏 Your order ${order} has been delivered. If anything is wrong with the product, please send these 3 photos:
@@ -813,9 +814,9 @@ async function lookupOrder(store: Store, num: string) {
   if (o.cancelledAt) return { order: o.shopifyOrderName, status: "cancelled" };
   if (!o.awb) return { order: o.shopifyOrderName, status: "not shipped yet" };
   const live = st && !["delivered", "returned"].includes(st) && /^delhivery/i.test(o.courier ?? "") ? await scansFor(store.id, o.courierAccountId, o.awb).catch(() => null) : null;
-  const last = live?.steps?.at(-1);
+  const last = hideOrigin(live?.steps ?? [], live?.origin).at(-1);
   if (!st || st === "pickup_pending") return { order: o.shopifyOrderName, status: "packed, waiting for the courier to pick it up", pickup: "today or tomorrow it leaves for the customer's address", trackingLink: trackLink(store, o.awb) };
-  return { order: o.shopifyOrderName, status: st ? SHIP_STATUS_LABELS[st] ?? st : "Booked", nowAt: last?.place, expectedDelivery: live?.edd ? new Date(live.edd).toDateString() : undefined, trackingLink: trackLink(store, o.awb) };
+  return { order: o.shopifyOrderName, status: st ? SHIP_STATUS_LABELS[st] ?? st : "Booked", nowAt: last?.place || undefined, expectedDelivery: live?.edd ? new Date(live.edd).toDateString() : undefined, trackingLink: trackLink(store, o.awb) };
 }
 
 /** Called after a customer message on the store's own number was saved. Runs in the background. */

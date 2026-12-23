@@ -29,12 +29,28 @@ export async function scansFor(storeId: number, accountId: number | null, awb: s
   return v;
 }
 
+/**
+ * Customers never see where the parcel leaves from: scans at the pickup city / warehouse lose their place,
+ * and that name is taken out of the scan notes too. (The first scan's place is the origin when Delhivery doesn't say.)
+ */
+export function hideOrigin<T extends { place: string; note: string }>(steps: T[], origin?: string | null): T[] {
+  const key = (s: string) => s.toLowerCase().replace(/[^a-z]/g, "");
+  const o = key(origin || steps.find((x) => x.place)?.place || "");
+  if (!o) return steps;
+  const re = new RegExp((origin || steps.find((x) => x.place)?.place || "").replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "gi");
+  return steps.map((x) => {
+    const p = key(x.place);
+    const fromOrigin = p && (p === o || p.startsWith(o) || o.startsWith(p));
+    return { ...x, place: fromOrigin ? "" : x.place, note: x.note.replace(re, "").replace(/\s{2,}/g, " ").trim().replace(/\s*\b(from|at|in)\s*[.,]?$/i, "") };
+  });
+}
+
 type Row = typeof orders.$inferSelect;
 async function parcel(store: Store, o: Row): Promise<Parcel> {
   const status = (o.shipStatus ?? null) as ShipStatus | null;
   const dl = o.awb && /^delhivery/i.test(o.courier ?? "") ? await scansFor(store.id, o.courierAccountId, o.awb) : null;
   // Customers see forward progress only; a parcel on its way back reads "Returning to the seller"
-  const steps = (dl?.steps ?? []).filter((s) => s.type !== "RT" || status === "rto_transit" || status === "rto");
+  const steps = hideOrigin(dl?.steps ?? [], dl?.origin).filter((s) => s.type !== "RT" || status === "rto_transit" || status === "rto");
   const eddRaw = dl?.edd ?? (o.waAlerts as { edd?: string } | null)?.edd ?? null;
   return {
     name: o.shopifyOrderName || `#${o.id.slice(-6).toUpperCase()}`, at: o.createdAt.toISOString(),
