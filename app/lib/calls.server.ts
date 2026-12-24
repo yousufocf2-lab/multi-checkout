@@ -61,7 +61,7 @@ const open = (storeId: number) => and(
 );
 
 /**
- * Follow-ups another caller set 24+ hours ago go to the follow-up callers (in turn) and stay with them.
+ * Follow-ups another caller set 24+ hours ago go to the follow-up callers (in turn), into their To call, and stay with them.
  * A follow-up a follow-up caller sets stays with them.
  */
 async function handOffFollowUps(store: Store, everyone: Caller[]) {
@@ -77,7 +77,8 @@ async function handOffFollowUps(store: Store, everyone: Caller[]) {
   for (const o of rows) {
     const pool = fol.some((m) => m.products.length) ? eligibleFor(o.items, fol) : fol;
     const m = (pool.length ? pool : fol)[i++ % (pool.length || fol.length)];
-    await db.update(orders).set({ assignedTo: m.id, assignedAt: new Date(), assignPinned: true }).where(eq(orders.id, o.id));
+    // In her To call: she calls it fresh, and puts it in her own follow-up if she wants
+    await db.update(orders).set({ assignedTo: m.id, assignedAt: new Date(), assignPinned: true, callStatus: null, followUpAt: null }).where(eq(orders.id, o.id));
   }
   if (rows.length) console.log(`[calls] store ${store.id}: ${rows.length} follow-up(s) older than 24h handed to ${fol.map((m) => m.name).join(", ")}`);
   return rows.length;
@@ -190,7 +191,7 @@ export async function callBoard(store: Store, me: number | null, tab: CallTab, s
   const to = new Date(new Date(`${until}T00:00:00+05:30`).getTime() + 86400_000);
   // Orders nobody has acted on yet stay on the board whatever dates are picked, so a caller can't forget them:
   // not called yet (and not shipped) from the last 14 days, and every follow-up from the last 30 days.
-  const carried = sql`((${bucket} = 'to_call' and ${orders.status} in ('paid','cod_placed') and ${orders.awb} is null and ${orders.courierRef} is null and ${orders.createdAt} >= now() - interval '14 days')
+  const carried = sql`((${bucket} = 'to_call' and ${orders.status} in ('paid','cod_placed') and ${orders.awb} is null and ${orders.courierRef} is null and ${orders.createdAt} >= now() - (case when ${orders.assignPinned} then interval '30 days' else interval '14 days' end))
     or (${bucket} = 'follow_up' and ${orders.status} in ('paid','cod_placed') and ${orders.createdAt} >= now() - interval '30 days')
     or (${bucket} = 'wai' and ${orders.status} in ('paid','cod_placed') and ${orders.createdAt} >= now() - interval '14 days'))`;
   // The day an order belongs to in each tab
@@ -461,4 +462,14 @@ export async function shaziyaFixDec24() {
     )).returning({ id: orders.id });
     console.log(`[calls] fix: ${m.name} (${m.id}) is Fusion #8's follow-up caller; ${moved.length} #8 follow-up(s) moved to her`);
   }
+}
+
+/** 24 Dec 2026 (told on chat): the follow-ups handed to Fusion's Shaziya go in her To call, not her Follow-up. */
+export async function shaziyaToCallDec24() {
+  const r = await db.update(orders).set({ callStatus: null, followUpAt: null }).where(and(
+    eq(orders.assignedTo, 13), eq(orders.callStatus, "follow_up"), gte(orders.assignedAt, new Date("2026-12-24T08:54:00Z")),
+    sql`lower(trim(coalesce(${orders.callBy}, ''))) <> 'shaziya khan'`,
+    sql`not exists (select 1 from order_call_events e where e.order_id = "orders"."id" and e.created_at >= '2026-12-24T08:54:00Z' and e.kind in ('manual','provider'))`,
+  )).returning({ id: orders.id });
+  if (r.length) console.log(`[calls] ${r.length} handed-over follow-up(s) moved to Shaziya Khan's To call`);
 }
