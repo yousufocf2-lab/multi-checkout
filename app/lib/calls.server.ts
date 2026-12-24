@@ -12,6 +12,9 @@ import { db, orderCallEvents, orders, stores, teamMembers, type Order, type Orde
 import { cancelOrders } from "./order-actions.server";
 
 export const CALL_PERM = "confirm";
+/** With CALL_PERM: no new orders, only follow-ups other callers set, 24 hours after they set them */
+export const FOLLOW_ONLY = "followups_only";
+const FOLLOW_HANDOFF_MS = 24 * 3600_000;
 const CALL_PAGE_SIZE = 50;
 const WINDOW_DAYS = 14; // orders older than this aren't put in anyone's queue
 
@@ -37,7 +40,7 @@ export async function callersFor(store: Pick<Store, "id" | "ownerId">) {
   const callers = rows.filter((m) => m.perms.includes(CALL_PERM) && (!m.storeIds || m.storeIds.includes(store.id)) && (!m.expiresAt || m.expiresAt > new Date()));
   // Approved full-day leave today: no new orders (a break doesn't stop them)
   const away = await onLeave(callers.map((m) => m.id)).catch(() => new Set<number>());
-  return callers.filter((m) => !away.has(m.id)).map((m) => ({ id: m.id, name: m.name, products: parseCallProducts(m.callProducts) }));
+  return callers.filter((m) => !away.has(m.id)).map((m) => ({ id: m.id, name: m.name, products: parseCallProducts(m.callProducts), followOnly: m.perms.includes(FOLLOW_ONLY) }));
 }
 
 type Caller = Awaited<ReturnType<typeof callersFor>>[number];
@@ -57,11 +60,56 @@ const open = (storeId: number) => and(
   gte(orders.createdAt, new Date(Date.now() - WINDOW_DAYS * 86400_000)),
 );
 
+/**
+ * Follow-ups another caller set 24+ hours ago go to the follow-up callers (in turn) and stay with them.
+ * A follow-up a follow-up caller sets stays with them.
+ */
+async function handOffFollowUps(store: Store, everyone: Caller[]) {
+  const fol = everyone.filter((m) => m.followOnly);
+  if (!fol.length) return 0;
+  const served = await servedIds(store.id);
+  const rows = await db.select({ id: orders.id, items: orders.items }).from(orders).where(and(
+    inArray(orders.storeId, served), inArray(orders.status, ["paid", "cod_placed"]), eq(orders.callStatus, "follow_up"), isNull(orders.awb), isNull(orders.courierRef),
+    lt(orders.callAt, new Date(Date.now() - FOLLOW_HANDOFF_MS)), gte(orders.createdAt, new Date(Date.now() - 30 * 86400_000)),
+    or(isNull(orders.assignedTo), sql`${orders.assignedTo} not in (${sql.join(fol.map((m) => sql`${m.id}`), sql`, `)})`),
+  )).orderBy(asc(orders.callAt)).limit(500);
+  let i = 0;
+  for (const o of rows) {
+    const pool = fol.some((m) => m.products.length) ? eligibleFor(o.items, fol) : fol;
+    const m = (pool.length ? pool : fol)[i++ % (pool.length || fol.length)];
+    await db.update(orders).set({ assignedTo: m.id, assignedAt: new Date(), assignPinned: true }).where(eq(orders.id, o.id));
+  }
+  if (rows.length) console.log(`[calls] store ${store.id}: ${rows.length} follow-up(s) older than 24h handed to ${fol.map((m) => m.name).join(", ")}`);
+  return rows.length;
+}
+
+/** One-time (24 Dec 2026, asked on chat): Shaziya becomes the follow-up caller, and every follow-up waiting now goes to her. */
+export async function shaziyaFollowUpsDec24() {
+  const ms = await db.select().from(teamMembers).where(and(eq(teamMembers.scope, "owner"), eq(teamMembers.active, true), sql`lower(${teamMembers.name}) like '%shaziya%'`));
+  for (const m of ms) {
+    if (m.perms.includes(FOLLOW_ONLY) || !m.ownerId) continue;
+    await db.update(teamMembers).set({ perms: [...new Set([...m.perms, CALL_PERM, FOLLOW_ONLY])] }).where(eq(teamMembers.id, m.id));
+    const own = await db.select({ id: stores.id }).from(stores).where(eq(stores.ownerId, m.ownerId));
+    const sids = new Set<number>();
+    for (const s of own) if (!m.storeIds || m.storeIds.includes(s.id)) for (const x of await servedIds(s.id)) sids.add(x);
+    if (!sids.size) continue;
+    const moved = await db.update(orders).set({ assignedTo: m.id, assignedAt: new Date(), assignPinned: true }).where(and(
+      inArray(orders.storeId, [...sids]), inArray(orders.status, ["paid", "cod_placed"]), eq(orders.callStatus, "follow_up"), isNull(orders.awb), isNull(orders.courierRef),
+      gte(orders.createdAt, new Date(Date.now() - 30 * 86400_000)), or(isNull(orders.assignedTo), sql`${orders.assignedTo} <> ${m.id}`),
+    )).returning({ id: orders.id });
+    console.log(`[calls] ${m.name} (${m.id}) is now the follow-up caller; ${moved.length} follow-up(s) moved to her`);
+  }
+}
+
 /** Gives every waiting order (none, or a caller who left) to the next caller in turn. */
 export async function assignCalls(store: Store) {
-  const team = await callersFor(store);
-  if (!team.length) return 0;
-  const ids = team.map((m) => m.id);
+  const everyone = await callersFor(store);
+  if (!everyone.length) return 0;
+  // Follow-up callers keep the orders they have, but get no new ones (only follow-ups, see handOffFollowUps)
+  const ids = everyone.map((m) => m.id);
+  const team = everyone.filter((m) => !m.followOnly);
+  const moved = await handOffFollowUps(store, everyone).catch((e) => { console.error("[calls] follow-up handoff", store.id, e); return 0; });
+  if (!team.length) return moved;
   const limited = team.some((m) => m.products.length);
   // This team also calls the orders of stores it serves (e.g. A One Market)
   const served = await servedIds(store.id);
@@ -71,6 +119,7 @@ export async function assignCalls(store: Store) {
     .where(and(inArray(orders.storeId, served), inArray(orders.status, ["paid", "cod_placed"]), gte(orders.createdAt, new Date(Date.now() - WINDOW_DAYS * 86400_000))))
     .orderBy(asc(orders.createdAt)).limit(1000);
   const limitedIds = new Set(team.filter((m) => m.products.length).map((m) => m.id));
+  const folIds = new Set(everyone.filter((m) => m.followOnly).map((m) => m.id)); // their orders stay with them
   const drop: string[] = [];
   const waiting = rows.flatMap((o) => {
     // Confirmed by Wai on WhatsApp: no caller needed
@@ -86,11 +135,11 @@ export async function assignCalls(store: Store) {
     // An order already confirmed on a call stays with whoever confirmed it (e.g. the abandoned-checkout caller who placed it)
     const free = o.assignedTo == null || (!ids.includes(o.assignedTo) && o.callStatus !== "confirmed");
     // Product limits: an order nobody has acted on yet (not called, or in follow-up) moves to the right caller
-    const wrong = limited && o.assignedTo != null && !pool.some((m) => m.id === o.assignedTo) && (o.callStatus == null || o.callStatus === "follow_up");
+    const wrong = limited && o.assignedTo != null && !pool.some((m) => m.id === o.assignedTo) && !folIds.has(o.assignedTo) && (o.callStatus == null || o.callStatus === "follow_up");
     return free || wrong ? [{ id: o.id, pool, o }] : [];
   });
   if (drop.length) await db.update(orders).set({ assignedTo: null, assignedAt: null }).where(and(inArray(orders.storeId, served), inArray(orders.id, drop)));
-  if (!waiting.length) return drop.length;
+  if (!waiting.length) return drop.length + moved;
   let rr = store.callRr ?? 0;
   for (const o of waiting) {
     const m = o.pool[rr % o.pool.length];

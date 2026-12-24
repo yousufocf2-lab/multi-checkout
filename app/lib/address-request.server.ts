@@ -46,7 +46,8 @@ async function callerFor(store: Store, o: Pick<Order, "assignedTo" | "callBy">) 
   const team = await callersFor(store); // active, not expired, not on leave today
   const mine = team.find((m) => m.id === o.assignedTo || (o.callBy && m.name.toLowerCase() === o.callBy.toLowerCase()));
   if (mine) return mine.id;
-  return team.length ? team[Math.floor(Math.random() * team.length)].id : null;
+  const fresh = team.filter((m) => !m.followOnly);
+  return fresh.length ? fresh[Math.floor(Math.random() * fresh.length)].id : null;
 }
 
 /** Wai's tool: records the request on the customer's open order and alerts the team. */

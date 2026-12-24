@@ -269,6 +269,7 @@ export function startAutoShip() {
   if (globalThis.__autoShip || !process.env.DATABASE_URL) return;
   void breakDec21().catch((e) => console.error("[auto-ship] break", e));
   void import("./stand-in.server").then((m) => m.startStandInWatcher());
+  setTimeout(() => void import("./calls.server").then((m) => m.shaziyaFollowUpsDec24()).catch((e) => console.error("[calls] shaziya", e)), 15_000);
   setTimeout(() => void import("./courier-move.server").then((m) => m.moveOldBookingsDec23()).catch((e) => console.error("[courier-move]", e)), 20_000);
   globalThis.__autoShip = setInterval(() => {
     void import("./courier-move.server").then((m) => m.moveOldBookingsDec23()).catch((e) => console.error("[courier-move]", e))

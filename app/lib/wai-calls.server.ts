@@ -271,7 +271,8 @@ export async function requestCall(store: Store, conv: { id: number; phone: strin
   const now = new Date();
   const { callersFor } = await import("./calls.server");
   const team = await callersFor(store).catch(() => []);
-  const caller = team.find((m) => m.id === o.assignedTo)?.id ?? (team.length ? team[Math.floor(Math.random() * team.length)].id : null);
+  const fresh = team.filter((m) => !m.followOnly);
+  const caller = team.find((m) => m.id === o.assignedTo)?.id ?? (fresh.length ? fresh[Math.floor(Math.random() * fresh.length)].id : null);
   const wc: WaiCall = { ...(o.waiCall ?? { kind: "followup", at: now.toISOString() }), outcome: "call_asked", wantsCall: note.slice(0, 200), repliedAt: now.toISOString() };
   await db.update(orders).set({
     callStatus: "follow_up", followUpAt: now, assignedTo: caller ?? o.assignedTo, waiCall: wc, updatedAt: now,
