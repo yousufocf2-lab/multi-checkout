@@ -415,3 +415,50 @@ export async function assignAllCalls() {
   if (!ids.length) return;
   for (const s of await db.select().from(stores).where(inArray(stores.ownerId, ids))) await assignCalls(s).catch((e) => console.error("[calls] assign", s.id, e));
 }
+
+/**
+ * Fix for shaziyaFollowUpsDec24 (24 Dec 2026, told on chat): the follow-up caller is only Fusion Prime #8's Shaziya.
+ * Zavli's Shaziya works on main orders and Zavli has no follow-up caller. A Shaziya outside Fusion #8 gets her normal
+ * calling back, and every follow-up moved to her goes back to the caller who set it (callBy). Fusion's Shaziya keeps
+ * only #8's follow-ups (and the stores #8 serves).
+ */
+export async function shaziyaFixDec24() {
+  const HOST = 8;
+  const [host] = await db.select().from(stores).where(eq(stores.id, HOST)).limit(1);
+  if (!host?.ownerId) return;
+  const fusionIds = await servedIds(HOST);
+  const ms = await db.select().from(teamMembers).where(and(eq(teamMembers.scope, "owner"), sql`lower(${teamMembers.name}) like '%shaz%'`));
+  for (const m of ms) console.log(`[calls] fix: ${m.name} (${m.id}) owner ${m.ownerId} stores ${JSON.stringify(m.storeIds)} active ${m.active} perms ${m.perms.join(",")}`);
+  const isFusion = (m: (typeof ms)[number]) => m.ownerId === host.ownerId && (!m.storeIds || m.storeIds.includes(HOST));
+  for (const m of ms) {
+    const fusion = isFusion(m);
+    if (!fusion && m.perms.includes(FOLLOW_ONLY)) {
+      await db.update(teamMembers).set({ perms: m.perms.filter((p) => p !== FOLLOW_ONLY) }).where(eq(teamMembers.id, m.id));
+      console.log(`[calls] fix: ${m.name} (${m.id}) is not Fusion #8's: back to normal calling`);
+    }
+    // Follow-ups moved to her today that she didn't set: back to who set them, unless she is Fusion's and it is a #8 order
+    const rows = await db.select({ id: orders.id, storeId: orders.storeId, callBy: orders.callBy }).from(orders).where(and(
+      eq(orders.assignedTo, m.id), eq(orders.callStatus, "follow_up"), gte(orders.assignedAt, new Date("2026-12-24T08:54:00Z")),
+      sql`lower(trim(coalesce(${orders.callBy}, ''))) <> ${m.name.trim().toLowerCase()}`,
+    )).limit(2000);
+    const back = rows.filter((o) => !fusion || !fusionIds.includes(o.storeId));
+    if (!back.length) continue;
+    const team = await db.select({ id: teamMembers.id, name: teamMembers.name, ownerId: teamMembers.ownerId }).from(teamMembers).where(and(eq(teamMembers.scope, "owner"), eq(teamMembers.ownerId, m.ownerId!)));
+    let restored = 0, freed = 0;
+    for (const o of back) {
+      const who = team.find((t) => t.id !== m.id && o.callBy && t.name.trim().toLowerCase() === o.callBy.trim().toLowerCase());
+      await db.update(orders).set({ assignedTo: who?.id ?? null, assignedAt: new Date(), assignPinned: false }).where(eq(orders.id, o.id));
+      who ? restored++ : freed++;
+    }
+    console.log(`[calls] fix: ${back.length} follow-up(s) taken back from ${m.name} (${m.id}): ${restored} to the caller who set them, ${freed} back in the queue`);
+  }
+  // Fusion #8's Shaziya: make sure she is the follow-up caller there, with #8's follow-ups
+  for (const m of ms.filter((x) => isFusion(x) && x.active && !x.perms.includes(FOLLOW_ONLY))) {
+    await db.update(teamMembers).set({ perms: [...new Set([...m.perms, CALL_PERM, FOLLOW_ONLY])] }).where(eq(teamMembers.id, m.id));
+    const moved = await db.update(orders).set({ assignedTo: m.id, assignedAt: new Date(), assignPinned: true }).where(and(
+      inArray(orders.storeId, fusionIds), inArray(orders.status, ["paid", "cod_placed"]), eq(orders.callStatus, "follow_up"), isNull(orders.awb), isNull(orders.courierRef),
+      gte(orders.createdAt, new Date(Date.now() - 30 * 86400_000)), or(isNull(orders.assignedTo), sql`${orders.assignedTo} <> ${m.id}`),
+    )).returning({ id: orders.id });
+    console.log(`[calls] fix: ${m.name} (${m.id}) is Fusion #8's follow-up caller; ${moved.length} #8 follow-up(s) moved to her`);
+  }
+}
