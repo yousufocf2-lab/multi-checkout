@@ -6,8 +6,8 @@ import type { IncentiveType } from "~/db/schema";
 import { json } from "@remix-run/node";
 import { Link, useFetcher, useLoaderData, useNavigate, useSearchParams } from "@remix-run/react";
 import { useEffect, useRef, useState } from "react";
-import { and, eq } from "drizzle-orm";
-import { costHistory, db, incentiveRules, stores, teamMembers, type PackItem, type PackSet } from "~/db.server";
+import { and, eq, gte, inArray, sql } from "drizzle-orm";
+import { costHistory, db, incentiveRules, stockReturns, stores, teamMembers, type PackItem, type PackSet } from "~/db.server";
 import { addCost, catalogCosts, istDay } from "~/lib/costs.server";
 import { ProductCostEditor } from "~/components/ProductCosts";
 import { DownloadMenu } from "~/components/DownloadMenu";
@@ -48,7 +48,22 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
   const live = store.ownerId ? await stockPage(store.ownerId).then((sp) => sp.items.filter((it) => /ciber\s*moda/i.test(it.name)).map((it) => ({
     id: it.id, name: it.name, inHand: it.newLeft + it.readyBox + it.readyPanni, fresh: it.newLeft, rtoReady: it.readyBox + it.readyPanni,
     withCourier: it.withCourier, coming: it.waiting, daysLeft: it.daysLeft, perDay: it.perDay, value: it.newValue + it.readyValue,
+    today: { total: 0, good: 0, damaged: 0, stolen: 0 },
   }))).catch((e) => { console.error("[pnl] live stock", e); return []; }) : [];
+  // RTO pieces checked in today (IST), by condition
+  if (live.length && store.ownerId) {
+    const dayStart = new Date(`${istDay(new Date())}T00:00:00+05:30`);
+    const got = await db.select({ itemId: stockReturns.itemId, condition: stockReturns.condition, n: sql<number>`count(*)::int` }).from(stockReturns)
+      .where(and(eq(stockReturns.ownerId, store.ownerId), gte(stockReturns.receivedAt, dayStart), inArray(stockReturns.itemId, live.map((x) => x.id))))
+      .groupBy(stockReturns.itemId, stockReturns.condition).catch(() => []);
+    for (const g of got) {
+      const t = live.find((x) => x.id === g.itemId)?.today;
+      if (!t) continue;
+      t.total += g.n;
+      if (g.condition === "ok" || g.condition === "outer_damaged" || g.condition === "inner_damaged") t.good += g.n;
+      else if (g.condition === "stolen") t.stolen += g.n; else t.damaged += g.n;
+    }
+  }
   const op = pg("op", "os"), dp = pg("dp", "ds");
   const cut = <T,>(list: T[], p: { size: number; page: number }) => { const pages = Math.max(1, Math.ceil(list.length / p.size)); const page = Math.min(p.page, pages); return { rows: list.slice((page - 1) * p.size, page * p.size), page, pages, size: p.size, total: list.length }; };
   const orders = cut(money.list, op), delivered = cut(rem.list, dp);
@@ -292,7 +307,7 @@ function LiveStock({ d }: { d: LD }) {
         {d.live.map((it) => {
           const low = it.daysLeft != null && it.daysLeft <= 7;
           return (
-            <div key={it.id} className="grid grid-cols-2 gap-2 sm:grid-cols-5">
+            <div key={it.id} className="grid grid-cols-2 gap-2 sm:grid-cols-6">
               <div className="col-span-2 sm:col-span-1">
                 <p className="truncate text-[13px] font-semibold">{it.name}</p>
                 <p className={`text-[11.5px] ${low ? "font-semibold text-[#b42318]" : "text-ink-faint"}`}>{it.daysLeft == null ? "Not enough sales yet for days left" : `About ${it.daysLeft} day${it.daysLeft === 1 ? "" : "s"} left${it.perDay ? ` at ${Math.round(it.perDay * 10) / 10}/day` : ""}`}</p>
@@ -301,9 +316,10 @@ function LiveStock({ d }: { d: LD }) {
                 ["In hand", it.inHand, `${it.fresh} new · ${it.rtoReady} RTO ready`, true],
                 ["With courier", it.withCourier, "Shipped, not delivered yet", false],
                 ["RTO coming", it.coming, "On the way back", false],
+                ["RTO received today", it.today.total, it.today.total ? [`${it.today.good} good`, it.today.damaged ? `${it.today.damaged} damaged` : "", it.today.stolen ? `${it.today.stolen} stolen` : ""].filter(Boolean).join(" · ") : "None checked in yet", false],
                 ["Stock value", null, rp(it.value), false],
               ] as const).map(([l, n, sub, big]) => (
-                <div key={l} className={`rounded-xl px-3 py-2 ${big ? "bg-emerald-50 ring-1 ring-emerald-200" : "bg-paper"}`}>
+                <div key={l} className={`rounded-xl px-3 py-2 ${l === "Stock value" ? "col-span-2 sm:col-span-1 " : ""}${big ? "bg-emerald-50 ring-1 ring-emerald-200" : "bg-paper"}`}>
                   <p className="text-[11px] text-ink-soft">{l}</p>
                   <p className={`num font-semibold ${big ? "text-[22px] leading-tight text-[#067647]" : "text-[17px]"}`}>{n == null ? sub : n.toLocaleString("en-IN")}</p>
                   {n != null && <p className="truncate text-[11px] text-ink-faint">{sub}</p>}
