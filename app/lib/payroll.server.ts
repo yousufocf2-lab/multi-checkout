@@ -47,7 +47,7 @@ export type BatchOrder = {
 };
 type StoreBatch = {
   store: { id: number; name: string }; orders: BatchOrder[]; salary: number; rules: Rule[]; all?: boolean;
-  totals: { revenue: number; product: number; ads: number; shipping: number; packing: number; growpefy: number };
+  totals: { revenue: number; product: number; ads: number; shipping: number; packing: number; growpefy: number; claims: number };
 };
 
 /** The batch of one member on one store for a month, as known at `asOf` (deliveries after it don't count yet). */
@@ -104,7 +104,7 @@ async function storeBatch(store: Store, member: { id: number; name: string }, mo
     store: { id: store.id, name: store.name }, orders: list, rules,
     // unpaid leave never changes the incentive
     salary: Math.round(salaryFor(book, member.id, mi.since, soFar(mi.until), { withUnpaid: true }) * share),
-    totals: { revenue: sum("revenue"), product: sum("product"), ads: sum("ads"), shipping: sum("shipping"), packing: sum("packing"), growpefy: sum("growpefy") },
+    totals: { revenue: sum("revenue"), product: sum("product"), ads: sum("ads"), shipping: sum("shipping"), packing: sum("packing"), growpefy: sum("growpefy"), claims: 0 },
   };
 }
 
@@ -127,7 +127,8 @@ async function storeBatchFromPnl(store: Store, member: { id: number; name: strin
   return {
     store: { id: store.id, name: store.name }, orders: list, rules, all: true,
     salary: p.salaries + p.incentives, // team salaries + the others' incentives on this store
-    totals: { revenue: p.revenue, product: p.product, ads: p.ads, shipping: p.shipping, packing: p.packing, growpefy: p.growpefy.total },
+    // Money received includes lost-parcel claims from the courier, like the P&L (their product cost is in Product cost)
+    totals: { revenue: p.revenue + p.claims, product: p.product, ads: p.ads, shipping: p.shipping, packing: p.packing, growpefy: p.growpefy.total, claims: p.claims },
   };
 }
 
@@ -229,8 +230,8 @@ export async function memberBatch(memberId: number, month: string, asOf = new Da
   const lines = used.flatMap((b) => incentiveOf(b));
   const t = used.reduce((a, b) => ({
     revenue: a.revenue + b.totals.revenue, product: a.product + b.totals.product, ads: a.ads + b.totals.ads, shipping: a.shipping + b.totals.shipping,
-    packing: a.packing + b.totals.packing, growpefy: a.growpefy + b.totals.growpefy,
-  }), { revenue: 0, product: 0, ads: 0, shipping: 0, packing: 0, growpefy: 0 });
+    packing: a.packing + b.totals.packing, growpefy: a.growpefy + b.totals.growpefy, claims: a.claims + b.totals.claims,
+  }), { revenue: 0, product: 0, ads: 0, shipping: 0, packing: 0, growpefy: 0, claims: 0 });
   const salary = salaryFor(book, m.id, mi.since, mi.until); // what is paid (unpaid leave days left out)
   const ownCost = salaryFor(book, m.id, mi.since, soFar(mi.until), { withUnpaid: true }); // in the profit: leave never changes the incentive
   // On all store orders the store's team pay (P&L) is the cost; it already holds their own salary
@@ -244,6 +245,14 @@ export async function memberBatch(memberId: number, month: string, asOf = new Da
     counts: { sent: all.length, delivered: all.filter((o) => o.delivered).length, rto: all.filter((o) => o.rto).length, transit: all.filter((o) => o.status === "In transit" || o.status === "Not shipped").length, cancelled: all.filter((o) => o.status === "Cancelled").length },
     incentive: lines.reduce((a, l) => a + l.paise, 0), lines, hasRules: rules.length > 0, orders: all,
     allOrders, // counts every order of the store (delivery manager), not only theirs: the batch is the store's P&L
+    // Each store on its own (matches that store's P&L page for the same month)
+    stores: used.map((b) => {
+      const sal = b.all ? b.salary : 0;
+      const costs = b.totals.product + b.totals.ads + b.totals.shipping + b.totals.packing + b.totals.growpefy + sal;
+      return { id: b.store.id, name: b.store.name, all: Boolean(b.all), totals: { ...b.totals, salary: sal, costs, profit: b.totals.revenue - costs },
+        delivered: b.orders.filter((o) => o.delivered).length, shipped: b.orders.length,
+        incentive: lines.filter((l) => l.store === b.store.name).reduce((a, l) => a + l.paise, 0) };
+    }),
   };
 }
 export type MemberBatch = NonNullable<Awaited<ReturnType<typeof memberBatch>>>;

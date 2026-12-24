@@ -40,7 +40,7 @@ export default function MyPay() {
     ["Shipping", t.shipping, "courier charges, RTO both ways"],
     ["Packing", t.packing, "boxes and labels"],
     ["OTP, WhatsApp, Wai, server", t.growpefy, b.allOrders ? "the month's Growpefy costs" : "the month's Growpefy costs ÷ orders"],
-    b.allOrders ? ["Team pay", t.salary, `the team's salaries and the others' incentives for ${b.month.label} (as on the P&L)`] : ["Salary", t.salary, `${b.member.name}'s salary for ${b.month.label}`],
+    b.allOrders ? ["Team pay", t.salary, `the team's salaries and the others' incentives for ${b.month.label}. ${b.member.name}'s own incentive is not in it (it comes from this profit)`] : ["Salary", t.salary, `${b.member.name}'s salary for ${b.month.label}`],
   ];
   const tiles: [string, number, string][] = b.allOrders
     ? [["Shipped", b.counts.sent, ""], ["Delivered", b.counts.delivered, "text-[#0a7a4b]"], ["On the way", b.counts.transit, "text-[#8a6100]"], ["RTO", b.counts.rto, "text-bad"]]
@@ -92,7 +92,7 @@ export default function MyPay() {
             <p className="text-[12px] font-semibold uppercase tracking-wide text-ink-faint">Profit and loss</p>
             <table className="mt-2 w-full text-[13.5px]">
               <tbody className="divide-y divide-rule">
-                <tr><td className="py-2 font-medium">Money received <span className="block text-[12px] font-normal text-ink-faint">{b.counts.delivered} delivered orders</span></td><td className="num py-2 text-right font-semibold text-[#0a7a4b]">{inr(t.revenue)}</td></tr>
+                <tr><td className="py-2 font-medium">Money received <span className="block text-[12px] font-normal text-ink-faint">{b.counts.delivered} delivered orders{t.claims > 0 ? ` + ${inr(t.claims)} lost-parcel claims` : ""}</span></td><td className="num py-2 text-right font-semibold text-[#0a7a4b]">{inr(t.revenue)}</td></tr>
                 {costLines.map(([l, v, n]) => <tr key={l}><td className="py-2">{l}<span className="block text-[12px] text-ink-faint">{n}</span></td><td className="num py-2 text-right">−{inr(v).replace("−", "")}</td></tr>)}
                 <tr className="border-t-2 border-ink/10"><td className="py-2.5 font-bold">Profit</td><td className={`num py-2.5 text-right text-[16px] font-bold ${t.profit >= 0 ? "text-[#0a7a4b]" : "text-bad"}`}>{inr(t.profit)}</td></tr>
                 {b.allOrders && b.incentive > 0 && (
@@ -128,6 +128,31 @@ export default function MyPay() {
             </div>
           </div>
         </div>
+
+        {b.stores.length > 1 && (
+          <div className="mt-5">
+            <p className="text-[12px] font-semibold uppercase tracking-wide text-ink-faint">Store by store</p>
+            <p className="mt-0.5 text-[12px] text-ink-faint">The batch above adds these stores together. Each row matches that store's P&L page for {b.month.label} (1 – {b.month.until.slice(8)}), except Team pay, which leaves out {b.member.name}'s own incentive.</p>
+            <div className="mt-2 overflow-x-auto">
+              <table className="w-full min-w-[820px] text-left text-[12.5px]">
+                <thead className="border-b border-rule text-ink-faint"><tr>{["Store", "Shipped", "Delivered", "Received", "Product", "Ads", "Shipping", "Packing", "Growpefy", "Team pay", "Profit", "Incentive"].map((h) => <th key={h} className="px-2 py-2 font-medium">{h}</th>)}</tr></thead>
+                <tbody className="divide-y divide-rule">
+                  {b.stores.map((st) => (
+                    <tr key={st.id}>
+                      <td className="px-2 py-1.5 font-semibold">{st.name}</td>
+                      <td className="num px-2 py-1.5">{st.shipped}</td>
+                      <td className="num px-2 py-1.5">{st.delivered}</td>
+                      <td className="num px-2 py-1.5 text-[#0a7a4b]">{inr(st.totals.revenue)}</td>
+                      {[st.totals.product, st.totals.ads, st.totals.shipping, st.totals.packing, st.totals.growpefy, st.totals.salary].map((v, i) => <td key={i} className="num px-2 py-1.5">{inr(v)}</td>)}
+                      <td className={`num px-2 py-1.5 font-semibold ${st.totals.profit >= 0 ? "text-[#0a7a4b]" : "text-bad"}`}>{inr(st.totals.profit)}</td>
+                      <td className="num px-2 py-1.5 font-semibold">{inr(st.incentive)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        )}
 
         <button type="button" onClick={() => setShowOrders(!showOrders)} className="mt-5 text-[13px] font-semibold text-pine hover:underline">{showOrders ? "Hide" : "Show"} all {b.orders.length} orders</button>
         {showOrders && (
