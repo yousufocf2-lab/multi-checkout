@@ -1065,6 +1065,13 @@
       "when": 1799204412000,
       "tag": "0151_cod_first_only",
       "breakpoints": true
+    },
+    {
+      "idx": 152,
+      "version": "7",
+      "when": 1799204413000,
+      "tag": "0152_cod_first_only_chain",
+      "breakpoints": true
     }
   ]
 }

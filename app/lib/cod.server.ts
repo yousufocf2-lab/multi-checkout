@@ -3,9 +3,15 @@ import { customerFlags, db, orders, stores, type Store } from "~/db.server";
 
 export type CodStatus = { allowed: boolean; reason: "disabled" | "paid_online_before" | "cooldown" | "repeat_customer" | null; until: string | null };
 
-/** This store, the store it sends its orders to, and the old websites that send their orders here: one customer history. */
+/** Yusuf's linked stores (Zavli, Fusion Prime #8 and #17, Fusion Old, A One Market): one customer history (told on chat, 25 Dec 2026). */
+const CHAIN = [3, 8, 17, 29, 33];
+
+/** This store, the store it sends its orders to, the old websites that send their orders here, its linked stores: one customer history. */
 async function familyOf(store: Store) {
   const ids = new Set<number>([store.id]);
+  if (CHAIN.includes(store.id)) for (const id of CHAIN) ids.add(id);
+  const g = await import("./store-connect.server").then((m) => m.groupFor(store.id)).catch(() => null);
+  for (const id of g?.storeIds ?? []) ids.add(id);
   if (store.ordersTo) ids.add(store.ordersTo);
   const into = await db.select({ id: stores.id }).from(stores).where(or(eq(stores.ordersTo, store.id), store.ordersTo ? eq(stores.ordersTo, store.ordersTo) : sql`false`));
   for (const r of into) ids.add(r.id);
