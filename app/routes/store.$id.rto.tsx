@@ -52,7 +52,7 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
   return json({
     storeId: store.id, isAdmin: viewer.role === "admin", codEnabled: store.codEnabled,
     shield: { unlocked: courier, on: courier && resolveShield(store.rtoShield).enabled },
-    cod: { cooldownOn: store.codCooldownEnabled, cooldown, blockAfterPrepaid: store.codBlockAfterPrepaid, reorderCancel: store.reorderCancel },
+    cod: { cooldownOn: store.codCooldownEnabled, cooldown, blockAfterPrepaid: store.codBlockAfterPrepaid, reorderCancel: store.reorderCancel, firstOnly: store.codFirstOnly },
     smart: store.smartCheckout,
     otp: { on: store.otpEnabled, prepaid: store.otpPrepaid, cod: store.otpCod, timing: store.otpTiming === "start" ? "start" as const : "end" as const, ready: otpReady(m), price: rates.otp },
     usage,
@@ -81,7 +81,7 @@ export async function action({ request, params }: ActionFunctionArgs) {
     const hours = Math.round(value * (unit === "months" ? 730 : unit === "days" ? 24 : 1));
     const cooldownOn = on("cooldownOn");
     if (cooldownOn && (hours < 1 || hours > MAX_COOLDOWN_HOURS)) return res(null, "Choose a wait time between 1 hour and 12 months");
-    await db.update(stores).set({ codCooldownEnabled: cooldownOn, codCooldownHours: cooldownOn ? hours : store.codCooldownHours, codBlockAfterPrepaid: on("blockAfterPrepaid"), reorderCancel: on("reorderCancel") }).where(eq(stores.id, store.id));
+    await db.update(stores).set({ codCooldownEnabled: cooldownOn, codCooldownHours: cooldownOn ? hours : store.codCooldownHours, codBlockAfterPrepaid: on("blockAfterPrepaid"), reorderCancel: on("reorderCancel"), codFirstOnly: on("firstOnly") }).where(eq(stores.id, store.id));
     return res("COD rules saved");
   }
   if (intent === "otp") {
@@ -206,7 +206,7 @@ function CheckoutLimits({ d, msg }: { d: D; msg: Msg }) {
 function Hero({ d, blocked }: { d: D; blocked: number }) {
   const base = storePath(d.storeId);
   const tiles: { href: string; icon: IconName; label: string; value: string; on: boolean; link?: boolean }[] = [
-    { href: "#cod", icon: "clock", label: "COD rules", value: d.cod.cooldownOn ? `Wait ${d.cod.cooldown.value} ${d.cod.cooldown.unit}` : d.cod.blockAfterPrepaid ? "Online after prepaid" : "Off", on: d.cod.cooldownOn || d.cod.blockAfterPrepaid },
+    { href: "#cod", icon: "clock", label: "COD rules", value: d.cod.cooldownOn ? `Wait ${d.cod.cooldown.value} ${d.cod.cooldown.unit}` : d.cod.blockAfterPrepaid ? "Online after prepaid" : "Off", on: d.cod.cooldownOn || d.cod.blockAfterPrepaid || d.cod.firstOnly },
     { href: "#otp", icon: "lock", label: "OTP", value: d.otp.on ? [d.otp.prepaid && "Prepaid", d.otp.cod && "COD"].filter(Boolean).join(" + ") : "Off", on: d.otp.on },
     { href: "#block", icon: "alert", label: "Block list", value: d.block.on ? `${blocked.toLocaleString("en-IN")} blocked` : "Off", on: d.block.on },
     { href: "#confirm", icon: "chat", label: "Confirmation", value: d.confirm.on ? "WhatsApp" : "Off", on: d.confirm.on },
@@ -291,10 +291,11 @@ function CodForm({ d, msg }: { d: D; msg: Msg }) {
   const [on, setOn] = useState(d.cod.cooldownOn);
   const [after, setAfter] = useState(d.cod.blockAfterPrepaid);
   const [reorder, setReorder] = useState(d.cod.reorderCancel);
-  const active = on || after || reorder;
+  const [first, setFirst] = useState(d.cod.firstOnly);
+  const active = on || after || reorder || first;
   return (
     <Form method="post" id="cod" className="panel scroll-mt-6 space-y-4 p-5">
-      <Head icon="clock" title="COD rules" text="Stop the same customer from piling up Cash on Delivery orders." on={active} setOn={(v) => { setOn(v); if (!v) { setAfter(false); setReorder(false); } }} name="_codMaster" />
+      <Head icon="clock" title="COD rules" text="Stop the same customer from piling up Cash on Delivery orders." on={active} setOn={(v) => { setOn(v); if (!v) { setAfter(false); setReorder(false); setFirst(false); } }} name="_codMaster" />
       <div className={`space-y-2 transition ${active ? "" : "opacity-60"}`}>
         <div className={`rounded-xl border px-4 py-3 transition ${on ? "border-brand/40 bg-pine-tint/40" : "border-rule"}`}>
           <div className="flex flex-wrap items-center gap-3">
@@ -311,6 +312,7 @@ function CodForm({ d, msg }: { d: D; msg: Msg }) {
             </div>
           </div>
         </div>
+        <Row name="firstOnly" checked={first} onChange={setFirst} title="COD only on the first order" text="A number that has ordered before (delivered, RTO or on the way, here or on the old website that sends orders here) can only pay online." />
         <Row name="blockAfterPrepaid" checked={after} onChange={setAfter} title="Online-only after a prepaid order" text="Once a number completes a prepaid order, COD is hidden for it." />
         <Row name="reorderCancel" checked={reorder} onChange={setReorder} title="Cancel the older order on a new order" text="When a number places a new order, its older COD order that hasn't shipped yet is cancelled (reason: Duplicate order)." />
       </div>

@@ -345,6 +345,8 @@ export const stores = pgTable("stores", {
   rtoShield: jsonb("rto_shield").$type<Partial<RtoShieldSettings>>().notNull().default({}),
   // RTO Suite: a new order cancels the same number's older COD order that hasn't shipped
   reorderCancel: boolean("reorder_cancel").notNull().default(false),
+  // COD only on a customer's first order: any earlier order (here, on its old website or the store it sends orders to) → prepaid only
+  codFirstOnly: boolean("cod_first_only").notNull().default(false),
   // Checkout upsell ("You may also like")
   upsellEnabled: boolean("upsell_enabled").notNull().default(true),
   upsellProducts: jsonb("upsell_products").$type<ProductRef[]>().notNull().default([]),

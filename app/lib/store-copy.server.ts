@@ -10,7 +10,7 @@ import {
 // Meta / Google pixels and ad accounts, WhatsApp, wallet, team, couriers, billing.
 const LOOK_FIELDS = [
   "logoUrl", "primaryColor", "supportPhone", "theme", "prepaidDiscountPct", "codDiscountPct", "codEnabled", "codCooldownHours",
-  "codCooldownEnabled", "codBlockAfterPrepaid", "paymentMethods", "otpEnabled", "otpPrepaid", "otpCod", "otpTiming",
+  "codCooldownEnabled", "codBlockAfterPrepaid", "codFirstOnly", "paymentMethods", "otpEnabled", "otpPrepaid", "otpCod", "otpTiming",
   "mixEnabled", "mixBuyQty", "mixFreeQty", "mixFreeWhich", "mixTitle", "mixKeepPrepaid", "mixKeepCod", "mixPrepaidOn", "mixCodOn",
   "mixCodFreeQty", "mixCodFreeWhich", "widgetSettings", "popupCheckout", "tipping", "businessType", "country", "currency",
   "timezone", "unitSystem", "weightUnit", "contactEmail", "business",
