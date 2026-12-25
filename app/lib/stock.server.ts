@@ -342,11 +342,31 @@ export async function pendingReturns(ownerId: number) {
  * RTO parcels the courier has delivered back count in stock at once, as good pieces (told on chat, 25 Dec 2026).
  * The stock manager can still change a piece to damaged / stolen in RTO check-in (recheck).
  */
+const AUTO_BY = "Auto: RTO delivered by courier";
+/** RTOs back before this day were already in the stock count the owner gave (Fusion: stock at home on 21 Dec) */
+const AUTO_FROM: Record<number, string> = { 20: "2026-12-21" };
+
 export async function autoCheckInReturns(ownerId: number) {
-  const list = await pendingReturns(ownerId);
+  const fromDay = AUTO_FROM[ownerId];
+  const from = fromDay ? new Date(`${fromDay}T00:00:00+05:30`).getTime() : 0;
+  // Undo auto check-ins of parcels that came back before that day (they are in the opening count already)
+  if (fromDay) {
+    const old = await db.delete(stockReturns).where(and(eq(stockReturns.ownerId, ownerId), eq(stockReturns.receivedBy, AUTO_BY), isNull(stockReturns.usedMoveId),
+      sql`exists (select 1 from orders o where o.id = ${stockReturns.orderId} and o.ship_status_at < ${new Date(from)})`)).returning({ id: stockReturns.id });
+    if (old.length) await syncCatalogStock(ownerId).catch(() => {});
+    if (old.length) console.log(`[stock] owner ${ownerId}: ${old.length} auto check-in(s) undone (back before ${fromDay}, already in the opening stock)`);
+  }
+  const datedAuto = async () => {
+  // Received on the day the courier delivered it back (so "RTO received today" is today's)
+    await db.execute(sql`update stock_returns r set received_at = o.ship_status_at from orders o
+      where r.order_id = o.id and r.owner_id = ${ownerId} and r.received_by = ${AUTO_BY} and o.ship_status_at is not null and r.received_at > o.ship_status_at`);
+  };
+  await datedAuto();
+  const list = (await pendingReturns(ownerId)).filter((o) => !from || (o.at && new Date(o.at).getTime() >= from));
   const marks = list.flatMap((o) => o.pieces.map((p) => ({ moveId: p.moveId, condition: "ok" as ReturnCondition, style: (p.style ?? "box") as PackStyle })));
   if (!marks.length) return 0;
-  const n = await checkInReturns(ownerId, marks, "Auto: RTO delivered by courier");
+  const n = await checkInReturns(ownerId, marks, AUTO_BY);
+  await datedAuto();
   if (n) console.log(`[stock] owner ${ownerId}: ${n} RTO piece(s) back in stock (courier delivered them back)`);
   return n;
 }
