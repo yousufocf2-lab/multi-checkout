@@ -217,7 +217,7 @@ export async function stockLinkedProducts(storeId: number) {
   return new Set((await db.select({ cat: stockLinks.catalogItemId }).from(stockLinks).where(eq(stockLinks.storeId, storeId))).map((r) => r.cat));
 }
 
-const STOCK_EVERY_MS = 10 * 60_000;
+const STOCK_EVERY_MS = 5 * 60_000;
 declare global {
   // eslint-disable-next-line no-var
   var __stockWatcher: ReturnType<typeof setInterval> | undefined;
@@ -292,7 +292,10 @@ export function startStockWatcher() {
   setTimeout(() => { void openingStockDec21().catch((e) => console.error("[stock] opening stock", e)); }, 20_000);
   const run = async () => {
     const owners = await db.selectDistinct({ id: stockItems.ownerId }).from(stockItems);
-    for (const o of owners) await allocate(o.id, true).catch((e) => console.error(`[stock] owner ${o.id}`, e));
+    for (const o of owners) {
+      await allocate(o.id, true).catch((e) => console.error(`[stock] owner ${o.id}`, e));
+      await autoCheckInReturns(o.id).catch((e) => console.error(`[stock] auto check-in ${o.id}`, e));
+    }
   };
   globalThis.__stockWatcher = setInterval(() => { void run(); }, STOCK_EVERY_MS);
   setTimeout(() => { void run(); }, 60_000);
@@ -333,6 +336,19 @@ export async function pendingReturns(ownerId: number) {
     byOrder.set(r.m.orderId, o);
   }
   return [...byOrder.values()];
+}
+
+/**
+ * RTO parcels the courier has delivered back count in stock at once, as good pieces (told on chat, 25 Dec 2026).
+ * The stock manager can still change a piece to damaged / stolen in RTO check-in (recheck).
+ */
+export async function autoCheckInReturns(ownerId: number) {
+  const list = await pendingReturns(ownerId);
+  const marks = list.flatMap((o) => o.pieces.map((p) => ({ moveId: p.moveId, condition: "ok" as ReturnCondition, style: (p.style ?? "box") as PackStyle })));
+  if (!marks.length) return 0;
+  const n = await checkInReturns(ownerId, marks, "Auto: RTO delivered by courier");
+  if (n) console.log(`[stock] owner ${ownerId}: ${n} RTO piece(s) back in stock (courier delivered them back)`);
+  return n;
 }
 
 /** The stock manager's check of RTO pieces: condition per piece. */
