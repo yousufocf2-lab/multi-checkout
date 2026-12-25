@@ -352,7 +352,7 @@ export async function autoCheckInReturns(ownerId: number) {
   // Undo auto check-ins of parcels that came back before that day (they are in the opening count already)
   if (fromDay) {
     const old = await db.delete(stockReturns).where(and(eq(stockReturns.ownerId, ownerId), eq(stockReturns.receivedBy, AUTO_BY), isNull(stockReturns.usedMoveId),
-      sql`exists (select 1 from orders o where o.id = ${stockReturns.orderId} and o.ship_status_at < ${new Date(from)})`)).returning({ id: stockReturns.id });
+      sql`exists (select 1 from orders o where o.id = ${stockReturns.orderId} and o.ship_status_at < ${new Date(from).toISOString()}::timestamptz)`)).returning({ id: stockReturns.id });
     if (old.length) await syncCatalogStock(ownerId).catch(() => {});
     if (old.length) console.log(`[stock] owner ${ownerId}: ${old.length} auto check-in(s) undone (back before ${fromDay}, already in the opening stock)`);
   }
