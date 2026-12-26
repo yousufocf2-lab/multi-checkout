@@ -5,6 +5,7 @@ import { Form, Link, useFetcher, useSearchParams } from "@remix-run/react";
 import { liveSearch } from "~/lib/live-search";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Icon } from "~/components/Icons";
+import { RangePicker } from "~/components/Overview";
 import { belowFloor, QuickOff } from "~/components/QuickOff";
 import { formatINR as inr, teamFloorPaise } from "~/lib/pricing";
 import { INDIAN_STATES } from "~/lib/states";
@@ -19,8 +20,11 @@ export type AbItem = {
   order?: { name: string; status: string; tone: "red" | "green" | "blue" | "grey"; link: string } | null;
 };
 const ORDER_TONE = { red: "bg-[#fdeceb] text-[#b42318]", green: "bg-[#e3f1ea] text-[#1f6f4a]", blue: "bg-[#e9eef5] text-[#1c5cab]", grey: "bg-paper text-ink-soft" };
-export type AbTeam = { id: number; name: string; you: boolean; waiting: number; follow: number; converted: number; lost: number };
-export type AbData = { items: AbItem[]; counts: Record<"to_call" | "follow_up" | "converted" | "not_interested" | "all", number>; team: AbTeam[]; page?: number; pages?: number; total?: number; perPage?: number };
+export type AbTeam = { id: number; name: string; you: boolean; waiting: number; follow: number; converted: number; lost: number; called?: number; followSet?: number; noAnswer?: number; orderedPaise?: number };
+export type AbWork = { called: number; converted: number; lost: number; followSet: number; noAnswer: number; orderedPaise: number };
+type RangeLike = { preset: string; since: string; until: string };
+const rangeLabel = (r?: RangeLike) => !r || r.preset === "today" ? "Today" : r.preset === "max" ? "All time" : r.since === r.until ? new Date(`${r.since}T12:00:00+05:30`).toLocaleDateString("en-IN", { day: "numeric", month: "short" }) : `${new Date(`${r.since}T12:00:00+05:30`).toLocaleDateString("en-IN", { day: "numeric", month: "short" })} – ${new Date(`${r.until}T12:00:00+05:30`).toLocaleDateString("en-IN", { day: "numeric", month: "short" })}`;
+export type AbData = { work?: AbWork; items: AbItem[]; counts: Record<"to_call" | "follow_up" | "converted" | "not_interested" | "all", number>; team: AbTeam[]; page?: number; pages?: number; total?: number; perPage?: number };
 type Res = { ok?: string | null; error?: string | null; phone?: string; orderId?: string; products?: Found[] };
 type Found = { variantId: string; productId: string; title: string; variantTitle: string | null; image: string | null; pricePaise: number; comparePaise: number | null; stock: number | null; available: boolean };
 
@@ -36,7 +40,7 @@ const STYLE: Record<AbItem["tab"], [string, string]> = {
 };
 const LOST_REASONS = ["Not interested now", "Price too high", "Bought elsewhere", "Wrong number", "Didn't pick up 3+ times", "Other"];
 
-export function AbandonedCalls({ data, tab, manager, capped, query, onToast }: { data: AbData; tab: string; manager: boolean; capped?: boolean; query: string; onToast: (r: Res) => void }) {
+export function AbandonedCalls({ data, tab, manager, capped, query, range, onToast }: { data: AbData; tab: string; manager: boolean; capped?: boolean; query: string; range?: RangeLike; onToast: (r: Res) => void }) {
   const [params] = useSearchParams();
   const [openId, setOpenId] = useState<string | null>(null);
   const tabLink = (t: string) => { const p = new URLSearchParams(params); p.set("mode", "abandoned"); p.set("tab", t); p.delete("page"); return `?${p}`; };
@@ -61,8 +65,11 @@ export function AbandonedCalls({ data, tab, manager, capped, query, onToast }: {
     <>
       <section className="panel relative z-20 rounded-xl p-0">
         <div className="flex flex-wrap items-center gap-3 border-b border-rule p-3 sm:px-4">
-          <Form method="get" className="flex w-full min-w-0 items-center gap-2 sm:flex-1">
+          {range && <RangePicker current={range} />}
+          <Form method="get" className="flex w-full min-w-0 items-center gap-2 sm:w-auto sm:flex-1">
             <input name="mode" type="hidden" value="abandoned" />
+            {range && <input name="range" type="hidden" value={range.preset} />}
+            {range?.preset === "custom" && <><input name="since" type="hidden" value={range.since} /><input name="until" type="hidden" value={range.until} /></>}
             <input name="tab" type="hidden" value={tab === "team" ? "all" : tab} />
             <div className="relative min-w-0 flex-1">
               <Icon name="search" className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-ink-faint" />
@@ -71,6 +78,16 @@ export function AbandonedCalls({ data, tab, manager, capped, query, onToast }: {
             <button type="submit" className="btn-secondary">Search</button>
           </Form>
         </div>
+        {data.work && (
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-1 border-b border-rule px-4 py-2.5 text-[12.5px]">
+            <span className="font-semibold">{rangeLabel(range)}{manager ? " · whole team" : " · your work"}</span>
+            <span><b className="num">{data.work.called}</b> <span className="text-ink-soft">worked on</span></span>
+            <span className="text-[#1f6f4a]"><b className="num">{data.work.converted}</b> ordered{data.work.orderedPaise ? ` (${inr(data.work.orderedPaise)})` : ""}</span>
+            <span className="text-[#3442b8]"><b className="num">{data.work.followSet}</b> follow-up</span>
+            <span className="text-[#b42318]"><b className="num">{data.work.lost}</b> not interested</span>
+            {data.work.noAnswer > 0 && <span className="text-ink-soft"><b className="num">{data.work.noAnswer}</b> tried, no answer yet</span>}
+          </div>
+        )}
         <nav className="flex gap-1 overflow-x-auto px-3 pt-1 sm:px-4" aria-label="Checkout status">
           {tabs.map((t) => (
             <Link key={t.id} to={tabLink(t.id)} preventScrollReset aria-current={tab === t.id ? "page" : undefined}
@@ -81,9 +98,9 @@ export function AbandonedCalls({ data, tab, manager, capped, query, onToast }: {
           ))}
         </nav>
       </section>
-      <p className="px-1 text-[12px] text-ink-faint">Only true abandoned checkouts: the customer left a mobile number, didn't order later and isn't blocked. Orders you place here are already confirmed and go to the courier straight away.</p>
+      <p className="px-1 text-[12px] text-ink-faint">The dates pick the work done in that time (Ordered, Not interested, All and the Team numbers). To call and Follow-up always show everything still open. Only true abandoned checkouts: the customer left a mobile number, didn't order later and isn't blocked. Orders you place here are already confirmed and go to the courier straight away.</p>
 
-      {tab === "team" ? <AbTeamTable team={data.team} /> : data.items.length === 0 ? (
+      {tab === "team" ? <AbTeamTable team={data.team} label={rangeLabel(range)} /> : data.items.length === 0 ? (
         <div className="panel flex flex-col items-center px-6 py-12 text-center">
           <span className="flex h-12 w-12 items-center justify-center rounded-full bg-pine-tint text-pine"><Icon name="check" className="h-5 w-5" /></span>
           <p className="mt-3 text-[14px] font-semibold">{tab === "to_call" ? "All caught up" : "Nothing here"}</p>
@@ -131,12 +148,14 @@ export function AbandonedCalls({ data, tab, manager, capped, query, onToast }: {
   );
 }
 
-function AbTeamTable({ team }: { team: AbTeam[] }) {
-  return <section className="panel overflow-hidden p-0">
-    <table className="table">
-      <thead><tr><th>Team member</th><th className="text-right">To call</th><th className="text-right">Follow-up</th><th className="text-right">Ordered today</th><th className="text-right">Not interested today</th></tr></thead>
+function AbTeamTable({ team, label }: { team: AbTeam[]; label: string }) {
+  return <section className="panel overflow-x-auto p-0">
+    <table className="table min-w-[640px]">
+      <thead><tr><th>Team member</th><th className="text-right">To call now</th><th className="text-right">Follow-up now</th><th className="text-right">Worked on ({label})</th><th className="text-right">Ordered</th><th className="text-right">Follow-up set</th><th className="text-right">Not interested</th></tr></thead>
       <tbody>{team.map((t) => <tr key={t.id}><td className="font-medium">{t.name}{t.you && <span className="ml-1.5 rounded bg-black/[.05] px-1.5 py-px text-[11px] text-ink-soft">You</span>}</td>
-        <td className="num text-right">{t.waiting}</td><td className="num text-right">{t.follow}</td><td className="num text-right text-[#1f6f4a]">{t.converted}</td><td className="num text-right text-[#b42318]">{t.lost}</td></tr>)}</tbody>
+        <td className="num text-right">{t.waiting}</td><td className="num text-right">{t.follow}</td><td className="num text-right font-semibold">{t.called ?? 0}</td>
+        <td className="num text-right text-[#1f6f4a]">{t.converted}{t.orderedPaise ? <span className="block text-[11px] text-ink-faint">{inr(t.orderedPaise)}</span> : null}</td>
+        <td className="num text-right text-[#3442b8]">{t.followSet ?? 0}</td><td className="num text-right text-[#b42318]">{t.lost}</td></tr>)}</tbody>
     </table>
   </section>;
 }

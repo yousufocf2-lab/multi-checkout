@@ -97,8 +97,12 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
   // Abandoned checkout calling: its own tabs and cards
   if ((sp.get("mode") === "abandoned" && modes.abandoned) || !modes.orders) {
     const abTab = [...ABANDON_TABS, "team"].includes(sp.get("tab") as AbandonTab) ? (sp.get("tab") as AbandonTab | "team") : "to_call";
-    const ab = await abandonBoard(store, abMe, abTab === "team" ? "all" : abTab, query, Number(sp.get("page")) || 1);
-    return json({ mode: "abandoned" as const, modes, alerts, manager, capped: !isPrincipal(viewer), abTab, query, ab: abTab === "team" ? { ...ab, items: [] } : ab });
+    // Dates: the work done in that time (Ordered / Not interested / All tabs and the team's numbers). Default: today
+    if (!sp.get("range")) sp.set("range", "today");
+    const range = resolveRange(sp, store.createdAt.toISOString().slice(0, 10));
+    const span = range.preset === "max" ? null : { from: new Date(`${range.since}T00:00:00+05:30`), to: new Date(new Date(`${range.until}T00:00:00+05:30`).getTime() + 86400_000) };
+    const ab = await abandonBoard(store, abMe, abTab === "team" ? "all" : abTab, query, Number(sp.get("page")) || 1, span);
+    return json({ mode: "abandoned" as const, modes, alerts, manager, capped: !isPrincipal(viewer), abTab, query, range, ab: abTab === "team" ? { ...ab, items: [] } : ab });
   }
   return json({ mode: "orders" as const, modes, alerts, capped: !isPrincipal(viewer), allStores: false, ...(await ordersPayload(store, me, manager, sp)) });
 }
@@ -427,7 +431,7 @@ function AbandonedPage({ d }: { d: Extract<ReturnType<typeof useLoaderData<typeo
     <div className="mx-auto w-full max-w-6xl space-y-5 pb-8">
       <style>{CSS}</style>
       <ModeSwitch mode="abandoned" modes={d.modes} alerts={d.alerts} />
-      <AbandonedCalls data={d.ab} tab={d.abTab} manager={d.manager} capped={d.capped} query={d.query} onToast={setToast} />
+      <AbandonedCalls data={d.ab} tab={d.abTab} manager={d.manager} capped={d.capped} query={d.query} range={d.range} onToast={setToast} />
       {toast && (toast.ok || toast.error) && (
         <div className={`cl-pop fixed bottom-5 left-1/2 z-[80] max-w-[90vw] -translate-x-1/2 rounded-lg px-3.5 py-2 text-[13px] font-medium text-white shadow-lg ${toast.error ? "bg-[#b42318]" : "bg-[#1a1a1a]"}`} role="status">{toast.error ?? toast.ok}</div>
       )}

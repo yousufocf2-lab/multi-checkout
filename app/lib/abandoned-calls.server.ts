@@ -194,7 +194,7 @@ export function missingFields(c: Partial<OrderCustomer>) {
  */
 export const AB_PAGE = 100;
 const lastAssign = new Map<number, number>();
-export async function abandonBoard(store: Store, me: number | null, tab: AbandonTab, query = "", page = 1) {
+export async function abandonBoard(store: Store, me: number | null, tab: AbandonTab, query = "", page = 1, range: { from: Date; to: Date } | null = null) {
   // Hand out new checkouts at most every 20 s per store (every page load did it before: slow)
   if (Date.now() - (lastAssign.get(store.id) ?? 0) > 20_000) { lastAssign.set(store.id, Date.now()); await assignAbandoned(store); }
   const team = await abandonCallersFor(store);
@@ -206,12 +206,17 @@ export async function abandonBoard(store: Store, me: number | null, tab: Abandon
   const open = rows.filter((r) => r.callStatus == null || r.callStatus === "follow_up");
   const stillTrue = new Set((await filterTrueAbandoned(open)).map((r) => r.id));
   const live = rows.filter((r) => (r.callStatus == null || r.callStatus === "follow_up") ? stillTrue.has(r.id) : true);
-  const counts = { to_call: 0, follow_up: 0, converted: 0, not_interested: 0, all: live.length };
-  for (const r of live) counts[tabOf(r)]++;
+  // Work done in the dates picked: checkouts the caller worked on (last call) in that time.
+  // To call and Follow-up are pending work: they always show everything.
+  const inRange = (r: (typeof live)[number]) => !range || (r.callAt != null && r.callAt >= range.from && r.callAt < range.to);
+  const dated = (t: AbandonTab | Exclude<AbandonTab, "all">) => t === "converted" || t === "not_interested" || t === "all";
+  const counts = { to_call: 0, follow_up: 0, converted: 0, not_interested: 0, all: live.filter(inRange).length };
+  for (const r of live) { const t = tabOf(r); if (!dated(t) || inRange(r)) counts[t]++; }
   const q = query.trim().toLowerCase();
   const digits = q.replace(/\D/g, "").slice(-10);
   const all = live
     .filter((r) => tab === "all" || tabOf(r) === tab)
+    .filter((r) => !dated(tab) || inRange(r))
     .filter((r) => !q || [r.customer?.firstName, r.customer?.lastName, r.customer?.city].filter(Boolean).join(" ").toLowerCase().includes(q)
       || (digits.length === 10 && normPhone(r.customer?.phone ?? "") === digits) || r.id.toLowerCase().endsWith(q))
     .sort((a, b) => tab === "follow_up"
@@ -235,17 +240,25 @@ export async function abandonBoard(store: Store, me: number | null, tab: Abandon
   };
   const nameOf = new Map(team.map((t) => [t.id, t.name]));
   const dayStart = (() => { const d = new Date(Date.now() + 5.5 * 3600_000); d.setUTCHours(0, 0, 0, 0); return d.getTime() - 5.5 * 3600_000; })();
+  const wIn = (r: (typeof live)[number]) => range ? inRange(r) : (r.callAt?.getTime() ?? 0) >= dayStart;
   const teamStats = team.map((t) => {
     const mine = live.filter((r) => r.callAssignedTo === t.id);
+    const worked = mine.filter((r) => r.callAt != null && wIn(r));
     return {
       ...t, you: t.id === me,
       waiting: mine.filter((r) => tabOf(r) === "to_call").length, follow: mine.filter((r) => tabOf(r) === "follow_up").length,
-      converted: mine.filter((r) => r.callStatus === "converted" && (r.callAt?.getTime() ?? 0) >= dayStart).length,
-      lost: mine.filter((r) => r.callStatus === "not_interested" && (r.callAt?.getTime() ?? 0) >= dayStart).length,
+      converted: worked.filter((r) => r.callStatus === "converted").length,
+      lost: worked.filter((r) => r.callStatus === "not_interested").length,
+      called: worked.length, followSet: worked.filter((r) => r.callStatus === "follow_up").length,
+      noAnswer: worked.filter((r) => r.callStatus == null).length,
+      orderedPaise: worked.filter((r) => r.callStatus === "converted").reduce((a, r) => a + cartOf(r).reduce((x, l) => x + l.pricePaise * l.quantity, 0), 0),
     };
   });
+  const scope = me == null ? teamStats : teamStats.filter((t) => t.you);
+  const work = { called: scope.reduce((a, t) => a + t.called, 0), converted: scope.reduce((a, t) => a + t.converted, 0), lost: scope.reduce((a, t) => a + t.lost, 0),
+    followSet: scope.reduce((a, t) => a + t.followSet, 0), noAnswer: scope.reduce((a, t) => a + t.noAnswer, 0), orderedPaise: scope.reduce((a, t) => a + t.orderedPaise, 0) };
   return {
-    team: teamStats, counts, page: pg, pages, total, perPage: AB_PAGE,
+    team: teamStats, work, counts, page: pg, pages, total, perPage: AB_PAGE,
     items: list.map((s) => {
       const c = s.customer ?? {};
       return {
