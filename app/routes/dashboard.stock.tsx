@@ -226,17 +226,22 @@ function Stat({ label, value, note, tone, onClick }: { label: string; value: str
 
 function Recent({ d }: { d: D }) {
   const busy = useNavigation().state !== "idle";
+  const [q, setQ] = useState("");
+  const qq = q.trim().toLowerCase();
+  const rows = d.recent.filter((r) => !qq || [r.customer, r.city, r.order, r.awb, r.phone4, r.item].filter(Boolean).join(" ").toLowerCase().includes(qq));
   return (
     <div className="panel p-4">
       <h2 className="text-[15px] font-bold">RTO pieces checked</h2>
-      <p className="text-[12.5px] text-ink-soft">A stolen or damaged piece can be changed until it goes out again (e.g. it was found).</p>
+      <p className="text-[12.5px] text-ink-soft">A stolen or damaged piece can be changed until it goes out again (e.g. it was found). Box empty? Find the customer here and change it to Stolen.</p>
+      <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search name, city, order no. or AWB" className="input mt-2 h-9 w-full max-w-sm" />
       <div className="mt-2 overflow-x-auto">
         <table className="w-full min-w-[640px] text-[12.5px]">
-          <thead><tr className="text-left text-[11px] uppercase tracking-wide text-ink-faint"><th className="py-1.5">Checked</th><th>Piece</th><th>Condition</th><th>Re-pack</th><th>Status</th><th></th></tr></thead>
+          <thead><tr className="text-left text-[11px] uppercase tracking-wide text-ink-faint"><th className="py-1.5">Checked</th><th>Customer</th><th>Piece</th><th>Condition</th><th>Re-pack</th><th>Status</th><th></th></tr></thead>
           <tbody className="divide-y divide-rule">
-            {d.recent.slice(0, 60).map((r) => (
+            {rows.slice(0, qq ? 300 : 100).map((r) => (
               <tr key={r.id}>
                 <td className="py-1.5">{when(r.at)}<span className="block text-ink-faint">{r.by}</span></td>
+                <td><span className="font-semibold">{r.customer ?? "—"}</span>{r.city ? ` · ${r.city}` : ""}<span className="block text-ink-faint">{[r.order, r.awb].filter(Boolean).join(" · ")}</span></td>
                 <td>{r.item}{r.model ? ` · ${r.model}` : ""}<span className="block text-ink-faint">{r.style === "panni" ? "Panni" : "Box"} · {inr(r.productPaise)}</span></td>
                 <td className={r.condition === "stolen" || r.condition === "product_damaged" ? "font-semibold text-[#b42318]" : ""}>{CONDITION_LABEL[r.condition]}</td>
                 <td>{r.repackStyle ? `${r.repackStyle === "panni" ? "Panni" : "Box"} · ${inr(r.repackPaise)}` : "—"}</td>

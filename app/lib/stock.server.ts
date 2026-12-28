@@ -712,7 +712,14 @@ export async function stockPage(ownerId: number) {
     };
   });
 
-  const recent = shelf.slice(0, 200).map((r) => ({
+  // Whose parcel each RTO piece was: order number, customer, city, AWB (to find a piece by name)
+  const recentRows = shelf.slice(0, 300);
+  const rIds = [...new Set(recentRows.map((r) => r.orderId).filter((x): x is string => Boolean(x)))];
+  const rOrd = new Map((rIds.length ? await db.select({ id: orders.id, name: orders.shopifyOrderName, customer: orders.customer, awb: orders.awb, storeId: orders.storeId })
+    .from(orders).where(inArray(orders.id, rIds)) : []).map((o) => [o.id, o]));
+  const recent = recentRows.map((r) => ({
+    ...(() => { const o = r.orderId ? rOrd.get(r.orderId) : undefined; const c = (o?.customer ?? {}) as { firstName?: string; lastName?: string; city?: string; phone?: string };
+      return { order: o?.name ?? null, customer: [c.firstName, c.lastName].filter(Boolean).join(" ") || null, city: c.city ?? null, phone4: (c.phone ?? "").replace(/\D/g, "").slice(-4) || null, awb: o?.awb ?? null }; })(),
     id: r.id, orderId: r.orderId, item: items.find((i) => i.id === r.itemId)?.name ?? "?", model: r.modelId ? modelName.get(r.modelId) ?? null : null,
     style: r.packStyle, condition: r.condition, repackStyle: r.repackStyle, repackPaise: r.repackPaise, productPaise: r.productPaise,
     at: r.receivedAt.toISOString(), by: r.receivedBy, used: r.usedMoveId != null,
