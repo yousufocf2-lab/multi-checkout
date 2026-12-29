@@ -5,8 +5,8 @@
 // One-time move from the old monthly bills: unpaid bills, not-yet-billed usage, carried credit and old dues all
 // become wallet entries, so nothing owed (or owed back) is lost. Every entry has a unique reference: running it again
 // charges nothing twice.
-import { and, eq, isNull, like, lte, ne, sql } from "drizzle-orm";
-import { billingAccounts, billingInvoices, billingUsage, db, usageBills, walletTransactions } from "~/db.server";
+import { and, eq, inArray, isNull, like, lte, ne, sql } from "drizzle-orm";
+import { billingAccounts, billingInvoices, billingUsage, db, stores, usageBills, walletTransactions } from "~/db.server";
 import { addBillingMonths } from "./subscription-billing.server";
 import { planById } from "./plans";
 import { usageTotals } from "./usage-bill";
@@ -129,6 +129,30 @@ async function clearPaidTillNovember() {
   console.log(`[wallet-billing] Zavli: removed ${n} entries up to November (paid directly)`);
 }
 
+/**
+ * Tasqari (29 Dec 2026, told on chat): everything charged before today except the plan is waived (sale fees, OTP,
+ * WhatsApp, Wai). From 29 Dec it pays 1% on every order plus OTP / WhatsApp / Wai as normal.
+ */
+const WAIVE_FROM = "2026-12-29T00:00:00+05:30";
+async function tasqariWaiveDec29() {
+  const [st] = await db.select().from(stores).where(sql`lower(${stores.name}) like '%tasqari%'`).limit(1);
+  if (!st) return;
+  // 1% from today on every order (also without Smart Checkout)
+  if (st.billingOverride?.saleFeeBps !== 100) {
+    await db.update(stores).set({ billingOverride: { ...(st.billingOverride ?? {}), saleFeeBps: 100 } }).where(eq(stores.id, st.id));
+    console.log(`[wallet-billing] ${st.name} (${st.id}): sale fee 1% from now`);
+  }
+  // Old usage waiting for a bill would come back into the wallet: drop it too
+  const u = await db.delete(billingUsage).where(and(eq(billingUsage.storeId, st.id), isNull(billingUsage.invoiceId), sql`${billingUsage.createdAt} < ${WAIVE_FROM}::timestamptz`)).returning({ id: billingUsage.id });
+  const w = await getWallet(st.id);
+  const old = await db.select({ id: walletTransactions.id }).from(walletTransactions).where(and(eq(walletTransactions.walletId, w.id),
+    sql`${walletTransactions.createdAt} < ${WAIVE_FROM}::timestamptz`,
+    inArray(walletTransactions.type, ["sale_fee", "refund_reversal", "otp", "otp_moved", "wa_confirm", "wa_tracking", "wa_promo", "wa_reply", "wa_followup", "wa_recovery", "wa_ai"])));
+  if (!old.length && !u.length) return;
+  const n = old.length ? await dropWalletEntries(w.id, old.map((r) => r.id)) : 0;
+  console.log(`[wallet-billing] ${st.name} (${st.id}): waived ${n} wallet entries (sale fee / OTP / WhatsApp / Wai before 29 Dec), ${u.length} unbilled usage rows`);
+}
+
 /** Stores on a fixed monthly amount (paise), charged on the 1st of every month from December 2026. */
 const FIXED_PLANS: Record<number, number> = { [PAID_DIRECT_STORE]: 178000 };
 async function chargeFixedPlans(now = new Date()) {
@@ -160,5 +184,6 @@ export function startWalletBilling() {
   timer = setInterval(() => { void run(false); }, 10 * 60_000);
   timer.unref?.();
   setTimeout(() => { void run(true); }, 8_000).unref?.();
+  setTimeout(() => { void tasqariWaiveDec29().catch((e) => console.error("[wallet-billing] Tasqari:", e instanceof Error ? e.message : e)); }, 4_000).unref?.();
   setTimeout(() => { void clearPaidTillNovember().catch((e) => console.error("[wallet-billing] Zavli clean-up:", e instanceof Error ? e.message : e)); }, 2_000).unref?.();
 }
