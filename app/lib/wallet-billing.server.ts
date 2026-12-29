@@ -6,12 +6,12 @@
 // become wallet entries, so nothing owed (or owed back) is lost. Every entry has a unique reference: running it again
 // charges nothing twice.
 import { and, eq, inArray, isNull, like, lte, ne, sql } from "drizzle-orm";
-import { billingAccounts, billingInvoices, billingUsage, db, stores, usageBills, walletTransactions } from "~/db.server";
+import { billingAccounts, billingInvoices, billingUsage, db, stores, usageBills, walletRecharges, walletTransactions } from "~/db.server";
 import { addBillingMonths } from "./subscription-billing.server";
 import { planById } from "./plans";
 import { usageTotals } from "./usage-bill";
 import type { TxType } from "./wallet";
-import { dropWalletEntries, getWallet, postBackdated, postTransaction } from "./wallet.server";
+import { confirmRecharge, dropWalletEntries, getWallet, postBackdated, postTransaction } from "./wallet.server";
 
 const ist = (d: Date) => d.toLocaleDateString("en-IN", { timeZone: "Asia/Kolkata", day: "numeric", month: "short", year: "numeric" });
 
@@ -169,6 +169,22 @@ async function chargeFixedPlans(now = new Date()) {
   }
 }
 
+/**
+ * PayU sends the payer back to the return page, but that hop can fail (e.g. "Method Not Allowed" on the return
+ * website) and the webhook may not be set up. So pending recharges of the last 2 days are re-checked with PayU here,
+ * server to server: a paid one goes into the wallet without anyone pressing "Check status".
+ */
+async function reconcileRecharges() {
+  const pend = await db.select({ txnid: walletRecharges.txnid }).from(walletRecharges).where(and(eq(walletRecharges.status, "pending"), eq(walletRecharges.source, "payu"),
+    sql`${walletRecharges.createdAt} > now() - interval '2 days'`, sql`${walletRecharges.createdAt} < now() - interval '1 minute'`)).limit(50);
+  for (const r of pend) {
+    try {
+      const v = await confirmRecharge(r.txnid);
+      if (v.status === "paid") console.log(`[wallet-billing] recharge ${r.txnid} confirmed with PayU: in the wallet`);
+    } catch (e) { console.error(`[wallet-billing] recheck ${r.txnid}:`, e instanceof Error ? e.message : e); }
+  }
+}
+
 let timer: NodeJS.Timeout | null = null;
 /** Moves old bills once, then every 10 minutes charges due plan months and published hosting bills. */
 export function startWalletBilling() {
@@ -182,6 +198,8 @@ export function startWalletBilling() {
     } catch (e) { console.error("[wallet-billing]", e instanceof Error ? e.message : e); }
   };
   timer = setInterval(() => { void run(false); }, 10 * 60_000);
+  const rc = setInterval(() => { void reconcileRecharges().catch(() => {}); }, 2 * 60_000); rc.unref?.();
+  setTimeout(() => { void reconcileRecharges().catch(() => {}); }, 10_000).unref?.();
   timer.unref?.();
   setTimeout(() => { void run(true); }, 8_000).unref?.();
   setTimeout(() => { void tasqariWaiveDec29().catch((e) => console.error("[wallet-billing] Tasqari:", e instanceof Error ? e.message : e)); }, 4_000).unref?.();
