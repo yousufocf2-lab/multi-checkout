@@ -83,9 +83,29 @@ export default function MyPay() {
           <h2 className="text-[16px] font-bold">{b.month.label}{b.parts.length ? "" : " batch"}</h2>
           <p className="text-[13px] text-ink-soft">{b.allOrders ? <>The store's P&L: orders shipped 1 – {b.month.until.slice(8)} {b.month.label.split(" ")[0]} (same as the P&L page, before {members ? `${b.member.name}'s` : "your"} own incentive)</> : <>Orders {members ? `${b.member.name}` : "you"} confirmed on calls, 1 – {b.month.until.slice(8)} {b.month.label.split(" ")[0]}</>}</p>
         </div>
+        {b.parts.length > 0 && (
+          <div className="mt-4">
+            <p className="text-[12px] font-semibold uppercase tracking-wide text-ink-faint">Incentive of each batch</p>
+            <div className="mt-2 grid grid-cols-2 gap-2 lg:grid-cols-4">
+              {b.parts.map((p) => {
+                const need = b.lines.filter((l) => l.batch?.no === p.no && l.target);
+                const hit = need.some((l) => l.target!.crossed);
+                return (
+                  <div key={p.no} className="rounded-xl px-3 py-2.5 ring-1 ring-rule">
+                    <p className="text-[12px] text-ink-soft"><b className="text-ink">Batch {p.no}</b> · {p.label}</p>
+                    <p className={`num mt-0.5 text-[20px] font-bold ${p.incentive > 0 ? "text-[#0a7a4b]" : "text-ink-soft"}`}>{inr(p.incentive)}</p>
+                    <p className="text-[12px] text-ink-faint">{p.running ? "Running" : `${p.counts.transit} still on the way`}{need.length > 0 && <> · <span className={hit ? "text-[#067647]" : "text-[#b54708]"}>{hit ? "target reached" : "target not yet"}</span></>}</p>
+                  </div>
+                );
+              })}
+            </div>
+            <p className="mt-2 flex items-center rounded-xl bg-[#f1f8f5] px-3 py-2.5 text-[13.5px] font-bold"><span className="flex-1">Total incentive, {b.month.label}</span><span className="num text-[16px]">{inr(b.incentive)}</span></p>
+          </div>
+        )}
         <div className="mt-4 grid grid-cols-2 gap-2 sm:grid-cols-5">
           {tiles.map(([l, n, c]) => <div key={l} className="rounded-xl bg-paper px-3 py-2.5"><p className="text-[12px] text-ink-soft">{l}</p><p className={`num text-[20px] font-bold ${c}`}>{n}</p></div>)}
         </div>
+
 
         {b.parts.length > 0 && <BatchTable b={b} />}
 
