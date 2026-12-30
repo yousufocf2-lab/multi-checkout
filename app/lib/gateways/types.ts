@@ -1,5 +1,7 @@
 import type { Order, Store, StoreGateway } from "~/db/schema";
 
+import type { PayMode } from "../upi-apps";
+
 export type StartContext = {
   store: Store;
   order: Order;
@@ -8,6 +10,7 @@ export type StartContext = {
   amountPaise: number; // to collect now (advance for Partial COD)
   returnUrl: string; // customer comes back here (txn is in the query)
   notifyUrl: string; // server-to-server notification
+  mode?: PayMode; // the option picked at checkout, for gateways whose page can open on it
 };
 
 /** How the pay page sends the customer to the gateway. */

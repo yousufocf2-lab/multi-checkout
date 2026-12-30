@@ -5,7 +5,7 @@ import { isNetworkError, reportCrash } from "~/lib/crash-report";
 import { and, asc, desc, eq, sql } from "drizzle-orm";
 import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import { flushSync } from "react-dom";
-import { canOpenUpi, isUpiApp, upiAppLink, UPI_APPS, type UpiApp } from "~/lib/upi-apps";
+import { canOpenUpi, isAndroid, isPayMode, isUpiApp, upiAppLink, upiAppsFor, type PayMode, type UpiApp } from "~/lib/upi-apps";
 import { MetaPixel } from "~/components/MetaPixel";
 import { Spinner } from "~/components/ui";
 import { BrandLoader } from "~/components/Brand";
@@ -451,7 +451,8 @@ export async function action({ request, params }: ActionFunctionArgs) {
     const link = await startUpi(store, order);
     if (link) return json({ top: abs(`/upi/${order.id}?app=${upiApp}`), upi: { app: upiApp, link } });
   }
-  const to = await payUrlFor(store, order.id);
+  const payMode = str("payMode");
+  const to = await payUrlFor(store, order.id, false, isPayMode(payMode) ? payMode : undefined);
   // The pay page is plain HTML (gateway script / auto-submit form): load it as a full page, not an in-app navigation
   return embedded ? json({ top: abs(to) }) : redirectDocument(to);
 }
@@ -575,13 +576,15 @@ export default function Checkout() {
   const steps = theme.layout === "steps";
   const embedded = useEmbedded();
   // UPI app buttons: phones only (the app has to be on this device)
-  const [upiOk, setUpiOk] = useState(false);
+  const [phoneUa, setPhoneUa] = useState("");
+  const upiOk = phoneUa !== "";
+  const [payMode, setPayMode] = useState<PayMode | null>(null);
   const [upiApp, setUpiApp] = useState<UpiApp | null>(null);
-  useEffect(() => setUpiOk(upiButtons && canOpenUpi(navigator.userAgent)), [upiButtons]);
+  useEffect(() => setPhoneUa(upiButtons && canOpenUpi(navigator.userAgent) ? navigator.userAgent : ""), [upiButtons]);
   const [upiOpening, setUpiOpening] = useState(false);
   useEffect(() => {
     // Came back to this page with the back button: the "Opening payment" cover goes away
-    const back = (e: PageTransitionEvent) => { if (e.persisted) { setUpiOpening(false); setUpiApp(null); } };
+    const back = (e: PageTransitionEvent) => { if (e.persisted) { setUpiOpening(false); setUpiApp(null); setPayMode(null); } };
     window.addEventListener("pageshow", back);
     return () => window.removeEventListener("pageshow", back);
   }, []);
@@ -1196,33 +1199,68 @@ export default function Checkout() {
     </div>
   );
 
-  const upiShown = upiOk && (method === "prepaid" || method === "partial") && usable(method);
-  const payWith = (app: UpiApp) => { flushSync(() => setUpiApp(app)); formRef.current?.requestSubmit(); };
-  const upiRow = upiShown && (
-    <div className="pb-1">
-      <p className="text-xs font-medium text-ink-soft">Tap to pay {formatINR(method === "partial" && advance ? advance : P[method].total)} in your app</p>
-      <div className="mt-2 grid grid-cols-3 gap-2">
-        {UPI_APPS.map((a) => (
-          <button key={a.id} type="button" disabled={placing} onClick={() => payWith(a.id)} aria-label={`Pay with ${a.name}`}
-            className={`flex h-14 items-center justify-center rounded-xl border-2 bg-white px-2 text-[13px] font-semibold text-[#1c2430] transition active:scale-[.98] ${upiApp === a.id ? "border-brand" : "border-rule-strong"}`}>
-            {a.id === "phonepe" ? <img src="/brand/gateways/phonepe.webp" alt="" className="h-5 w-auto max-w-full object-contain" /> : a.id === "any" ? "Other UPI" : a.name}
-          </button>
-        ))}
-      </div>
-      <p className="mt-2 text-xs text-ink-faint">For cards and net banking, use the Pay button.</p>
+  // Easebuzz as the first gateway: UPI apps, cards and net banking are their own options. One tap places the order and opens it.
+  const payOnlineWith = (m: PaymentMethod, app: UpiApp | null, mode: PayMode | null) => {
+    flushSync(() => { setMethod(m); setUpiApp(app); setPayMode(mode); });
+    formRef.current?.requestSubmit();
+  };
+  const upiTiles = (m: PaymentMethod) => upiOk && (
+    <div className="-mx-4 mt-3 flex snap-x scroll-px-4 gap-2.5 overflow-x-auto px-4 pb-2 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+      {upiAppsFor(phoneUa).map((a) => (
+        <button key={a.id} type="button" disabled={placing} onClick={() => payOnlineWith(m, a.id, null)} aria-label={`Pay with ${a.name}`} style={{ backgroundColor: a.tint }}
+          className="flex w-[84px] shrink-0 snap-start flex-col items-center gap-2 rounded-2xl border border-black/5 px-1.5 pb-2.5 pt-3 shadow-sm transition active:scale-95 disabled:opacity-60">
+          <span className="flex h-12 w-12 items-center justify-center rounded-full shadow-[0_0_0_1px_rgba(0,0,0,.06)]" style={{ backgroundColor: a.dot }}>
+            <img src={a.logo} alt="" className={a.id === "phonepe" ? "h-12 w-12" : a.id === "paytm" || a.id === "amazonpay" ? "w-8" : "h-6 w-6"} />
+          </span>
+          <span className="whitespace-nowrap text-[12.5px] font-medium leading-tight text-[#1c2430]">{a.name}</span>
+        </button>
+      ))}
     </div>
+  );
+  // Android shows its own "choose an app" sheet. iPhones have none, and computers need the QR: the gateway's UPI page.
+  const allUpi = (m: PaymentMethod) => (
+    <button type="button" disabled={placing} onClick={() => (isAndroid(phoneUa) ? payOnlineWith(m, "any", null) : payOnlineWith(m, null, "upi"))}
+      className="mt-2 flex w-full items-center justify-between rounded-xl border border-rule-strong bg-white px-4 py-3 text-left text-sm font-medium transition hover:bg-paper disabled:opacity-60">
+      <span>{upiOk ? "All UPI apps" : "Pay by UPI QR"}</span><Chevron />
+    </button>
+  );
+  const splitOnline = upiButtons && usable("prepaid");
+  const onlineSaves = codAvailable && prepaid.total < cod.total ? cod.total - prepaid.total : 0;
+  const onlineRow = (mode: PayMode, title: string, icon: React.ReactNode) => (
+    <button type="button" disabled={placing} onClick={() => payOnlineWith("prepaid", null, mode)}
+      className="flex w-full items-center gap-3 rounded-2xl border border-rule bg-white p-4 text-left transition hover:border-rule-strong disabled:opacity-60">
+      <span className="flex h-6 w-6 shrink-0 items-center justify-center text-ink-soft">{icon}</span>
+      <span className="min-w-0 flex-1 font-semibold">{title}</span>
+      <span className="num text-base font-semibold">{formatINR(prepaid.total)}</span><Chevron />
+    </button>
+  );
+  const splitPrepaid = (
+    <>
+      <div className={`rounded-2xl border-2 bg-white p-4 ${method === "prepaid" ? "border-brand" : "border-rule"}`}>
+        <button type="button" role="radio" aria-checked={method === "prepaid"} onClick={() => setMethod("prepaid")} className="flex w-full items-center gap-2.5 text-left">
+          <img src="/brand/upi/bhim.svg" alt="" className="h-6 w-6" />
+          <span className="text-lg font-semibold">UPI</span>
+          {badgeFor(prepaid) && <span className={`rounded-md px-1.5 py-0.5 text-[11px] font-semibold ${prepaid.paymentFee > 0 ? "bg-amber-100 text-amber-900" : "bg-good text-white"}`}>{badgeFor(prepaid)}</span>}
+          <span className="num ml-auto text-lg font-semibold">{formatINR(prepaid.total)}</span>
+        </button>
+        {onlineSaves > 0 && <p className="mt-1 text-xs font-medium text-good">{formatINR(onlineSaves)} less than Cash on Delivery</p>}
+        {upiTiles("prepaid")}
+        {allUpi("prepaid")}
+      </div>
+      {onlineRow("card", "Debit / Credit card", <svg aria-hidden="true" viewBox="0 0 24 24" className="h-6 w-6" fill="none" stroke="currentColor" strokeWidth="1.7"><rect x="3" y="5" width="18" height="14" rx="2.5" /><path strokeLinecap="round" d="M3 10h18M7 15h4" /></svg>)}
+      {onlineRow("bank", "Net banking, wallets", <svg aria-hidden="true" viewBox="0 0 24 24" className="h-6 w-6" fill="none" stroke="currentColor" strokeWidth="1.7"><path strokeLinecap="round" strokeLinejoin="round" d="M4 10 12 4l8 6H4Zm2 0v7m4-7v7m4-7v7m4-7v7M4 20h16" /></svg>)}
+    </>
   );
   const paymentCard = (
     <Card title="Payment">
       {tipBox}
       <div className="space-y-3" role="radiogroup" aria-label="Payment method">
         {methodOrder.map((m) => m === "prepaid" ? <Fragment key={m}>
-        {shows.prepaid && (
+        {splitOnline ? splitPrepaid : shows.prepaid && (
           <PayOption selected={method === "prepaid"} onSelect={() => !limitReasons.prepaid && setMethod("prepaid")} disabled={Boolean(limitReasons.prepaid)} title="Pay online" subtitle={limitReasons.prepaid ?? "UPI, cards, net banking, wallets"}
             badge={badgeFor(prepaid)} highlight={prepaid.paymentFee === 0} amount={prepaid.total}
             note={<>{codAvailable && prepaid.total < cod.total && <>{formatINR(cod.total - prepaid.total)} less than COD</>}{bestBank > 0 && <>{codAvailable && prepaid.total < cod.total ? ". " : ""}Bank offers can save up to {formatINR(bestBank)} more</>}</>} />
         )}
-        {method === "prepaid" && upiRow}
         </Fragment> : m === "cod" ? <Fragment key={m}>
         {(shows.cod || showUnavailableCod) && (
           <PayOption selected={method === "cod"} onSelect={() => codAvailable && setMethod("cod")} disabled={!codAvailable}
@@ -1236,7 +1274,12 @@ export default function Checkout() {
             title="Partial COD" subtitle={limitReasons.partial ?? (partialBlocked ? codStatus?.partial.message ?? "" : `Pay ${formatINR(advance)} now, ${formatINR(partial.total - advance)} on delivery`)}
             disabled={partialBlocked || Boolean(limitReasons.partial)} badge={partialBlocked || limitReasons.partial ? null : badgeFor(partial)} highlight={partial.paymentFee === 0} amount={partial.total} />
         )}
-        {method === "partial" && upiRow}
+        {splitOnline && method === "partial" && usable("partial") && advance != null && (
+          <div className="rounded-2xl border border-rule bg-white p-4">
+            <p className="text-sm font-medium">Pay {formatINR(advance)} now by UPI</p>
+            {upiTiles("partial")}{allUpi("partial")}
+          </div>
+        )}
         </Fragment>)}
         {noMethod && <p className="rounded-lg bg-amber-50 px-3 py-2 text-sm text-amber-900">No payment method is available for this cart. Please contact the store.</p>}
       </div>
@@ -1312,7 +1355,8 @@ export default function Checkout() {
         {embedded && <input type="hidden" name="embed" value="1" />}
         {base && origin && <input type="hidden" name="origin" value={origin} />}
         <input type="hidden" name="method" value={method} />
-        {upiShown && upiApp && <input type="hidden" name="upiApp" value={upiApp} />}
+        {upiApp && method !== "cod" && <input type="hidden" name="upiApp" value={upiApp} />}
+        {payMode && method !== "cod" && <input type="hidden" name="payMode" value={payMode} />}
         <input type="hidden" name="couponCode" value={coupon?.code ?? ""} />
         <input type="hidden" name="tip" value={tip} />
         {usingSaved && <input type="hidden" name="savedAddressId" value={savedId!} />}
@@ -1359,7 +1403,7 @@ export default function Checkout() {
               ) : steps && step === 2 ? (
                 <button key="aside-continue" type="button" className="btn-primary mt-5 w-full py-3.5 text-base" onClick={continueStep}>{barLabel}</button>
               ) : (
-                <button key="aside-submit" type="submit" onClick={() => flushSync(() => setUpiApp(null))} className="btn-primary mt-5 w-full py-3.5 text-base" disabled={placing || noMethod}>
+                <button key="aside-submit" type="submit" onClick={() => flushSync(() => { setUpiApp(null); setPayMode(null); })} className="btn-primary mt-5 w-full py-3.5 text-base" disabled={placing || noMethod}>
                   {placing ? <><Spinner /> {redirectingToPay ? "Opening secure payment" : "Placing your order"}</> : payLabel}
                 </button>
               )}
@@ -1385,7 +1429,7 @@ export default function Checkout() {
           ) : steps && step === 2 ? (
             <button key="bar-continue" type="button" className="btn-primary flex-1 py-3.5 text-base" onClick={continueStep}>{barLabel}</button>
           ) : (
-            <button key="bar-submit" type="submit" onClick={() => flushSync(() => setUpiApp(null))} form="checkout-form" className="btn-primary flex-1 py-3.5 text-base" disabled={placing || noMethod}>
+            <button key="bar-submit" type="submit" onClick={() => flushSync(() => { setUpiApp(null); setPayMode(null); })} form="checkout-form" className="btn-primary flex-1 py-3.5 text-base" disabled={placing || noMethod}>
               {placing ? <><Spinner /> {redirectingToPay ? "Opening payment" : "Placing order"}</> : barLabel}
             </button>
           )}
@@ -1731,6 +1775,8 @@ function Row({ label, value, green, muted }: { label: string; value: string; gre
     </div>
   );
 }
+
+const Chevron = () => <svg aria-hidden="true" viewBox="0 0 20 20" className="h-4 w-4 shrink-0 text-ink-soft" fill="none" stroke="currentColor" strokeWidth="2"><path strokeLinecap="round" strokeLinejoin="round" d="m7.5 4.5 5.5 5.5-5.5 5.5" /></svg>;
 
 function PayOption({ selected, onSelect, title, subtitle, badge, amount, note, highlight, disabled, alert }: {
   selected: boolean; onSelect: () => void; title: string; subtitle: string; badge: string | null; amount: number; note?: React.ReactNode; highlight?: boolean; disabled?: boolean; alert?: string;

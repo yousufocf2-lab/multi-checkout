@@ -5,6 +5,7 @@
 import crypto from "node:crypto";
 import type { StoreGateway } from "~/db.server";
 import { emailFor, live, readJson, rupees, toPaise, type GatewayAdapter, type StartContext, type Verification } from "./types";
+import type { PayMode } from "../upi-apps";
 
 const sha512 = (s: string) => crypto.createHash("sha512").update(s).digest("hex");
 const payBase = (cfg: StoreGateway) => (live(cfg) ? "https://pay.easebuzz.in/" : "https://testpay.easebuzz.in/");
@@ -23,7 +24,9 @@ const errText = (j: Record<string, unknown>, status: number) => {
   return `HTTP ${status}`;
 };
 
-type LinkInput = { txn: string; amountPaise: number; product: string; name: string; email: string; phone: string; returnUrl: string; udf1: string };
+type LinkInput = { txn: string; amountPaise: number; product: string; name: string; email: string; phone: string; returnUrl: string; udf1: string; mode?: PayMode };
+/** Easebuzz's names for the options its page shows (show_payment_mode, not part of the hash) */
+const SHOW: Record<PayMode, string> = { upi: "UPI", card: "DC,CC", bank: "NB,MW" };
 /** Creates the payment at Easebuzz: its access key, and the hosted page that opens it. seamless = for our own UPI buttons. */
 export async function easebuzzLink(cfg: StoreGateway, x: LinkInput, seamless = false) {
   const { key, salt } = cfg.creds;
@@ -35,6 +38,7 @@ export async function easebuzzLink(cfg: StoreGateway, x: LinkInput, seamless = f
   };
   const seq = ["key", "txnid", "amount", "productinfo", "firstname", "email", ...UDF];
   p.hash = sha512(`${seq.map((f) => p[f] ?? "").join("|")}|${salt}`);
+  if (x.mode) p.show_payment_mode = SHOW[x.mode];
   if (seamless) p.request_flow = "SEAMLESS"; // not part of the hash
   const res = await fetch(`${payBase(cfg)}payment/initiateLink`, {
     method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded", Accept: "application/json" },
@@ -45,8 +49,8 @@ export async function easebuzzLink(cfg: StoreGateway, x: LinkInput, seamless = f
   return { accessKey: j.data, url: `${payBase(cfg)}pay/${j.data}` };
 }
 
-const orderLink = ({ store, order, cfg, txn, amountPaise, returnUrl }: Omit<StartContext, "notifyUrl">, seamless = false) => easebuzzLink(cfg, {
-  txn, amountPaise, returnUrl, product: `${store.name} order`, name: order.customer.firstName || "Customer", email: emailFor(order), phone: order.customer.phone, udf1: order.id,
+const orderLink = ({ store, order, cfg, txn, amountPaise, returnUrl, mode }: Omit<StartContext, "notifyUrl">, seamless = false) => easebuzzLink(cfg, {
+  txn, amountPaise, returnUrl, mode, product: `${store.name} order`, name: order.customer.firstName || "Customer", email: emailFor(order), phone: order.customer.phone, udf1: order.id,
 }, seamless);
 
 /**

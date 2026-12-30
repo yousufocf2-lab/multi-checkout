@@ -14,7 +14,7 @@ import { MAX_GATEWAYS, gatewayById } from "./catalog";
 import { cashfree } from "./cashfree.server";
 import { ccavenue } from "./ccavenue.server";
 import { easebuzz, easebuzzEvent, easebuzzUpiLink } from "./easebuzz.server";
-import { UPI_APPS, canOpenUpi, upiAppLink, type UpiApp } from "../upi-apps";
+import { UPI_APPS, canOpenUpi, isAndroid, upiAppLink, upiAppsFor, type PayMode, type UpiApp } from "../upi-apps";
 import { payu } from "./payu.server";
 import { paytm } from "./paytm.server";
 import { phonepe } from "./phonepe.server";
@@ -114,10 +114,13 @@ export function payViaBase(via: Store) {
 }
 
 /** Where the customer goes to pay, taking "Take payments through another store" into account. */
-export async function payUrlFor(store: Store, orderId: string, retry = false) {
+/** Keeps the option picked at checkout (card, net banking…) on the way to the pay page. */
+const withMode = (url: string, mode?: PayMode) => (mode ? `${url}${url.includes("?") ? "&" : "?"}m=${mode}` : url);
+
+export async function payUrlFor(store: Store, orderId: string, retry = false, mode?: PayMode) {
   const via = await payViaStore(store);
   const base = via ? payViaBase(via) : null;
-  return base ? `${base}/pay/${orderId}${retry ? "?retry=1" : ""}` : payUrl(store, orderId, retry);
+  return withMode(base ? `${base}/pay/${orderId}${retry ? "?retry=1" : ""}` : payUrl(store, orderId, retry), mode);
 }
 
 /** Each try gets its own id; the first try uses the order id (max 22 chars, fits every gateway). */
@@ -137,7 +140,7 @@ export type StartOutcome = { ok: true; result: StartResult; gateway: StoreGatewa
  * Starts a payment on the first gateway that works. With retry, starts from the gateway after the last one used.
  * `base` is where the customer comes back (the checkout domain, or the store's website through App Proxy).
  */
-export async function startPayment(store: Store, order: Order, base: string, opts: { retry?: boolean } = {}): Promise<StartOutcome> {
+export async function startPayment(store: Store, order: Order, base: string, opts: { retry?: boolean; mode?: PayMode } = {}): Promise<StartOutcome> {
   const list = activeGateways(store);
   if (!list.length) return { ok: false, error: "Online payment isn't set up for this store." };
   let from = 0;
@@ -153,7 +156,7 @@ export async function startPayment(store: Store, order: Order, base: string, opt
     const returnUrl = `${base}/pg/${g.id}/return?t=${encodeURIComponent(txn)}`;
     const notifyUrl = `${env.appUrl}/pg/${g.id}/webhook`;
     try {
-      const result = await ADAPTERS[g.id].start({ store, order: current, cfg: g, txn, amountPaise: payNowPaise(current), returnUrl, notifyUrl });
+      const result = await ADAPTERS[g.id].start({ store, order: current, cfg: g, txn, amountPaise: payNowPaise(current), returnUrl, notifyUrl, mode: opts.mode });
       const attempt: PayAttempt = { g: g.id, txn, ref: result.ref ?? null, at: new Date().toISOString() };
       const [u] = await db.update(orders).set({
         gateway: g.id, payAttempts: sql`${orders.payAttempts} || ${JSON.stringify([attempt])}::jsonb`, updatedAt: new Date(),
@@ -213,7 +216,7 @@ export function upiWaitPage(store: Store, order: Order, x: { link: string; app: 
   const fallback = `${checkoutBaseUrl(store)}${x.self}`;
   const head = store.logoUrl ? `<img class="l" src="${esc(store.logoUrl)}" alt="${esc(store.name)}">` : `<div class="n">${esc(store.name)}</div>`;
   const cxUrl = `${env.appUrl.replace(/\/+$/, "")}/api/cx-event`;
-  const others = UPI_APPS.filter((a) => a.id !== x.app).map((a) => `<a class="o" href="${esc(upiAppLink(a.id, x.link, x.ua, fallback))}">${esc(a.name)}</a>`).join("");
+  const others = [...upiAppsFor(x.ua), ...(isAndroid(x.ua) ? UPI_APPS.filter((a) => a.id === "any") : [])].filter((a) => a.id !== x.app).map((a) => `<a class="o" href="${esc(upiAppLink(a.id, x.link, x.ua, fallback))}">${esc(a.name)}</a>`).join("");
   return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex"><title>Complete your payment</title>
 <style>body{margin:0;min-height:100vh;display:flex;flex-direction:column;align-items:center;justify-content:center;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;background:#fff;color:#1c2430;text-align:center;padding:24px;box-sizing:border-box}
 .s{width:40px;height:40px;border-radius:50%;border:4px solid #e5e7eb;border-top-color:${color};animation:r .8s linear infinite;margin:20px auto}@keyframes r{to{transform:rotate(360deg)}}

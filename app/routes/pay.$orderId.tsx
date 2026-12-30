@@ -4,8 +4,9 @@ import { redirect } from "@remix-run/node";
 import { db, orders } from "~/db.server";
 import { and, eq } from "drizzle-orm";
 import { getOrderWithStore } from "~/lib/orders.server";
-import { PROXY_PATH, htmlResponse, ownSiteHost, payPage, payUrl, payUrlFor, payViaStore, startPayment } from "~/lib/gateways/index.server";
+import { PROXY_PATH, htmlResponse, ownSiteHost, payPage, payUrlFor, payViaStore, startPayment } from "~/lib/gateways/index.server";
 import { isProxied } from "~/lib/proxy-checkout.server";
+import { isPayMode } from "~/lib/upi-apps";
 import { prepayOpen } from "~/lib/payment-methods";
 import { checkoutBaseUrl, ensureStoreHost, requestHost, storeBaseUrl } from "~/lib/urls.server";
 
@@ -21,6 +22,8 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
   const viaOwn = via ? ownSiteHost(via) : null;
   if (!own && !via) ensureStoreHost(request, store);
   const retry = new URL(request.url).searchParams.get("retry") === "1";
+  const m = new URL(request.url).searchParams.get("m");
+  const mode = isPayMode(m) ? m : undefined;
   // "Try again" after a failed payment opens the next gateway
   if (order.status === "failed" && retry) {
     const [u] = await db.update(orders).set({ status: "pending_payment", error: null, updatedAt: new Date() }).where(and(eq(orders.id, order.id), eq(orders.status, "failed"))).returning();
@@ -32,14 +35,14 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
   if (via) {
     // Already on the lending store's own domain: start the payment here, so the gateway returns here too
     if (viaOwn && (host === viaOwn || host === `www.${viaOwn}` || `www.${host}` === viaOwn)) {
-      const out = await startPayment(store, order, `https://${viaOwn}`, { retry });
+      const out = await startPayment(store, order, `https://${viaOwn}`, { retry, mode });
       return htmlResponse(payPage(store, order, out, `${checkoutBaseUrl(store)}/c/${order.sessionId ?? ""}`));
     }
-    return redirect(await payUrlFor(store, order.id, retry));
+    return redirect(await payUrlFor(store, order.id, retry, mode));
   }
   // Payments start from the store's own website (gateways that check the website)
-  if (own ? host !== own : store.payuViaStorefront) return redirect(payUrl(store, order.id, retry));
+  if (own ? host !== own : store.payuViaStorefront) return redirect(await payUrlFor(store, order.id, retry, mode));
   const base = own ? `https://${own}` : storeBaseUrl(store);
-  const out = await startPayment(store, order, legacy ? `${base}${PROXY_PATH}` : base, { retry });
+  const out = await startPayment(store, order, legacy ? `${base}${PROXY_PATH}` : base, { retry, mode });
   return htmlResponse(payPage(store, order, out, `${legacy ? `${base}${PROXY_PATH}` : base}/c/${order.sessionId ?? ""}`));
 }
