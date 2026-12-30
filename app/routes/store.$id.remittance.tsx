@@ -709,7 +709,7 @@ function TeamPay({ d }: { d: LD }) {
 }
 
 const RULE = {
-  per_delivered: "₹ per delivered order", per_unit: "₹ per delivered unit of a product", profit_pct: "% of profit (sale − product cost − shipping)", batch_profit_pct: "% of their monthly batch profit (all costs)",
+  per_delivered: "₹ per delivered order", per_unit: "₹ per delivered unit of a product", profit_pct: "% of profit (sale − product cost − shipping)", batch_profit_pct: "% of each batch's profit, all costs (1–7, 8–14, 15–21, 22–end)",
   delivery_target: "Delivery % target: % of the profit of deliveries above it", profit_target: "Profit % target: % of the profit above it",
 } as const;
 const ruleText = (r: { type: string; amount: number; target?: number | null; product?: string | null }) =>

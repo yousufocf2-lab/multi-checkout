@@ -5,6 +5,10 @@
 // the next month (by then most of the batch is delivered). Orders of the batch delivered after that day are paid on the
 // next 25th (carry forward); an RTO that comes in later is taken off there too.
 //
+// From December 2026 a month is four batches: 1–7, 8–14, 15–21 and 22–last day. Every rule is worked out on each batch
+// alone (its own profit, its own target): a weak batch never eats a good one's incentive. The month's incentive is the
+// four added together. Earlier months stay one batch (they are already paid or locked that way).
+//
 // Rules (set per store on the P&L page):
 //   per_delivered     ₹X for each delivered order of the batch
 //   per_unit          ₹X for each delivered unit of one product
@@ -37,6 +41,20 @@ export function monthInfo(month: string) {
   };
 }
 export const monthOf = (day: string) => day.slice(0, 7);
+
+/** First month paid batch by batch. */
+const BATCHES_FROM = "2026-12";
+export type BatchPart = { no: number; since: string; until: string; label: string };
+/** The batches of a month (one whole-month batch before BATCHES_FROM; no = 0). */
+export function batchesOf(month: string): BatchPart[] {
+  const mi = monthInfo(month);
+  if (month < BATCHES_FROM) return [{ no: 0, since: mi.since, until: mi.until, label: mi.label }];
+  const mon = new Date(`${month}-15T00:00:00Z`).toLocaleDateString("en-IN", { month: "short", timeZone: "UTC" });
+  return [[1, 7], [8, 14], [15, 21], [22, mi.days]].map(([a, b], i) => ({
+    no: i + 1, since: `${month}-${String(a).padStart(2, "0")}`, until: `${month}-${String(b).padStart(2, "0")}`, label: `${a}–${b} ${mon}`,
+  }));
+}
+const daysBetween = (a: string, b: string) => Math.round((Date.parse(`${b}T00:00:00Z`) - Date.parse(`${a}T00:00:00Z`)) / 86400_000) + 1;
 const endOfDay = (day: string) => new Date(`${addDays(day, 1)}T00:00:00+05:30`);
 const prevMonth = (month: string) => { const [y, m] = month.split("-").map(Number); return m === 1 ? `${y - 1}-12` : `${y}-${String(m - 1).padStart(2, "0")}`; };
 
@@ -46,18 +64,17 @@ export type BatchOrder = {
   revenue: number; product: number; ads: number; shipping: number; packing: number; growpefy: number; delivered: boolean; rto: boolean;
 };
 type StoreBatch = {
+  part?: BatchPart;
   store: { id: number; name: string }; orders: BatchOrder[]; salary: number; rules: Rule[]; all?: boolean;
   totals: { revenue: number; product: number; ads: number; shipping: number; packing: number; growpefy: number; claims: number };
 };
 
-/** The batch of one member on one store for a month, as known at `asOf` (deliveries after it don't count yet). */
-async function storeBatch(store: Store, member: { id: number; name: string }, month: string, asOf: Date, rules: Rule[], book: Awaited<ReturnType<typeof salaryBook>>, share: number, all = false, inner = false): Promise<StoreBatch> {
+/** The orders one member confirmed on one store in a month, as known at `asOf` (deliveries after it don't count yet). */
+async function storeBatch(store: Store, member: { id: number; name: string }, month: string, asOf: Date, rules: Rule[], book: Awaited<ReturnType<typeof salaryBook>>, share: number): Promise<StoreBatch> {
   const mi = monthInfo(month);
-  if (all) return storeBatchFromPnl(store, member, mi, rules, inner);
   const from = new Date(`${mi.since}T00:00:00+05:30`), to = endOfDay(mi.until);
   const name = member.name.trim().toLowerCase();
-  // "All store orders" (e.g. the delivery manager: every order the callers confirmed is theirs to deliver)
-  const mine = all ? undefined : or(eq(orders.assignedTo, member.id), sql`lower(trim(coalesce(${orders.callBy}, ''))) = ${name}`);
+  const mine = or(eq(orders.assignedTo, member.id), sql`lower(trim(coalesce(${orders.callBy}, ''))) = ${name}`);
   const [rows, cost, spend, placed, gp] = await Promise.all([
     db.select({
       id: orders.id, name: orders.shopifyOrderName, items: orders.items, total: orders.total, method: orders.paymentMethod, paid: orders.amountPaid,
@@ -99,23 +116,33 @@ async function storeBatch(store: Store, member: { id: number; name: string }, mo
       revenue, product: pc, ads, shipping, packing: Math.round(packing), growpefy: Math.round(gpEach),
     };
   });
-  const sum = (k: "revenue" | "product" | "ads" | "shipping" | "packing" | "growpefy") => list.reduce((a, o) => a + o[k], 0);
   return {
     store: { id: store.id, name: store.name }, orders: list, rules,
     // unpaid leave never changes the incentive
     salary: Math.round(salaryFor(book, member.id, mi.since, soFar(mi.until), { withUnpaid: true }) * share),
-    totals: { revenue: sum("revenue"), product: sum("product"), ads: sum("ads"), shipping: sum("shipping"), packing: sum("packing"), growpefy: sum("growpefy"), claims: 0 },
+    totals: orderTotals(list),
   };
 }
 
+function orderTotals(list: BatchOrder[]): StoreBatch["totals"] {
+  const sum = (k: "revenue" | "product" | "ads" | "shipping" | "packing" | "growpefy") => list.reduce((a, o) => a + o[k], 0);
+  return { revenue: sum("revenue"), product: sum("product"), ads: sum("ads"), shipping: sum("shipping"), packing: sum("packing"), growpefy: sum("growpefy"), claims: 0 };
+}
+
+/** One batch of a member's month: the orders confirmed on its days, with the salary of its days. */
+function partOf(b: StoreBatch, part: BatchPart, salary: number): StoreBatch {
+  const list = b.orders.filter((o) => o.confirmedOn >= part.since && o.confirmedOn <= part.until);
+  return { ...b, part, orders: list, salary, totals: orderTotals(list) };
+}
+
 /**
- * "All store orders" (the delivery manager): the batch IS the store's P&L for the month (orders shipped that month, the
- * month's whole ad spend, team salaries and the other members' incentives), so My pay and the P&L page show the same
+ * "All store orders" (the delivery manager): the batch IS the store's P&L for its days (orders shipped on them, their
+ * whole ad spend, team salaries and the other members' incentives), so My pay and the P&L page show the same
  * numbers. Only this member's own incentive is left out of the costs (it is worked out from this profit).
  */
-async function storeBatchFromPnl(store: Store, member: { id: number; name: string }, mi: ReturnType<typeof monthInfo>, rules: Rule[], inner: boolean): Promise<StoreBatch> {
-  // A month still running: costs (team salaries) only up to today, like the money that has come in so far
-  const p = await pnl(store, { preset: "custom" as never, since: mi.since, until: soFar(mi.until) }, { all: true, except: member.id, inner });
+async function storeBatchFromPnl(store: Store, member: { id: number; name: string }, part: BatchPart, rules: Rule[], inner: boolean): Promise<StoreBatch> {
+  // A batch still running: costs (team salaries) only up to today, like the money that has come in so far
+  const p = await pnl(store, { preset: "custom" as never, since: part.since, until: soFar(part.until) }, { all: true, except: member.id, inner });
   const gpEach = p.shipped ? p.growpefy.total / p.shipped : 0;
   const list: BatchOrder[] = p.list.map((o) => {
     const delivered = o.status === "delivered", rto = RTO.has(o.status ?? "");
@@ -125,7 +152,7 @@ async function storeBatchFromPnl(store: Store, member: { id: number; name: strin
     };
   });
   return {
-    store: { id: store.id, name: store.name }, orders: list, rules, all: true,
+    part, store: { id: store.id, name: store.name }, orders: list, rules, all: true,
     salary: p.salaries + p.incentives, // team salaries + the others' incentives on this store
     // Money received includes lost-parcel claims from the courier, like the P&L (their product cost is in Product cost)
     totals: { revenue: p.revenue + p.claims, product: p.product, ads: p.ads, shipping: p.shipping, packing: p.packing, growpefy: p.growpefy.total, claims: p.claims },
@@ -133,7 +160,9 @@ async function storeBatchFromPnl(store: Store, member: { id: number; name: strin
 }
 
 export type IncentiveLine = {
-  rule: string; store: string; basis: string; paise: number; monthly?: boolean;
+  rule: string; store: string; storeId?: number; basis: string; paise: number; monthly?: boolean;
+  /** Which batch of the month (none before batches: the whole month) */
+  batch?: BatchPart;
   /** Target rules: what was needed and what was reached, in words (e.g. "45% profit" / "-12% profit") */
   target?: { need: string; got: string; crossed: boolean };
 };
@@ -187,8 +216,11 @@ function incentiveOf(b: StoreBatch, cost?: Awaited<ReturnType<typeof productCost
   return out;
 }
 
-/** Everything about one member's batch for a month, as of a moment. */
-export async function memberBatch(memberId: number, month: string, asOf = new Date(), inner = false) {
+/**
+ * Everything about one member's month, batch by batch, as of a moment.
+ * only: just one store and the batches touching these days (the P&L page needs no more).
+ */
+export async function memberBatch(memberId: number, month: string, asOf = new Date(), inner = false, only?: { storeId: number; since: string; until: string }) {
   const [m] = await db.select().from(teamMembers).where(eq(teamMembers.id, memberId)).limit(1);
   if (!m || !m.ownerId) return null;
   const mi = monthInfo(month);
@@ -201,37 +233,58 @@ export async function memberBatch(memberId: number, month: string, asOf = new Da
     lte(incentiveRules.fromDate, mi.until), or(sql`${incentiveRules.toDate} is null`, gte(incentiveRules.toDate, mi.since)))) : [];
   const share = 1 / Math.max(1, works.length);
   const isAll = (rs: Rule[]) => rs.some((r) => r.scope === "all" && r.type !== "per_delivered" && r.type !== "per_unit" && r.type !== "profit_pct");
-  const batches = await Promise.all(works.map((s) => {
-    const rs = rules.filter((r) => r.storeId === s.id);
-    return storeBatch(s, { id: m.id, name: m.name }, month, asOf, rs, book, share, isAll(rs), inner);
-  }));
+  const today = istDay(new Date());
+  const started = batchesOf(month).filter((p) => p.since <= today && (!only || (p.since <= only.until && p.until >= only.since)));
+  const parts = started.length ? started : batchesOf(month).slice(0, 1);
+  // A rule set any day of the month counts for the whole month's batches; one that ended, or that replaced another of its
+  // kind, only for the batches of its own days
+  const activeIn = (r: Rule, p: BatchPart) => r.fromDate <= p.until && (!r.toDate || r.toDate >= p.since);
+  const rulesFor = (rs: Rule[], p: BatchPart) => rs.filter((r) => activeIn(r, p) || (r.fromDate > p.until && !rs.some((x) => x !== r && x.type === r.type && x.productRef === r.productRef && activeIn(x, p))));
+  const own = (p: BatchPart, sh: number) => Math.round(salaryFor(book, m.id, p.since, soFar(p.until), { withUnpaid: true }) * sh);
+  const forStore = async (s: Store, rs: Rule[], sh: number, rateOf?: () => Promise<number>): Promise<StoreBatch[]> => {
+    if (isAll(rs)) {
+      const out: StoreBatch[] = [];
+      for (const p of parts) out.push(await storeBatchFromPnl(s, { id: m.id, name: m.name }, p, rulesFor(rs, p), inner));
+      return out;
+    }
+    const whole = await storeBatch(s, { id: m.id, name: m.name }, month, asOf, rs, book, sh);
+    const rate = rateOf ? await rateOf() : 0;
+    return parts.map((p) => {
+      const b = partOf({ ...whole, rules: rulesFor(rs, p) }, p, own(p, sh));
+      if (rateOf) b.salary = Math.round(rate * b.orders.filter((o) => o.delivered || o.rto || o.status === "In transit").length);
+      return b;
+    });
+  };
+  const batches = (await Promise.all(works.filter((s) => !only || s.id === only.storeId).map((s) => forStore(s, rules.filter((r) => r.storeId === s.id), share)))).flat();
   // Stores this team serves (e.g. A One Market): a batch of their own, on the same rules as the host store
   // (Aryan's 45% profit target is then on that store's own profit). Their salary is the store's team pay per shipped order.
   const { clientsOf, servedTeamPay } = await import("./served.server");
-  const links = (await Promise.all(works.map((s) => clientsOf(s.id)))).flat();
+  const links = (await Promise.all(works.map((s) => clientsOf(s.id)))).flat().filter((l) => !only || l.client === only.storeId);
   if (links.length) {
     const clients = await db.select().from(stores).where(inArray(stores.id, links.map((l) => l.client)));
     for (const l of links) {
       const c = clients.find((x) => x.id === l.client);
-      if (!c) continue;
       const rs = rules.filter((r) => r.storeId === l.host);
-      if (!rs.length) continue;
-      const all = isAll(rs);
-      const b = await storeBatch(c, { id: m.id, name: m.name }, month, asOf, rs, book, 0, all, inner);
-      if (!all) {
+      if (!c || !rs.length) continue;
+      batches.push(...await forStore(c, rs, 0, async () => {
         const pay = await servedTeamPay(c, mi.since, soFar(mi.until)).catch(() => null);
-        const rate = pay?.shipped ? pay.paise / pay.shipped : 0;
-        b.salary = Math.round(rate * b.orders.filter((o) => o.delivered || o.rto || o.status === "In transit").length);
-      }
-      batches.push(b);
+        return pay?.shipped ? pay.paise / pay.shipped : 0;
+      }));
     }
   }
-  const used = batches.filter((b) => b.orders.length || b.rules.length);
-  const lines = used.flatMap((b) => incentiveOf(b));
-  const t = used.reduce((a, b) => ({
+  const live = new Set(batches.filter((b) => b.orders.length || b.rules.length).map((b) => b.store.id));
+  const used = batches.filter((b) => live.has(b.store.id));
+  const lines = used.flatMap((b) => incentiveOf(b).map((l) => ({ ...l, storeId: b.store.id, ...(b.part?.no ? { batch: b.part } : {}) })))
+    .sort((a, b) => (a.batch?.no ?? 0) - (b.batch?.no ?? 0));
+  const add = (list: StoreBatch[]) => list.reduce((a, b) => ({
     revenue: a.revenue + b.totals.revenue, product: a.product + b.totals.product, ads: a.ads + b.totals.ads, shipping: a.shipping + b.totals.shipping,
     packing: a.packing + b.totals.packing, growpefy: a.growpefy + b.totals.growpefy, claims: a.claims + b.totals.claims,
   }), { revenue: 0, product: 0, ads: 0, shipping: 0, packing: 0, growpefy: 0, claims: 0 });
+  const countsOf = (all: BatchOrder[]) => ({
+    sent: all.length, delivered: all.filter((o) => o.delivered).length, rto: all.filter((o) => o.rto).length,
+    transit: all.filter((o) => o.status === "In transit" || o.status === "Not shipped").length, cancelled: all.filter((o) => o.status === "Cancelled").length,
+  });
+  const t = add(used);
   const salary = salaryFor(book, m.id, mi.since, mi.until); // what is paid (unpaid leave days left out)
   const ownCost = salaryFor(book, m.id, mi.since, soFar(mi.until), { withUnpaid: true }); // in the profit: leave never changes the incentive
   // On all store orders the store's team pay (P&L) is the cost; it already holds their own salary
@@ -242,37 +295,51 @@ export async function memberBatch(memberId: number, month: string, asOf = new Da
   const all = used.flatMap((b) => b.orders);
   return {
     member: { id: m.id, name: m.name }, month: mi, asOf: asOf.toISOString(), salary, unpaidLeave, totals: { ...t, salary: salaryCost, costs, profit: t.revenue - costs },
-    counts: { sent: all.length, delivered: all.filter((o) => o.delivered).length, rto: all.filter((o) => o.rto).length, transit: all.filter((o) => o.status === "In transit" || o.status === "Not shipped").length, cancelled: all.filter((o) => o.status === "Cancelled").length },
+    counts: countsOf(all),
     incentive: lines.reduce((a, l) => a + l.paise, 0), lines, hasRules: rules.length > 0, orders: all,
     allOrders, // counts every order of the store (delivery manager), not only theirs: the batch is the store's P&L
+    // Each batch of the month on its own (empty before December 2026: the month was one batch)
+    parts: parts.filter((p) => p.no).map((p) => {
+      const list = used.filter((b) => b.part?.no === p.no);
+      const x = add(list);
+      const sal = allOrders ? list.reduce((a, b) => a + (b.all ? b.salary : 0), 0) : own(p, 1);
+      const costs = x.product + x.ads + x.shipping + x.packing + x.growpefy + sal;
+      return { ...p, running: p.until >= today, totals: { ...x, salary: sal, costs, profit: x.revenue - costs }, counts: countsOf(list.flatMap((b) => b.orders)),
+        incentive: lines.filter((l) => l.batch?.no === p.no).reduce((a, l) => a + l.paise, 0) };
+    }),
     // Each store on its own (matches that store's P&L page for the same month)
-    stores: used.map((b) => {
-      const sal = b.all ? b.salary : 0;
-      const costs = b.totals.product + b.totals.ads + b.totals.shipping + b.totals.packing + b.totals.growpefy + sal;
-      return { id: b.store.id, name: b.store.name, all: Boolean(b.all), totals: { ...b.totals, salary: sal, costs, profit: b.totals.revenue - costs },
-        delivered: b.orders.filter((o) => o.delivered).length, shipped: b.orders.length,
-        incentive: lines.filter((l) => l.store === b.store.name).reduce((a, l) => a + l.paise, 0) };
+    stores: [...live].map((id) => {
+      const list = used.filter((b) => b.store.id === id);
+      const x = add(list), isPnl = list.some((b) => b.all);
+      const sal = isPnl ? list.reduce((a, b) => a + b.salary, 0) : 0;
+      const costs = x.product + x.ads + x.shipping + x.packing + x.growpefy + sal;
+      const got = list.flatMap((b) => b.orders);
+      return { id, name: list[0].store.name, all: isPnl, totals: { ...x, salary: sal, costs, profit: x.revenue - costs },
+        delivered: got.filter((o) => o.delivered).length, shipped: got.length,
+        incentive: lines.filter((l) => l.storeId === id).reduce((a, l) => a + l.paise, 0) };
     }),
   };
 }
 export type MemberBatch = NonNullable<Awaited<ReturnType<typeof memberBatch>>>;
 
 /**
- * P&L: the "% of batch profit" incentive a member earns on this store for these days. Each month's batch
- * (orders they confirmed that month, as known now) is counted for the part of the month inside the range.
+ * P&L: the profit and target incentives a member earns on this store for these days: all their batches added together.
+ * A batch counts by its days so far, so a range that covers it (1st – today, or the whole month) holds all of it.
  */
 export async function batchIncentiveForRange(store: Store, memberId: number, since: string, until: string, inner = false) {
   const out = { paise: 0, notes: [] as string[] };
   for (let month = monthOf(since); month <= monthOf(until); month = (() => { const [y, m] = month.split("-").map(Number); return m === 12 ? `${y + 1}-01` : `${y}-${String(m + 1).padStart(2, "0")}`; })()) {
     const mi = monthInfo(month);
-    const s = since > mi.since ? since : mi.since, e = until < mi.until ? until : mi.until;
-    const days = Math.round((Date.parse(`${e}T00:00:00Z`) - Date.parse(`${s}T00:00:00Z`)) / 86400_000) + 1;
-    if (days <= 0) continue;
-    const b = await memberBatch(memberId, month, new Date(), inner);
+    const b = await memberBatch(memberId, month, new Date(), inner, { storeId: store.id, since, until });
     for (const l of b?.lines ?? []) {
-      if (l.store !== store.name || !l.monthly) continue;
-      out.paise += Math.round((l.paise * days) / mi.days);
-      out.notes.push(`${mi.label}: ${l.rule}, ${l.basis}${days < mi.days ? ` (${days} of ${mi.days} days)` : ""}`);
+      if (l.storeId !== store.id || !l.monthly) continue;
+      const part = l.batch ?? { since: mi.since, until: mi.until, label: mi.label };
+      const end = soFar(part.until);
+      const s = since > part.since ? since : part.since, e = until < end ? until : end;
+      const days = daysBetween(s, e), total = daysBetween(part.since, end);
+      if (days <= 0 || total <= 0) continue;
+      out.paise += Math.round((l.paise * days) / total);
+      out.notes.push(`${part.label}: ${l.rule}, ${l.basis} = ${inr(l.paise)}${days < total ? ` (${days} of ${total} days)` : ""}`);
     }
   }
   return out;

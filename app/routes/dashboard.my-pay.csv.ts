@@ -16,10 +16,16 @@ export async function loader({ request }: LoaderFunctionArgs) {
   if (!b) throw new Response("Not found", { status: 404 });
   const t = b.totals;
   const rows: unknown[][] = [
-    [`${b.member.name} - ${b.month.label} batch`], [],
+    [`${b.member.name} - ${b.month.label}`], [],
     ["Money received", rs(t.revenue)], ["Product cost", rs(-t.product)], ["Ads", rs(-t.ads)], ["Shipping", rs(-t.shipping)], ["Packing", rs(-t.packing)],
     ["OTP, WhatsApp, Wai, server", rs(-t.growpefy)], ["Salary", rs(-t.salary)], ["Profit", rs(t.profit)], [],
-    ...b.lines.map((l) => [`Incentive: ${l.rule} (${l.store}, ${l.basis})`, rs(l.paise)]), ["Incentive total", rs(b.incentive)], [],
+    ...(b.parts.length ? [
+      ["Batch by batch", ...b.parts.map((p) => p.label), "Total"],
+      ["Orders", ...b.parts.map((p) => p.counts.sent), b.counts.sent], ["Delivered", ...b.parts.map((p) => p.counts.delivered), b.counts.delivered], ["RTO", ...b.parts.map((p) => p.counts.rto), b.counts.rto],
+      ["Money received", ...b.parts.map((p) => rs(p.totals.revenue)), rs(t.revenue)], ["Costs", ...b.parts.map((p) => rs(-p.totals.costs)), rs(-t.costs)],
+      ["Profit", ...b.parts.map((p) => rs(p.totals.profit)), rs(t.profit)], ["Incentive", ...b.parts.map((p) => rs(p.incentive)), rs(b.incentive)], [],
+    ] : []),
+    ...b.lines.map((l) => [`Incentive${l.batch ? ` ${l.batch.label}` : ""}: ${l.rule} (${l.store}, ${l.basis})`, rs(l.paise)]), ["Incentive total", rs(b.incentive)], [],
     ["Order", "Store", "Confirmed on", "Status", "Customer", "Items", "Received", "Product", "Ads", "Shipping", "Packing", "Growpefy"],
     ...b.orders.map((o) => [o.name, o.store, o.confirmedOn, o.status, o.customer, o.items, rs(o.revenue), rs(o.product), rs(o.ads), rs(o.shipping), rs(o.packing), rs(o.growpefy)]),
   ];

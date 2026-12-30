@@ -203,8 +203,8 @@ async function targetFacts(staff: { id: number; name: string }[], today: string)
     for (const l of b?.lines ?? []) {
       if (!l.target) continue;
       out.push(l.target.crossed
-        ? { icon: "target", text: `${first} reached ${mon}'s target (needed ${l.target.need}, reached ${l.target.got}) · incentive ${inr(l.paise)}`, tone: "good" }
-        : { icon: "target", text: `${first} did not reach ${mon}'s target (needed ${l.target.need}, reached ${l.target.got})`, tone: "bad" });
+        ? { icon: "target", text: `${first} reached ${l.batch ? `the ${l.batch.label} batch` : mon}'s target (needed ${l.target.need}, reached ${l.target.got}) · incentive ${inr(l.paise)}`, tone: "good" }
+        : { icon: "target", text: `${first} did not reach ${l.batch ? `the ${l.batch.label} batch` : mon}'s target (needed ${l.target.need}, reached ${l.target.got})`, tone: "bad" });
     }
   }
   targetCache.set(key, { at: Date.now(), items: out });
