@@ -1210,7 +1210,7 @@ export default function Checkout() {
         <button key={a.id} type="button" disabled={placing} onClick={() => payOnlineWith(m, a.id, null)} aria-label={`Pay with ${a.name}`} style={{ backgroundColor: a.tint }}
           className="flex w-[84px] shrink-0 snap-start flex-col items-center gap-2 rounded-2xl border border-black/5 px-1.5 pb-2.5 pt-3 shadow-sm transition active:scale-95 disabled:opacity-60">
           <span className="flex h-12 w-12 items-center justify-center rounded-full shadow-[0_0_0_1px_rgba(0,0,0,.06)]" style={{ backgroundColor: a.dot }}>
-            <img src={a.logo} alt="" className={a.id === "phonepe" ? "h-12 w-12" : a.id === "paytm" || a.id === "amazonpay" ? "w-8" : "h-6 w-6"} />
+            <img src={a.logo} alt="" className={a.full ? "h-12 w-12 rounded-full object-cover" : a.id === "gpay" ? "h-8 w-8" : a.id === "paytm" || a.id === "amazonpay" ? "w-8" : "h-6 w-6"} />
           </span>
           <span className="whitespace-nowrap text-[12.5px] font-medium leading-tight text-[#1c2430]">{a.name}</span>
         </button>

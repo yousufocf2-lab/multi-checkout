@@ -222,11 +222,11 @@ export function upiWaitPage(store: Store, order: Order, x: { link: string; app: 
 .s{width:40px;height:40px;border-radius:50%;border:4px solid #e5e7eb;border-top-color:${color};animation:r .8s linear infinite;margin:20px auto}@keyframes r{to{transform:rotate(360deg)}}
 .l{max-height:40px;max-width:160px;object-fit:contain}.n{font-size:18px;font-weight:600}p{margin:6px 0;color:#4a5361;font-size:14px}
 .b,.o{display:block;width:100%;max-width:320px;box-sizing:border-box;border-radius:10px;padding:14px 20px;font-size:15px;font-weight:600;text-decoration:none;margin-top:10px}
-.b{background:${color};color:#fff;margin-top:20px}.o{border:1px solid #d5d9e0;color:#1c2430}.k{margin-top:18px;font-size:14px;color:#4a5361}</style></head>
+.b{background:${color};color:#fff;margin-top:20px}.g{display:grid;grid-template-columns:1fr 1fr;gap:8px;width:100%;max-width:320px;margin-top:10px}.g .o{margin:0;padding:12px 8px;font-size:14px}.o{border:1px solid #d5d9e0;color:#1c2430}.k{margin-top:18px;font-size:14px;color:#4a5361}</style></head>
 <body>${head}<div class="s" role="status" aria-label="Waiting for your payment"></div>
 <div class="n">Pay ${esc(formatINR(payNowPaise(order)))}${phone && x.app !== "any" ? ` in ${esc(name)}` : ""}</div>
 <p>Finish the payment in your UPI app, then come back here. This page updates by itself.</p>
-${phone ? `<a class="b" href="${esc(upiAppLink(x.app, x.link, x.ua, fallback))}">Open ${esc(x.app === "any" ? "UPI app" : name)}</a>${others}` : ""}
+${phone ? `<a class="b" href="${esc(upiAppLink(x.app, x.link, x.ua, fallback))}">Open ${esc(x.app === "any" ? "UPI app" : name)}</a><div class="g">${others}</div>` : ""}
 <a class="k" href="${esc(x.other)}">Pay by card, net banking or QR</a>
 <script>(function(){var O=${JSON.stringify(order.id)},U=${JSON.stringify(cxUrl)},busy=false,start=Date.now();
 function cx(e,d){try{navigator.sendBeacon(U,JSON.stringify({o:O,e:e,d:d||null}))}catch(x){}}
