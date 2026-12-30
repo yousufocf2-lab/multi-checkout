@@ -4,7 +4,7 @@
 // Status: POST {dashboard}/transaction/v2/retrieve with hash key|txnid|salt.
 import crypto from "node:crypto";
 import type { StoreGateway } from "~/db.server";
-import { emailFor, live, readJson, rupees, toPaise, type GatewayAdapter, type Verification } from "./types";
+import { emailFor, live, readJson, rupees, toPaise, type GatewayAdapter, type StartContext, type Verification } from "./types";
 
 const sha512 = (s: string) => crypto.createHash("sha512").update(s).digest("hex");
 const payBase = (cfg: StoreGateway) => (live(cfg) ? "https://pay.easebuzz.in/" : "https://testpay.easebuzz.in/");
@@ -18,25 +18,65 @@ const mapStatus = (s: string): Verification["status"] => {
   return "pending";
 };
 
+const errText = (j: Record<string, unknown>, status: number) => {
+  for (const v of [j.error_desc, j.msg_desc, j.reason, j.message, j.error, j.data, j.raw]) if (typeof v === "string" && v.trim()) return v.slice(0, 300);
+  return `HTTP ${status}`;
+};
+
+type LinkInput = { txn: string; amountPaise: number; product: string; name: string; email: string; phone: string; returnUrl: string; udf1: string };
+/** Creates the payment at Easebuzz: its access key, and the hosted page that opens it. seamless = for our own UPI buttons. */
+export async function easebuzzLink(cfg: StoreGateway, x: LinkInput, seamless = false) {
+  const { key, salt } = cfg.creds;
+  if (!key || !salt) throw new Error("Easebuzz key and salt are not set");
+  const p: Record<string, string> = {
+    key, txnid: x.txn, amount: rupees(x.amountPaise), productinfo: x.product.slice(0, 100).replace(/[^\w .,-]/g, ""),
+    firstname: x.name.replace(/[^A-Za-z .]/g, "").trim().slice(0, 60) || "Customer",
+    email: x.email, phone: x.phone, surl: x.returnUrl, furl: x.returnUrl, udf1: x.udf1,
+  };
+  const seq = ["key", "txnid", "amount", "productinfo", "firstname", "email", ...UDF];
+  p.hash = sha512(`${seq.map((f) => p[f] ?? "").join("|")}|${salt}`);
+  if (seamless) p.request_flow = "SEAMLESS"; // not part of the hash
+  const res = await fetch(`${payBase(cfg)}payment/initiateLink`, {
+    method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded", Accept: "application/json" },
+    body: new URLSearchParams(p), signal: AbortSignal.timeout(12_000),
+  });
+  const j = await readJson(res);
+  if (Number(j.status) !== 1 || typeof j.data !== "string") throw new Error(`Easebuzz: ${errText(j, res.status)}`);
+  return { accessKey: j.data, url: `${payBase(cfg)}pay/${j.data}` };
+}
+
+const orderLink = ({ store, order, cfg, txn, amountPaise, returnUrl }: Omit<StartContext, "notifyUrl">, seamless = false) => easebuzzLink(cfg, {
+  txn, amountPaise, returnUrl, product: `${store.name} order`, name: order.customer.firstName || "Customer", email: emailFor(order), phone: order.customer.phone, udf1: order.id,
+}, seamless);
+
+/**
+ * The payment as a "upi://pay?…" link (Easebuzz "UPI Deep Linking": access key with request_flow SEAMLESS, then
+ * initiate_seamless_payment with upi_qr + request_mode SUVA). Opens a UPI app straight from our page.
+ * Easebuzz has to switch "seamless" on for the account; until then this throws and the hosted page is used.
+ */
+export async function easebuzzUpiLink(ctx: Omit<StartContext, "notifyUrl">) {
+  const { accessKey } = await orderLink(ctx, true);
+  const res = await fetch(`${payBase(ctx.cfg)}initiate_seamless_payment/`, {
+    method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded", Accept: "application/json" },
+    body: new URLSearchParams({ access_key: accessKey, payment_mode: "UPI", upi_qr: "true", request_mode: "SUVA" }), signal: AbortSignal.timeout(12_000),
+  });
+  const j = await readJson(res);
+  const link = typeof j.qr_link === "string" ? j.qr_link : "";
+  if (!link.startsWith("upi://pay?")) throw new Error(`Easebuzz UPI: ${errText(j, res.status)}`);
+  return link;
+}
+
+/** Easebuzz posts events as form fields, or as status + data (JSON text). */
+export function easebuzzEvent(b: Record<string, unknown>): Record<string, unknown> {
+  if (typeof b.data === "string") { try { const d = JSON.parse(b.data); if (d && typeof d === "object") return d as Record<string, unknown>; } catch { /* plain fields */ } }
+  if (b.data && typeof b.data === "object") return b.data as Record<string, unknown>;
+  return b;
+}
+
 export const easebuzz: GatewayAdapter = {
   id: "easebuzz",
-  async start({ store, order, cfg, txn, amountPaise, returnUrl }) {
-    const { key, salt } = cfg.creds;
-    if (!key || !salt) throw new Error("Easebuzz key and salt are not set");
-    const p: Record<string, string> = {
-      key, txnid: txn, amount: rupees(amountPaise), productinfo: `${store.name} order`.slice(0, 100).replace(/[^\w .,-]/g, ""),
-      firstname: (order.customer.firstName || "Customer").replace(/[^A-Za-z .]/g, "").slice(0, 60) || "Customer",
-      email: emailFor(order), phone: order.customer.phone, surl: returnUrl, furl: returnUrl, udf1: order.id,
-    };
-    const seq = ["key", "txnid", "amount", "productinfo", "firstname", "email", ...UDF];
-    p.hash = sha512(`${seq.map((f) => p[f] ?? "").join("|")}|${salt}`);
-    const res = await fetch(`${payBase(cfg)}payment/initiateLink`, {
-      method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded", Accept: "application/json" },
-      body: new URLSearchParams(p), signal: AbortSignal.timeout(12_000),
-    });
-    const j = await readJson(res);
-    if (Number(j.status) !== 1 || typeof j.data !== "string") throw new Error(`Easebuzz: ${typeof j.data === "string" ? j.data : String(j.error_desc ?? j.raw ?? `HTTP ${res.status}`)}`);
-    return { type: "redirect", url: `${payBase(cfg)}pay/${j.data}` };
+  async start(ctx) {
+    return { type: "redirect", url: (await orderLink(ctx)).url };
   },
   async verify(cfg, txn) {
     const { key, salt } = cfg.creds;
@@ -68,7 +108,48 @@ export const easebuzz: GatewayAdapter = {
     if (rev !== String(f.hash).toLowerCase()) return null;
     return { status: mapStatus(f.status ?? ""), amountPaise: toPaise(f.amount), debitedPaise: toPaise(f.net_amount_debit ?? f.amount), ref: f.easepayid ?? null, raw: f };
   },
-  webhookTxn: (b) => (typeof b.txnid === "string" ? b.txnid : null),
+  webhookTxn: (b) => { const t = easebuzzEvent(b).txnid; return typeof t === "string" ? t : null; },
+  // POST {dashboard}/transaction/v2/refund, hash key|merchant_refund_id|easebuzz_id|refund_amount|salt
+  async refund(cfg, r) {
+    const { key, salt } = cfg.creds;
+    if (!key || !salt) return { ok: false, error: "Easebuzz key and salt are not set" };
+    let id = r.ref;
+    if (!id) { const v = await easebuzz.verify(cfg, r.txn); id = v.status === "success" ? v.ref : null; }
+    if (!id) return { ok: false, error: "Easebuzz payment not found for this order." };
+    const amount = rupees(r.amountPaise);
+    const res = await fetch(`${dashBase(cfg)}transaction/v2/refund`, {
+      method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded", Accept: "application/json" },
+      body: new URLSearchParams({ key, merchant_refund_id: r.refundId, easebuzz_id: id, refund_amount: amount, hash: sha512([key, r.refundId, id, amount, salt].join("|")) }),
+      signal: AbortSignal.timeout(15_000),
+    });
+    const j = await readJson(res);
+    if (j.status !== true && Number(j.status) !== 1) return { ok: false, error: errText(j, res.status) };
+    return { ok: true, pending: true, ref: j.refund_id ? String(j.refund_id) : null };
+  },
+  // POST {dashboard}/refund/v1/retrieve, hash key|easebuzz_id|salt
+  async refunded(cfg, ref) {
+    const { key, salt } = cfg.creds;
+    const res = await fetch(`${dashBase(cfg)}refund/v1/retrieve`, {
+      method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded", Accept: "application/json" },
+      body: new URLSearchParams({ key, easebuzz_id: ref, hash: sha512(`${key}|${ref}|${salt}`) }), signal: AbortSignal.timeout(10_000),
+    });
+    const raw = await readJson(res);
+    let refunded = 0, pending = false;
+    const walk = (v: unknown): void => {
+      if (Array.isArray(v)) return v.forEach(walk);
+      if (!v || typeof v !== "object") return;
+      const o = v as Record<string, unknown>;
+      if (o.refund_amount != null && o.refund_status != null) {
+        const s = String(o.refund_status).toLowerCase();
+        if (s === "refunded") refunded += toPaise(o.refund_amount) ?? 0;
+        else if (s === "queued" || s === "accepted") pending = true;
+        return;
+      }
+      Object.values(o).forEach(walk);
+    };
+    walk(raw);
+    return { refunded, pending, raw };
+  },
   async test(cfg) {
     const v = await easebuzz.verify(cfg, `GPTEST${Date.now()}`);
     const raw = JSON.stringify(v.raw ?? "").toLowerCase();

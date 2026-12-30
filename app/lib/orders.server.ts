@@ -154,7 +154,11 @@ export async function logPaymentEvent(e: { storeId: number | null; orderId: stri
 
 /** Records refunds reported by PayU against a paid order. */
 export async function syncRefunds(store: Store, order: Order, source: string) {
-  const r = await fetchRefundedPaise(store, order.id);
+  return applyRefunds(store, order, await fetchRefundedPaise(store, order.id), source);
+}
+
+/** Saves what a gateway says was given back on a paid order. */
+export async function applyRefunds(store: Store, order: Order, r: { refunded: number; pending: boolean; raw: Record<string, unknown> }, source: string) {
   await logPaymentEvent({ storeId: store.id, orderId: order.id, source, kind: "refund", status: r.refunded ? "refunded" : r.pending ? "pending" : "none", payload: r.raw });
   const paid = order.amountPaid ?? order.total;
   if (r.refunded > 0) {

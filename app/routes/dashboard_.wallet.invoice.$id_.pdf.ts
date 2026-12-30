@@ -16,7 +16,7 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
   const p = await getPlatform();
   const b = row.r.billing ?? {};
   const pdf = await invoicePdf({
-    no: row.r.invoiceNo, date: row.r.paidAt ?? row.r.createdAt, txnid: row.r.txnid, mihpayid: row.r.mihpayid,
+    no: row.r.invoiceNo, date: row.r.paidAt ?? row.r.createdAt, txnid: row.r.txnid, mihpayid: row.r.mihpayid, gateway: row.r.gateway,
     source: row.r.source, note: row.r.note,
     seller: { ...p.billing, name: p.billing?.name || "Growpefy" },
     buyer: { name: b.name || row.storeName, gstin: b.gstin, address: b.address, state: b.state, email: b.email, phone: b.phone },

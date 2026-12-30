@@ -64,7 +64,7 @@ async function refundOrder(store: Store, o: Order): Promise<{ ok: true; pending:
   const cfg = storeGateways(store).find((g) => g.id === gid);
   const adapter = ADAPTERS[gid];
   if (!cfg || !adapter) return { ok: false, error: `${gatewayName(gid)} isn't connected any more. Refund it from the ${gatewayName(gid)} dashboard.` };
-  if (!adapter.refund) return { ok: false, error: `Refund it from your ${gatewayName(gid)} dashboard (automatic refunds work with PayU and Razorpay).` };
+  if (!adapter.refund) return { ok: false, error: `Refund it from your ${gatewayName(gid)} dashboard (automatic refunds work with PayU, Razorpay and Easebuzz).` };
   const last = [...(o.payAttempts ?? [])].reverse().find((a) => a.g === gid);
   try {
     const r = await adapter.refund(cfg, { txn: last?.txn ?? o.id, ref: o.payuMihpayid ?? o.gatewayRef ?? last?.ref ?? null, amountPaise: amount, refundId: `R${o.id.slice(-10)}${Date.now().toString(36).slice(-6)}` });

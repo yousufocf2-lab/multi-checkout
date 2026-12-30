@@ -17,7 +17,8 @@ const home = (path: string) => `${(process.env.APP_URL ?? "").replace(/\/+$/, ""
 export async function action({ request }: ActionFunctionArgs) {
   const f = Object.fromEntries([...(await request.formData()).entries()].map(([k, v]) => [k, String(v)]));
   const txnid = f.txnid ?? "";
-  if (!(await checkReturnHash(f))) console.warn(`[wallet] return hash mismatch for ${txnid}`);
+  // Easebuzz signs differently; either way the result comes from the gateway's own status API below
+  if (!f.easepayid && !(await checkReturnHash(f))) console.warn(`[wallet] return hash mismatch for ${txnid}`);
   if (txnid.startsWith("BI")) {
     let status = "pending";
     try { status = (await confirmBillingInvoice(txnid)).status; }

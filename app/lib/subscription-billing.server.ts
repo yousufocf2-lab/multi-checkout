@@ -9,7 +9,8 @@ import { feePct, planById, trialEndsAt, PLANS, type PlanId } from "./plans";
 import { storeBilling } from "./billing.server";
 import { linesFrom, summarize } from "./billing-breakdown.server";
 import { financialYear, WALLET_GST } from "./wallet";
-import { sha512, payuEndpoint, verifyPayment } from "./payu.server";
+import { sha512, payuEndpoint } from "./payu.server";
+import { startPlatformPayment, verifyPlatformPayment } from "./platform-pay.server";
 
 const GRACE_DAYS = 7;
 const dayMs = 86_400_000;
@@ -162,20 +163,30 @@ export async function invoicePayuForm(invoiceId: number, store: { id: number; na
   const platform = (await db.select().from(platformSettings).where(eq(platformSettings.id, 1)).limit(1))[0];
   if (!platform) throw new Error("Growpefy PayU billing is not configured.");
   const creds = billingPayu(platform);
-  if (!creds.payuKey || !creds.payuSalt) throw new Error("Growpefy PayU billing is not configured.");
   const txnid = `BI${row.id}${Date.now().toString(36).toUpperCase()}${crypto.randomBytes(2).toString("hex").toUpperCase()}`;
+  const person = {
+    name: payer.name || store.name || "Store owner", email: payer.email.includes("@") ? payer.email : `billing${store.id}@growpefy.com`,
+    phone: (payer.phone ?? "").replace(/\D/g, "").slice(-10) || "9999999999",
+  };
+  const url = await startPlatformPayment({ txnid, amountPaise: row.duePaise, product: `Growpefy invoice ${row.invoiceNo}`, payer: person });
+  if (url) {
+    await db.update(billingInvoices).set({ paymentTxnid: txnid }).where(eq(billingInvoices.id, row.id));
+    return { url, action: null, fields: null, duePaise: row.duePaise };
+  }
+  if (!creds.payuKey || !creds.payuSalt) throw new Error("Growpefy PayU billing is not configured.");
+  const back = await payuReturnUrl(platform);
   const f: Record<string, string> = {
     key: creds.payuKey, txnid, amount: (row.duePaise / 100).toFixed(2),
     productinfo: `Growpefy invoice ${row.invoiceNo} · ${store.name}`.slice(0, 100),
     firstname: (payer.name || store.name || "Store owner").slice(0, 60),
     email: payer.email.includes("@") ? payer.email : `billing${store.id}@growpefy.com`,
     phone: (payer.phone ?? "").replace(/\D/g, "").slice(-10) || "9999999999",
-    surl: payuReturnUrl(platform), furl: payuReturnUrl(platform),
+    surl: back, furl: back,
     udf1: "billing_invoice", udf2: String(row.id), udf3: String(store.id), udf4: "", udf5: "",
   };
   f.hash = sha512([f.key, f.txnid, f.amount, f.productinfo, f.firstname, f.email, f.udf1, f.udf2, f.udf3, f.udf4, f.udf5, "", "", "", "", "", creds.payuSalt].join("|"));
   await db.update(billingInvoices).set({ paymentTxnid: txnid }).where(eq(billingInvoices.id, row.id));
-  return { action: payuEndpoint(creds), fields: f, duePaise: row.duePaise };
+  return { url: null, action: payuEndpoint(creds), fields: f, duePaise: row.duePaise };
 }
 
 export async function confirmBillingInvoice(txnid: string) {
@@ -189,10 +200,10 @@ export async function confirmBillingInvoice(txnid: string) {
       const [settled] = await db.select().from(walletTransactions).where(and(eq(walletTransactions.walletId, w.id), eq(walletTransactions.type, "bill_settled"), eq(walletTransactions.refType, "billing_invoice"), eq(walletTransactions.refId, String(row.id)))).limit(1);
       const platform = settled ? (await db.select().from(platformSettings).where(eq(platformSettings.id, 1)).limit(1))[0] : null;
       if (settled && platform) {
-        const v = await verifyPayment(billingPayu(platform), txnid);
+        const v = await verifyPlatformPayment(billingPayu(platform), txnid);
         if (v.status === "success") {
           await postTransaction({ walletId: w.id, type: "manual_credit", amountPaise: -settled.amountPaise, refType: "billing_payment", refId: txnid, note: `Bill ${row.invoiceNo} paid online · wallet debit returned`, createdBy: "Growpefy" });
-          await db.update(billingInvoices).set({ paymentMihpayid: v.mihpayid }).where(eq(billingInvoices.id, row.id));
+          await db.update(billingInvoices).set({ paymentMihpayid: v.ref }).where(eq(billingInvoices.id, row.id));
         }
       }
     }
@@ -200,14 +211,14 @@ export async function confirmBillingInvoice(txnid: string) {
   }
   const platform = (await db.select().from(platformSettings).where(eq(platformSettings.id, 1)).limit(1))[0];
   if (!platform) throw new Error("Growpefy PayU billing is not configured.");
-  const v = await verifyPayment(billingPayu(platform), txnid);
+  const v = await verifyPlatformPayment(billingPayu(platform), txnid);
   if (v.status === "failure") return { status: "failed" as const, invoice: row };
   if (v.status !== "success") return { status: "pending" as const, invoice: row };
   if (v.amountPaise != null && v.amountPaise !== row.duePaise) {
-    console.error(`[billing] invoice ${row.invoiceNo}: PayU amount ${v.amountPaise} != ${row.duePaise}`);
+    console.error(`[billing] invoice ${row.invoiceNo}: gateway amount ${v.amountPaise} != ${row.duePaise}`);
     return { status: "mismatch" as const, invoice: row };
   }
-  const [paid] = await db.update(billingInvoices).set({ status: "paid", paymentMihpayid: v.mihpayid, paidAt: new Date() })
+  const [paid] = await db.update(billingInvoices).set({ status: "paid", paymentMihpayid: v.ref, paidAt: new Date() })
     .where(and(eq(billingInvoices.id, row.id), eq(billingInvoices.status, "open"))).returning();
   if (!paid) return { status: "paid" as const, invoice: row };
   const [late] = await db.select({ id: billingInvoices.id }).from(billingInvoices).where(and(

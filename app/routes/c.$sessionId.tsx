@@ -4,6 +4,8 @@ import { Form, isRouteErrorResponse, useActionData, type ClientActionFunctionArg
 import { isNetworkError, reportCrash } from "~/lib/crash-report";
 import { and, asc, desc, eq, sql } from "drizzle-orm";
 import { Fragment, useEffect, useMemo, useRef, useState } from "react";
+import { flushSync } from "react-dom";
+import { canOpenUpi, isUpiApp, upiAppLink, UPI_APPS, type UpiApp } from "~/lib/upi-apps";
 import { MetaPixel } from "~/components/MetaPixel";
 import { Spinner } from "~/components/ui";
 import { BrandLoader } from "~/components/Brand";
@@ -34,7 +36,7 @@ import { INDIAN_STATES, stateCodeFromName } from "~/lib/states";
 import { FONTS, FONT_SCALE, buttonText, resolveTheme, themeVars, type CheckoutTheme } from "~/lib/theme";
 import { checkoutBaseUrl, ensureStoreHost, frameAncestors } from "~/lib/urls.server";
 import { checkoutDetails } from "~/lib/live.server";
-import { onlineReady, payUrlFor, primaryGatewayName } from "~/lib/gateways/index.server";
+import { onlineReady, payUrlFor, primaryGatewayName, startUpi, upiButtonsReady } from "~/lib/gateways/index.server";
 import { env } from "~/lib/env.server";
 import { PROXY_PATH, cleanProxyOrigin, isProxied } from "~/lib/proxy-checkout.server";
 import { legacyMethod, methodShows, paymentLimitReason, partialAdvance, resolvePaymentMethods, type PaymentMethodsSettings } from "~/lib/payment-methods";
@@ -130,6 +132,8 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
 
   return json({
     // Checkout diagnostics: where events from this page go, and which checkout they belong to
+    // PhonePe / Paytm buttons that open the app straight from this page (Easebuzz as the first gateway)
+    upiButtons: !proxied && upiButtonsReady(store),
     cx: { url: `${env.appUrl.replace(/\/+$/, "")}/api/cx-event`, s: session.id },
     store: {
       name: store.name, logoUrl: store.logoUrl, primaryColor: store.primaryColor, storefrontUrl: store.storefrontUrl,
@@ -441,6 +445,12 @@ export async function action({ request, params }: ActionFunctionArgs) {
     await finalizeOrder(store, order, { status: "cod_placed" });
     return embedded ? json({ top: abs(`/order/${order.id}`) }) : redirect(`/order/${order.id}`);
   }
+  // PhonePe / Paytm / UPI app button: the browser opens the app itself, with our waiting page behind it
+  const upiApp = str("upiApp");
+  if (isUpiApp(upiApp)) {
+    const link = await startUpi(store, order);
+    if (link) return json({ top: abs(`/upi/${order.id}?app=${upiApp}`), upi: { app: upiApp, link } });
+  }
   const to = await payUrlFor(store, order.id);
   // The pay page is plain HTML (gateway script / auto-submit form): load it as a full page, not an in-app navigation
   return embedded ? json({ top: abs(to) }) : redirectDocument(to);
@@ -546,7 +556,7 @@ type Eligibility = { cod: CodStatus; block: "cod" | "all" | null; codExtra?: num
 type OtpPurpose = "order" | "start" | "start_next" | { reveal: number };
 
 export default function Checkout() {
-  const { store, theme, otp, otpWidget, pay, rule: loadedRule, shipping, rest, gifts, draft, lines, coupons, upsell, bankOffers: offers, base, cx: cxCfg, fields, tipping } = useLoaderData<typeof loader>();
+  const { store, theme, otp, otpWidget, pay, rule: loadedRule, shipping, rest, gifts, draft, lines, coupons, upsell, bankOffers: offers, base, upiButtons, cx: cxCfg, fields, tipping } = useLoaderData<typeof loader>();
   const digitalOnly = lines.length > 0 && lines.every((l) => l.digital); // only downloads: nothing to ship
   const noAddress = Boolean(rest && rest.mode !== "delivery") || digitalOnly; // restaurant takeaway / dine-in, or digital
   // Tip: a preset % of the items, a custom ₹ amount, or none
@@ -564,7 +574,29 @@ export default function Checkout() {
   const codFetcher = useFetcher<Eligibility>();
   const steps = theme.layout === "steps";
   const embedded = useEmbedded();
-  useEffect(() => { if (actionData && "top" in actionData && actionData.top) goTop(actionData.top); }, [actionData]);
+  // UPI app buttons: phones only (the app has to be on this device)
+  const [upiOk, setUpiOk] = useState(false);
+  const [upiApp, setUpiApp] = useState<UpiApp | null>(null);
+  useEffect(() => setUpiOk(upiButtons && canOpenUpi(navigator.userAgent)), [upiButtons]);
+  const [upiOpening, setUpiOpening] = useState(false);
+  useEffect(() => {
+    // Came back to this page with the back button: the "Opening payment" cover goes away
+    const back = (e: PageTransitionEvent) => { if (e.persisted) { setUpiOpening(false); setUpiApp(null); } };
+    window.addEventListener("pageshow", back);
+    return () => window.removeEventListener("pageshow", back);
+  }, []);
+  useEffect(() => {
+    if (!actionData || !("top" in actionData) || !actionData.top) return;
+    const top = actionData.top;
+    const upi = "upi" in actionData ? (actionData.upi as { app: UpiApp; link: string } | undefined) : undefined;
+    if (!upi) { goTop(top); return; }
+    setUpiOpening(true);
+    // Open the app now, while the tap still counts, then put the waiting page behind it
+    (window as Window & { __cxLeaving?: number }).__cxLeaving = Date.now();
+    window.location.href = upiAppLink(upi.app, upi.link, navigator.userAgent, top);
+    const t = setTimeout(() => goTop(top), 1300);
+    return () => clearTimeout(t);
+  }, [actionData]);
   const [step, setStep] = useState<1 | 2 | 3>(1);
   // ---- Checkout diagnostics: what the customer did here (sent quietly, never blocks the page) ----
   const cx = useRef((e: string, d?: Record<string, unknown>) => {
@@ -1164,6 +1196,22 @@ export default function Checkout() {
     </div>
   );
 
+  const upiShown = upiOk && (method === "prepaid" || method === "partial") && usable(method);
+  const payWith = (app: UpiApp) => { flushSync(() => setUpiApp(app)); formRef.current?.requestSubmit(); };
+  const upiRow = upiShown && (
+    <div className="pb-1">
+      <p className="text-xs font-medium text-ink-soft">Tap to pay {formatINR(method === "partial" && advance ? advance : P[method].total)} in your app</p>
+      <div className="mt-2 grid grid-cols-3 gap-2">
+        {UPI_APPS.map((a) => (
+          <button key={a.id} type="button" disabled={placing} onClick={() => payWith(a.id)} aria-label={`Pay with ${a.name}`}
+            className={`flex h-14 items-center justify-center rounded-xl border-2 bg-white px-2 text-[13px] font-semibold text-[#1c2430] transition active:scale-[.98] ${upiApp === a.id ? "border-brand" : "border-rule-strong"}`}>
+            {a.id === "phonepe" ? <img src="/brand/gateways/phonepe.webp" alt="" className="h-5 w-auto max-w-full object-contain" /> : a.id === "any" ? "Other UPI" : a.name}
+          </button>
+        ))}
+      </div>
+      <p className="mt-2 text-xs text-ink-faint">For cards and net banking, use the Pay button.</p>
+    </div>
+  );
   const paymentCard = (
     <Card title="Payment">
       {tipBox}
@@ -1174,6 +1222,7 @@ export default function Checkout() {
             badge={badgeFor(prepaid)} highlight={prepaid.paymentFee === 0} amount={prepaid.total}
             note={<>{codAvailable && prepaid.total < cod.total && <>{formatINR(cod.total - prepaid.total)} less than COD</>}{bestBank > 0 && <>{codAvailable && prepaid.total < cod.total ? ". " : ""}Bank offers can save up to {formatINR(bestBank)} more</>}</>} />
         )}
+        {method === "prepaid" && upiRow}
         </Fragment> : m === "cod" ? <Fragment key={m}>
         {(shows.cod || showUnavailableCod) && (
           <PayOption selected={method === "cod"} onSelect={() => codAvailable && setMethod("cod")} disabled={!codAvailable}
@@ -1187,6 +1236,7 @@ export default function Checkout() {
             title="Partial COD" subtitle={limitReasons.partial ?? (partialBlocked ? codStatus?.partial.message ?? "" : `Pay ${formatINR(advance)} now, ${formatINR(partial.total - advance)} on delivery`)}
             disabled={partialBlocked || Boolean(limitReasons.partial)} badge={partialBlocked || limitReasons.partial ? null : badgeFor(partial)} highlight={partial.paymentFee === 0} amount={partial.total} />
         )}
+        {method === "partial" && upiRow}
         </Fragment>)}
         {noMethod && <p className="rounded-lg bg-amber-50 px-3 py-2 text-sm text-amber-900">No payment method is available for this cart. Please contact the store.</p>}
       </div>
@@ -1262,6 +1312,7 @@ export default function Checkout() {
         {embedded && <input type="hidden" name="embed" value="1" />}
         {base && origin && <input type="hidden" name="origin" value={origin} />}
         <input type="hidden" name="method" value={method} />
+        {upiShown && upiApp && <input type="hidden" name="upiApp" value={upiApp} />}
         <input type="hidden" name="couponCode" value={coupon?.code ?? ""} />
         <input type="hidden" name="tip" value={tip} />
         {usingSaved && <input type="hidden" name="savedAddressId" value={savedId!} />}
@@ -1308,7 +1359,7 @@ export default function Checkout() {
               ) : steps && step === 2 ? (
                 <button key="aside-continue" type="button" className="btn-primary mt-5 w-full py-3.5 text-base" onClick={continueStep}>{barLabel}</button>
               ) : (
-                <button key="aside-submit" type="submit" className="btn-primary mt-5 w-full py-3.5 text-base" disabled={placing || noMethod}>
+                <button key="aside-submit" type="submit" onClick={() => flushSync(() => setUpiApp(null))} className="btn-primary mt-5 w-full py-3.5 text-base" disabled={placing || noMethod}>
                   {placing ? <><Spinner /> {redirectingToPay ? "Opening secure payment" : "Placing your order"}</> : payLabel}
                 </button>
               )}
@@ -1334,14 +1385,14 @@ export default function Checkout() {
           ) : steps && step === 2 ? (
             <button key="bar-continue" type="button" className="btn-primary flex-1 py-3.5 text-base" onClick={continueStep}>{barLabel}</button>
           ) : (
-            <button key="bar-submit" type="submit" form="checkout-form" className="btn-primary flex-1 py-3.5 text-base" disabled={placing || noMethod}>
+            <button key="bar-submit" type="submit" onClick={() => flushSync(() => setUpiApp(null))} form="checkout-form" className="btn-primary flex-1 py-3.5 text-base" disabled={placing || noMethod}>
               {placing ? <><Spinner /> {redirectingToPay ? "Opening payment" : "Placing order"}</> : barLabel}
             </button>
           )}
         </div>
       </div>
 
-      {redirectingToPay && <PaymentOverlay name={store.name} logo={store.logoUrl} />}
+      {(redirectingToPay || upiOpening) && <PaymentOverlay name={store.name} logo={store.logoUrl} />}
       {otpOpen && (
         <OtpDialog phone={c.phone} widget={otpWidget} onClose={() => setOtpOpen(false)}
           onVerified={() => {

@@ -17,6 +17,7 @@ import { getPlatform, platformPayu, rechargeSummary, stateOf, usageSummary, wall
 import { testPayu } from "~/lib/payu.server";
 import { messaging, otpMode } from "~/lib/rto.server";
 import { recoveryBase } from "~/lib/recovery.server";
+import { platformGatewayName } from "~/lib/platform-pay.server";
 import { storePath } from "~/lib/store-code";
 
 export async function loader({ request }: LoaderFunctionArgs) {
@@ -59,6 +60,9 @@ export async function loader({ request }: LoaderFunctionArgs) {
         profitOtpPhone: p.messaging?.profitOtpPhone ?? "", profitOtpEmail: p.messaging?.profitOtpEmail ?? "", profitOtpTemplate: p.messaging?.profitOtpTemplate ?? "",
         webhookUrl: `${(process.env.APP_URL ?? "").replace(/\/+$/, "")}/webhooks/whatsapp`,
       },
+      payBy: await platformGatewayName(), gatewayStoreId: p.gatewayStoreId,
+      gatewayStores: (await db.select({ id: stores.id, name: stores.name, gateways: stores.gateways }).from(stores))
+        .filter((x) => x.id === p.gatewayStoreId || (x.gateways ?? []).some((g) => g.id === "easebuzz")).map((x) => ({ id: x.id, name: x.name })),
       payuFromEnv: !p.payuKey && Boolean(process.env.PLATFORM_PAYU_KEY), payuReady: Boolean(creds.payuKey && creds.payuSalt),
       payuStores: (await db.select({ id: stores.id, name: stores.name, key: stores.payuKey, mode: stores.payuMode }).from(stores).where(sql`${stores.payuKey} is not null and ${stores.payuSalt} is not null`))
         .map((x) => ({ id: x.id, name: x.name, mode: x.mode, same: Boolean(p.payuKey && x.key === p.payuKey) })),
@@ -112,6 +116,13 @@ export async function action({ request }: ActionFunctionArgs) {
       ...(/^https:\/\/[a-z0-9.-]+\.[a-z]{2,}$/.test(ret) ? { payuReturnBase: ret } : {}), updatedAt: new Date() }).where(eq(platformSettings.id, 1));
     console.log(`[wallet] recharge PayU now uses ${src.name}'s account (${src.mode})`);
     return json({ ok: `Recharges now go to ${src.name}'s PayU account (${src.mode === "live" ? "Live" : "Test"}).`, error: null });
+  }
+  // Recharges and plan bills on a store's Easebuzz account (when Easebuzz is that store's first gateway)
+  if (intent === "gatewayStore") {
+    const id = Number(s("gatewayStoreId")) || null;
+    if (id && !(await db.select({ id: stores.id }).from(stores).where(eq(stores.id, id)).limit(1)).length) return json({ ok: null, error: "Store not found" }, { status: 400 });
+    await db.update(platformSettings).set({ gatewayStoreId: id, updatedAt: new Date() }).where(eq(platformSettings.id, 1));
+    return json({ ok: `Saved. Recharges and plan bills are on ${await platformGatewayName()} now.`, error: null });
   }
   if (intent === "payu") {
     await db.update(platformSettings).set({
@@ -303,6 +314,15 @@ function Settings({ d }: { d: ReturnType<typeof useLoaderData<typeof loader>> })
 
       {tab === "payu" && (
         <div className="space-y-4 p-5">
+          <Form method="post" className="flex flex-wrap items-end gap-2 rounded-lg border border-rule bg-paper p-3">
+            <label className="block text-sm"><span className="label">Take payments on a store's Easebuzz account</span>
+              <select name="gatewayStoreId" className="input" defaultValue={s.gatewayStoreId ?? ""}>
+                <option value="">Off (use PayU below)</option>
+                {s.gatewayStores.map((x) => <option key={x.id} value={x.id}>{x.name}</option>)}
+              </select></label>
+            <SubmitButton intent="gatewayStore" className="btn-secondary" busyText="Saving">Save</SubmitButton>
+            <p className="w-full text-xs text-ink-faint">Now on <b className="font-medium text-ink">{s.payBy}</b>. When Easebuzz (Live) is the first gateway on that store's Payments page, recharges and plan bills use it and return to that store's website. If it can't start a payment, PayU takes over.</p>
+          </Form>
           <p className="text-sm text-ink-soft">Your own PayU merchant account. Store owners pay their recharges here (not to their store's PayU).</p>
           {s.payuFromEnv && <Notice>Using PLATFORM_PAYU_KEY / PLATFORM_PAYU_SALT from Railway variables. Saving here overrides them.</Notice>}
           {s.payuStores.length > 0 && (

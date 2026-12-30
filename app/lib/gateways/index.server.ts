@@ -6,14 +6,15 @@ import { and, desc, eq, inArray, or, sql } from "drizzle-orm";
 import crypto from "node:crypto";
 import { db, orders, stores, type Order, type PayAttempt, type Store, type StoreGateway } from "~/db.server";
 import { env } from "../env.server";
-import { finalizeOrder, logPaymentEvent } from "../orders.server";
+import { applyRefunds, finalizeOrder, logPaymentEvent } from "../orders.server";
 import { payNowPaise, prepayOpen } from "../payment-methods";
 import { formatINR } from "../pricing";
-import { storeBaseUrl } from "../urls.server";
+import { checkoutBaseUrl, storeBaseUrl } from "../urls.server";
 import { MAX_GATEWAYS, gatewayById } from "./catalog";
 import { cashfree } from "./cashfree.server";
 import { ccavenue } from "./ccavenue.server";
-import { easebuzz } from "./easebuzz.server";
+import { easebuzz, easebuzzEvent, easebuzzUpiLink } from "./easebuzz.server";
+import { UPI_APPS, canOpenUpi, upiAppLink, type UpiApp } from "../upi-apps";
 import { payu } from "./payu.server";
 import { paytm } from "./paytm.server";
 import { phonepe } from "./phonepe.server";
@@ -168,6 +169,68 @@ export async function startPayment(store: Store, order: Order, base: string, opt
     }
   }
   return { ok: false, error: "We couldn't open the payment page right now. Please try again in a minute." };
+}
+
+// ---------------- UPI app buttons (PhonePe / Paytm straight from the checkout) ----------------
+
+/** Accounts whose UPI link couldn't be made (seamless not switched on yet…): the buttons rest for a while. */
+const upiRest = new Map<string, number>();
+const UPI_REST_MS = 10 * 60_000;
+
+/** Can the checkout show UPI app buttons? When the store's first gateway can make a UPI link (Easebuzz). */
+export function upiButtonsReady(store: Parameters<typeof storeGateways>[0]) {
+  const g = activeGateways(store)[0];
+  return g?.id === "easebuzz" && (upiRest.get(g.creds.key ?? "") ?? 0) < Date.now();
+}
+
+/** The upi:// link for an order, or null when it can't be made (then the normal payment page opens). */
+export async function startUpi(store: Store, order: Order): Promise<string | null> {
+  const g = activeGateways(store)[0];
+  if (!g || !upiButtonsReady(store)) return null;
+  const via = await payViaStore(store);
+  const base = (via ? payViaBase(via) : null) ?? checkoutBaseUrl(store);
+  const txn = newTxn(order);
+  let link: string | null = null, error = "";
+  try {
+    link = await easebuzzUpiLink({ store, order, cfg: g, txn, amountPaise: payNowPaise(order), returnUrl: `${base}/pg/${g.id}/return?t=${encodeURIComponent(txn)}` });
+  } catch (e) {
+    error = e instanceof Error ? e.message : String(e);
+    upiRest.set(g.creds.key ?? "", Date.now() + UPI_REST_MS);
+    console.error(`[pay] UPI link for ${order.id} (store ${store.id}):`, error);
+  }
+  // Saved either way: this transaction id is used up at the gateway, the next try gets its own
+  const attempt: PayAttempt = { g: g.id, txn, ref: null, at: new Date().toISOString(), ...(link ? { link } : {}) };
+  await db.update(orders).set({ gateway: g.id, payAttempts: sql`${orders.payAttempts} || ${JSON.stringify([attempt])}::jsonb`, updatedAt: new Date() }).where(eq(orders.id, order.id));
+  await logPaymentEvent({ storeId: store.id, orderId: order.id, source: g.id, kind: "start", status: link ? "upi" : "failed", payload: { txn, ...(error ? { error: error.slice(0, 500) } : {}) } });
+  return link;
+}
+
+/** The page behind the UPI app: reopen the app, pay another way, and move on by itself once the payment is confirmed. */
+export function upiWaitPage(store: Store, order: Order, x: { link: string; app: UpiApp; ua: string; other: string; self: string }) {
+  const color = /^#[0-9a-f]{6}$/i.test(store.primaryColor) ? store.primaryColor : "#111827";
+  const phone = canOpenUpi(x.ua);
+  const name = UPI_APPS.find((a) => a.id === x.app)?.name ?? "UPI app";
+  const fallback = `${checkoutBaseUrl(store)}${x.self}`;
+  const head = store.logoUrl ? `<img class="l" src="${esc(store.logoUrl)}" alt="${esc(store.name)}">` : `<div class="n">${esc(store.name)}</div>`;
+  const cxUrl = `${env.appUrl.replace(/\/+$/, "")}/api/cx-event`;
+  const others = UPI_APPS.filter((a) => a.id !== x.app).map((a) => `<a class="o" href="${esc(upiAppLink(a.id, x.link, x.ua, fallback))}">${esc(a.name)}</a>`).join("");
+  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex"><title>Complete your payment</title>
+<style>body{margin:0;min-height:100vh;display:flex;flex-direction:column;align-items:center;justify-content:center;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;background:#fff;color:#1c2430;text-align:center;padding:24px;box-sizing:border-box}
+.s{width:40px;height:40px;border-radius:50%;border:4px solid #e5e7eb;border-top-color:${color};animation:r .8s linear infinite;margin:20px auto}@keyframes r{to{transform:rotate(360deg)}}
+.l{max-height:40px;max-width:160px;object-fit:contain}.n{font-size:18px;font-weight:600}p{margin:6px 0;color:#4a5361;font-size:14px}
+.b,.o{display:block;width:100%;max-width:320px;box-sizing:border-box;border-radius:10px;padding:14px 20px;font-size:15px;font-weight:600;text-decoration:none;margin-top:10px}
+.b{background:${color};color:#fff;margin-top:20px}.o{border:1px solid #d5d9e0;color:#1c2430}.k{margin-top:18px;font-size:14px;color:#4a5361}</style></head>
+<body>${head}<div class="s" role="status" aria-label="Waiting for your payment"></div>
+<div class="n">Pay ${esc(formatINR(payNowPaise(order)))}${phone && x.app !== "any" ? ` in ${esc(name)}` : ""}</div>
+<p>Finish the payment in your UPI app, then come back here. This page updates by itself.</p>
+${phone ? `<a class="b" href="${esc(upiAppLink(x.app, x.link, x.ua, fallback))}">Open ${esc(x.app === "any" ? "UPI app" : name)}</a>${others}` : ""}
+<a class="k" href="${esc(x.other)}">Pay by card, net banking or QR</a>
+<script>(function(){var O=${JSON.stringify(order.id)},U=${JSON.stringify(cxUrl)},busy=false,start=Date.now();
+function cx(e,d){try{navigator.sendBeacon(U,JSON.stringify({o:O,e:e,d:d||null}))}catch(x){}}
+cx("pay_page",{gw:"easebuzz",mode:"upi",app:${JSON.stringify(x.app)},ua:navigator.userAgent.slice(0,220)});
+function check(){if(busy||document.visibilityState==="hidden")return;busy=true;fetch(location.pathname+"?check=1",{cache:"no-store"}).then(function(r){return r.json()}).then(function(j){busy=false;if(j.done)location.replace(j.to)}).catch(function(){busy=false})}
+setInterval(function(){if(Date.now()-start<900000)check()},4500);
+document.addEventListener("visibilitychange",function(){cx(document.visibilityState==="hidden"?"pay_hidden":"pay_visible");if(document.visibilityState!=="hidden"){start=Date.now();setTimeout(check,600)}})})()</script></body></html>`;
 }
 
 const esc = (s: string) => s.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]!);
@@ -373,7 +436,19 @@ export async function handleWebhook(gatewayId: string, body: Record<string, unkn
   const txn = adapter?.webhookTxn?.(body) ?? null;
   const row = txn ? await orderByTxn(txn) : null;
   await logPaymentEvent({ storeId: row?.store.id ?? null, orderId: row?.order.id ?? txn, source: "webhook", kind: `${gatewayId}-webhook`, status: null, payload: body });
-  if (!row) return { matched: false };
+  if (!row) {
+    // Growpefy's own wallet recharges and plan bills on the same account
+    if (txn && /^WR/.test(txn)) { const { confirmRecharge } = await import("../wallet.server"); await confirmRecharge(txn); return { matched: true }; }
+    if (txn && /^BI/.test(txn)) { const { confirmBillingInvoice } = await import("../subscription-billing.server"); await confirmBillingInvoice(txn); return { matched: true }; }
+    return { matched: false };
+  }
+  // Refund news: the amount comes from the gateway's own refund status, never from the webhook
+  if (gatewayId === "easebuzz" && easebuzzEvent(body).refund_status) {
+    const cfg = storeGateways(row.store).find((g) => g.id === gatewayId);
+    const ref = row.order.gatewayRef;
+    if (cfg && ref && adapter.refunded) await applyRefunds(row.store, row.order, await adapter.refunded(cfg, ref), "webhook");
+    return { matched: true };
+  }
   await syncOrderPayment(row.store, row.order, "webhook");
   return { matched: true };
 }

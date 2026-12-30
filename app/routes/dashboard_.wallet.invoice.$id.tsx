@@ -24,7 +24,7 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
     seller: { ...p.billing },
     buyer: { name: b.name || row.storeName, gstin: b.gstin, address: b.address, state: b.state, email: b.email, phone: b.phone },
     inv: {
-      id: row.r.id, no: row.r.invoiceNo, date: (row.r.paidAt ?? row.r.createdAt).toISOString(), txnid: row.r.txnid, mihpayid: row.r.mihpayid,
+      id: row.r.id, no: row.r.invoiceNo, date: (row.r.paidAt ?? row.r.createdAt).toISOString(), txnid: row.r.txnid, mihpayid: row.r.mihpayid, by: row.r.gateway === "easebuzz" ? "Easebuzz" : "PayU",
       credit: row.r.creditPaise, gst: row.r.gstPaise, total: row.r.totalPaise, intra, store: row.storeName,
     },
   });
@@ -74,7 +74,7 @@ export default function Invoice() {
             <p className="text-2xl font-semibold tracking-tight">Tax Invoice</p>
             <p className="mt-1"><span className="text-[#7A8494]">Invoice no.</span> <b>{inv.no}</b></p>
             <p><span className="text-[#7A8494]">Date</span> {date}</p>
-            <p className="text-[#7A8494]">Txn {inv.txnid}{inv.mihpayid ? ` · PayU ${inv.mihpayid}` : ""}</p>
+            <p className="text-[#7A8494]">Txn {inv.txnid}{inv.mihpayid ? ` · ${inv.by} ${inv.mihpayid}` : ""}</p>
           </div>
         </header>
 
@@ -132,7 +132,7 @@ export default function Invoice() {
         <p className="mt-3 text-right text-[#475467]"><span className="text-[#7A8494]">In words:</span> {inWords(inv.total)}</p>
 
         <footer className="mt-10 space-y-1 border-t border-[#E2E5E0] pt-4 text-[11.5px] text-[#7A8494]">
-          <p>Paid online via PayU. Wallet credit of {rupees(inv.credit)} has been added to the store's Growpefy wallet.</p>
+          <p>Paid online via {inv.by}. Wallet credit of {rupees(inv.credit)} has been added to the store's Growpefy wallet.</p>
           <p>Wallet balance is non-refundable and non-transferable and can be used only for Growpefy services.</p>
           <p>This is a computer-generated invoice and does not need a signature.</p>
         </footer>

@@ -5,7 +5,8 @@ import {
   type BillingDetails, type Order, type PlatformSettings, type Store, type Wallet, type WalletRates,
 } from "~/db.server";
 import { storeBilling } from "./billing.server";
-import { payuEndpoint, sha512, verifyPayment, verifyPayuResponse, type PayuCreds } from "./payu.server";
+import { payuEndpoint, sha512, verifyPayuResponse, type PayuCreds } from "./payu.server";
+import { postableBase, startPlatformPayment, verifyPlatformPayment } from "./platform-pay.server";
 import { orderValuePaise } from "./payment-methods";
 import { accountFor } from "./subscription-billing.server";
 import { trialEndsAt, planById } from "./plans";
@@ -25,8 +26,8 @@ export async function getPlatform(): Promise<PlatformSettings> {
 }
 
 /** Where PayU sends the payer back: an approved website of the PayU account (it forwards to Growpefy), else growpefy.com. */
-export function payuReturnUrl(p: PlatformSettings) {
-  const base = (p.payuReturnBase || process.env.APP_URL || "").trim().replace(/\/+$/, "");
+export async function payuReturnUrl(p: PlatformSettings) {
+  const base = await postableBase((p.payuReturnBase || process.env.APP_URL || "").trim().replace(/\/+$/, ""));
   return `${base}/wallet/payu/return`;
 }
 
@@ -216,7 +217,14 @@ export async function rechargePayuForm(txnid: string, payer: { name: string; ema
   const creds = platformPayu(p);
   const [r] = await db.select().from(walletRecharges).where(eq(walletRecharges.txnid, txnid)).limit(1);
   if (!r) throw new Response("Recharge not found", { status: 404 });
+  const person = {
+    name: payer.name || "Store owner", email: payer.email.includes("@") ? payer.email : `wallet${r.walletId}@growpefy.com`,
+    phone: (payer.phone ?? "").replace(/\D/g, "").slice(-10) || "9999999999",
+  };
+  const url = await startPlatformPayment({ txnid: r.txnid, amountPaise: r.totalPaise, product: `Growpefy wallet recharge - ${storeName}`, payer: person });
+  if (url) return { url, action: null, fields: null, recharge: r };
   if (!creds.payuKey || !creds.payuSalt) throw new Error("Online recharge isn't set up yet");
+  const back = await payuReturnUrl(p);
   const f: Record<string, string> = {
     key: creds.payuKey,
     txnid: r.txnid,
@@ -225,12 +233,12 @@ export async function rechargePayuForm(txnid: string, payer: { name: string; ema
     firstname: (payer.name || "Store owner").slice(0, 60),
     email: payer.email.includes("@") ? payer.email : `wallet${r.walletId}@growpefy.com`,
     phone: (payer.phone ?? "").replace(/\D/g, "").slice(-10) || "9999999999",
-    surl: payuReturnUrl(p),
-    furl: payuReturnUrl(p),
+    surl: back,
+    furl: back,
     udf1: "wallet", udf2: String(r.walletId), udf3: "", udf4: "", udf5: "",
   };
   f.hash = sha512([f.key, f.txnid, f.amount, f.productinfo, f.firstname, f.email, f.udf1, f.udf2, f.udf3, f.udf4, f.udf5, "", "", "", "", "", creds.payuSalt].join("|"));
-  return { action: payuEndpoint(creds), fields: f, recharge: r };
+  return { url: null, action: payuEndpoint(creds), fields: f, recharge: r };
 }
 
 export async function checkReturnHash(f: Record<string, string>) {
@@ -238,8 +246,8 @@ export async function checkReturnHash(f: Record<string, string>) {
 }
 
 /**
- * Confirms a recharge with PayU (server to server) and credits the wallet exactly once.
- * The wallet is credited only when PayU says success AND the amount matches.
+ * Confirms a recharge with the gateway (server to server) and credits the wallet exactly once.
+ * The wallet is credited only when the gateway says success AND the amount matches.
  */
 export async function confirmRecharge(txnid: string) {
   const p = await getPlatform();
@@ -247,14 +255,14 @@ export async function confirmRecharge(txnid: string) {
   if (!r) return { status: "not_found" as const };
   if (r.status === "paid") return { status: "paid" as const, recharge: r };
 
-  const v = await verifyPayment(platformPayu(p), txnid);
+  const v = await verifyPlatformPayment(platformPayu(p), txnid);
   if (v.status === "failure") {
     await db.update(walletRecharges).set({ status: "failed" }).where(and(eq(walletRecharges.id, r.id), eq(walletRecharges.status, "pending")));
     return { status: "failed" as const, recharge: r };
   }
   if (v.status !== "success") return { status: "pending" as const, recharge: r };
   if (v.amountPaise != null && v.amountPaise !== r.totalPaise) {
-    console.error(`[wallet] recharge ${txnid}: PayU amount ${v.amountPaise} ≠ ${r.totalPaise}`);
+    console.error(`[wallet] recharge ${txnid}: gateway amount ${v.amountPaise} ≠ ${r.totalPaise}`);
     return { status: "mismatch" as const, recharge: r };
   }
 
@@ -266,11 +274,11 @@ export async function confirmRecharge(txnid: string) {
     if (locked.status === "paid") return locked;
     const inv = await nextInvoice(tx, p, buyer);
     const [u] = await tx.update(walletRecharges).set({
-      status: "paid", mihpayid: v.mihpayid, paidAt: new Date(), invoiceNo: inv.invoiceNo, billing: inv.billing,
+      status: "paid", mihpayid: v.ref, gateway: v.gateway, paidAt: new Date(), invoiceNo: inv.invoiceNo, billing: inv.billing,
     }).where(eq(walletRecharges.id, locked.id)).returning();
     await postWithin(tx, {
       walletId: locked.walletId, type: "recharge", amountPaise: locked.creditPaise, refType: "recharge", refId: locked.txnid,
-      note: `Paid ₹${(locked.totalPaise / 100).toFixed(2)}${v.mihpayid ? ` · PayU ${v.mihpayid}` : ""}`,
+      note: `Paid ₹${(locked.totalPaise / 100).toFixed(2)}${v.ref ? ` · ${v.gateway === "easebuzz" ? "Easebuzz" : "PayU"} ${v.ref}` : ""}`,
     });
     return u;
   });

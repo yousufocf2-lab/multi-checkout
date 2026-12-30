@@ -180,7 +180,7 @@ async function reconcileRecharges() {
   for (const r of pend) {
     try {
       const v = await confirmRecharge(r.txnid);
-      if (v.status === "paid") console.log(`[wallet-billing] recharge ${r.txnid} confirmed with PayU: in the wallet`);
+      if (v.status === "paid") console.log(`[wallet-billing] recharge ${r.txnid} confirmed with the gateway: in the wallet`);
     } catch (e) { console.error(`[wallet-billing] recheck ${r.txnid}:`, e instanceof Error ? e.message : e); }
   }
 }

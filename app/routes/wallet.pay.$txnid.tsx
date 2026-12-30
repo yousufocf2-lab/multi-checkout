@@ -12,7 +12,7 @@ import { storePath } from "~/lib/store-code";
 
 export const meta: MetaFunction = () => [{ title: "Opening secure payment" }, { name: "robots", content: "noindex" }];
 
-/** Auto-submits the wallet recharge to PayU (our platform account). */
+/** Opens the wallet recharge on Growpefy's gateway: Easebuzz (redirect) or PayU (auto-submitted form). */
 export async function loader({ request, params }: LoaderFunctionArgs) {
   const viewer = await requireViewer(request);
   const [row] = await db.select({ r: walletRecharges, storeId: wallets.storeId, billing: wallets.billing })
@@ -22,7 +22,8 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
   const store = await requireStore(viewer, row.storeId);
   if (row.r.status !== "pending") return redirect(`${storePath(store.id)}/wallet?recharge=${row.r.status === "paid" ? "success" : "failed"}`);
   const form = await rechargePayuForm(row.r.txnid, { name: row.billing?.name || viewer.name, email: row.billing?.email || viewer.email, phone: row.billing?.phone }, store.name);
-  return json({ action: form.action, fields: form.fields, total: row.r.totalPaise, credit: row.r.creditPaise });
+  if (form.url) return redirect(form.url);
+  return json({ action: form.action!, fields: form.fields!, total: row.r.totalPaise, credit: row.r.creditPaise });
 }
 
 export default function WalletPay() {

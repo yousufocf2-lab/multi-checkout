@@ -544,7 +544,7 @@ export const storeDocuments = pgTable(
 /** One payment gateway connected to a store. */
 export type StoreGateway = { id: string; mode: "test" | "live"; on: boolean; creds: Record<string, string> };
 /** One try at paying an order (each try has its own transaction id at the gateway). */
-export type PayAttempt = { g: string; txn: string; ref?: string | null; at: string };
+export type PayAttempt = { g: string; txn: string; ref?: string | null; at: string; /** upi://pay link (UPI app buttons) */ link?: string };
 
 /** Per-store dropshipping options. Prices are paise, keyed by the 9-character SKU. */
 export type StoreDropship = {
@@ -1343,6 +1343,8 @@ export const platformSettings = pgTable("platform_settings", {
   payuMode: text("payu_mode").notNull().default("test"),
   /** Website PayU sends the customer back to after a recharge (a domain PayU has approved, e.g. https://fusionprime.in). Empty = growpefy.com */
   payuReturnBase: text("payu_return_base"),
+  /** Take recharges and plan bills on this store's gateway account when its first gateway is Easebuzz (see platform-pay.server.ts) */
+  gatewayStoreId: integer("gateway_store_id"),
   messaging: jsonb("messaging").$type<MessagingSettings>().notNull().default({}),
   /** Super admin gets notifications (orders, delivered, Wai alerts, parcel flips) only for these stores. */
   adminAlertStores: integer("admin_alert_stores").array().notNull().default(sql`'{8}'::integer[]`),
@@ -1402,7 +1404,8 @@ export const walletRecharges = pgTable(
     gstPaise: bigint("gst_paise", { mode: "number" }).notNull(),
     totalPaise: bigint("total_paise", { mode: "number" }).notNull(), // charged on PayU
     status: text("status").notNull().default("pending"), // pending | paid | failed
-    mihpayid: text("mihpayid"),
+    mihpayid: text("mihpayid"), // the gateway's payment id
+    gateway: text("gateway"), // easebuzz | payu (null = PayU, before other gateways)
     invoiceNo: text("invoice_no").unique(),
     billing: jsonb("billing").$type<BillingDetails & { taxType?: "igst" | "cgst_sgst" }>(),
     createdBy: text("created_by"),

@@ -19,6 +19,7 @@ import {
 import { storeBilling } from "~/lib/billing.server";
 import { BILLING_FIELDS, BILLING_LABEL, type BillingField } from "~/lib/billing";
 import { storePath } from "~/lib/store-code";
+import { platformGatewayName } from "~/lib/platform-pay.server";
 import { accountFor, invoicesFor, startSubscription, PLANS } from "~/lib/subscription-billing.server";
 import { planById, feePct, rupeesLabel } from "~/lib/plans";
 
@@ -56,6 +57,7 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
   const plan = account ? planById(account.planId) : null;
   const dropship = (await db.select({ dropshipEnabled: stores.dropshipEnabled }).from(stores).where(eq(stores.id, store.id)).limit(1))[0]?.dropshipEnabled ?? false;
   const creds = platformPayu(p);
+  const payBy = await platformGatewayName();
 
   return json({
     storeId: store.id,
@@ -74,8 +76,8 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
     rates,
     defaultRates: mergeRates(p.rates),
     minRecharge: minRechargeFor(p.minRechargePaise, w.balancePaise), owing: w.balancePaise < -p.minRechargePaise,
-    payuReady: Boolean(creds.payuKey && creds.payuSalt),
-    payuMode: creds.payuMode,
+    payBy, payuReady: payBy === "Easebuzz" || Boolean(creds.payuKey && creds.payuSalt),
+    payuMode: payBy === "Easebuzz" ? "live" : creds.payuMode,
     range, type, page,
     hasMore: rows.length > PAGE,
     ledger: rows.slice(0, PAGE).map((t) => ({ id: t.id, type: t.type, amount: t.amountPaise, after: t.balanceAfterPaise, refType: t.refType, refId: t.refId, note: t.note, by: t.createdBy, at: t.createdAt.toISOString() })),
@@ -133,7 +135,7 @@ export async function action({ request, params }: ActionFunctionArgs) {
       }
       case "recheck": {
         const r = await confirmRecharge(s("txnid"));
-        const msg = r.status === "paid" ? "Payment confirmed. The amount is in your wallet." : r.status === "failed" ? "PayU says this payment failed." : "PayU hasn't confirmed this payment yet. Try again in a minute.";
+        const msg = r.status === "paid" ? "Payment confirmed. The amount is in your wallet." : r.status === "failed" ? "The payment gateway says this payment failed." : "The payment gateway hasn't confirmed this payment yet. Try again in a minute.";
         return json({ ok: msg, error: null, field: intent });
       }
     }
@@ -221,7 +223,7 @@ export default function WalletPage() {
     <div className="mx-auto max-w-5xl space-y-5">
       {rc === "success" && <Notice tone="success">Recharge successful. The amount has been added to your wallet.</Notice>}
       {rc === "failed" && <Notice tone="error">The payment didn't go through. No money was added. You can try again.</Notice>}
-      {rc === "pending" && <Notice tone="warning">We're waiting for PayU to confirm your payment. It usually takes a minute. Use “Check status” below.</Notice>}
+      {rc === "pending" && <Notice tone="warning">We're waiting for the payment gateway to confirm your payment. It usually takes a minute. Use “Check status” below.</Notice>}
       {res?.ok && <Notice tone="success">{res.ok}</Notice>}
       {res?.error && <Notice tone="error">{res.error}</Notice>}
       {d.wallet.status === "suspended" && <Notice tone="error">This wallet is suspended by Growpefy. Only OTP and order confirmation messages go out.</Notice>}
@@ -404,7 +406,7 @@ function RechargeCard({ d }: { d: D }) {
     <section id="add-money" className="panel scroll-mt-20 overflow-hidden">
       <div className="flex items-center justify-between border-b border-rule px-5 py-4">
         <h2 className="text-[15px] font-semibold">Add money</h2>
-        <span className="flex items-center gap-1 text-xs text-ink-faint"><Icon name="wallet" className="h-3.5 w-3.5" />Secured by PayU</span>
+        <span className="flex items-center gap-1 text-xs text-ink-faint"><Icon name="wallet" className="h-3.5 w-3.5" />Secured by {d.payBy}</span>
       </div>
       <Form method="post" className="space-y-4 p-5">
         <div className="flex flex-wrap gap-2">
@@ -431,7 +433,7 @@ function RechargeCard({ d }: { d: D }) {
           <Notice tone="warning">Online recharge isn't set up yet. {d.isAdmin ? "Add the platform PayU key and salt in All wallets → Settings." : "Please contact support to add money."}</Notice>
         ) : (
           <button name="intent" value="recharge" className="btn-primary w-full py-3 text-base" disabled={tooLow || busy}>
-            {busy ? "Opening PayU…" : `Pay ${rupees(b.total)} securely`}
+            {busy ? "Opening payment…" : `Pay ${rupees(b.total)} securely`}
           </button>
         )}
         <p className="text-xs text-ink-faint">

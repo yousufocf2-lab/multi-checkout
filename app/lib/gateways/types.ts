@@ -41,6 +41,8 @@ export interface GatewayAdapter {
   test(cfg: StoreGateway): Promise<string>;
   /** Refunds (part of) a successful payment back to the customer. refundId is unique per refund (retries don't double refund). */
   refund?(cfg: StoreGateway, r: RefundRequest): Promise<RefundResult>;
+  /** Money given back so far on a payment (by the gateway's payment id), for refund webhooks. */
+  refunded?(cfg: StoreGateway, ref: string): Promise<{ refunded: number; pending: boolean; raw: Record<string, unknown> }>;
 }
 
 export type RefundRequest = { txn: string; ref: string | null; amountPaise: number; refundId: string };

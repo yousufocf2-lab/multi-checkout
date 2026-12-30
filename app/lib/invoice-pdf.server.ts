@@ -10,7 +10,7 @@ const ASSETS = path.join(process.cwd(), "assets", "invoice");
 const C = { ink: "#0B1513", soft: "#4A5753", faint: "#7C8884", rule: "#DCE3E0", tint: "#EEF6F2", green: "#0B5D4B", mint: "#2DD496" };
 
 export type InvoiceData = {
-  no: string; date: Date; txnid: string; mihpayid: string | null; source: "payu" | "admin"; note: string | null;
+  no: string; date: Date; txnid: string; mihpayid: string | null; source: "payu" | "admin"; gateway?: string | null; note: string | null;
   seller: BillingDetails & { sac?: string };
   buyer: BillingDetails; store: string;
   credit: number; gst: number; total: number; intra: boolean; // paise
@@ -71,7 +71,7 @@ export function invoicePdf(d: InvoiceData): Promise<Buffer> {
       ["Invoice no.", d.no],
       ["Invoice date", d.date.toLocaleDateString("en-IN", { timeZone: "Asia/Kolkata", day: "2-digit", month: "short", year: "numeric" })],
       ["Place of supply", d.buyer.state ? `${d.buyer.state}${stateCode(d.buyer.state) ? ` (${stateCode(d.buyer.state)})` : ""}` : d.seller.state || "—"],
-      ["Payment", d.source === "admin" ? "Received by Growpefy" : "Paid online (PayU)"],
+      ["Payment", d.source === "admin" ? "Received by Growpefy" : `Paid online (${d.gateway === "easebuzz" ? "Easebuzz" : "PayU"})`],
     ];
     const fw = CW / facts.length;
     facts.forEach(([k, v], i) => {
@@ -159,7 +159,7 @@ export function invoicePdf(d: InvoiceData): Promise<Buffer> {
     text("PAYMENT DETAILS", L + 14, y + 11, { size: 7.5, color: C.green, font: "B", characterSpacing: 0.8 });
     const pay = d.source === "admin"
       ? `Received by Growpefy${d.note ? ` · ${d.note}` : ""} · Ref ${d.txnid}`
-      : `Paid online via PayU · Transaction ${d.txnid}${d.mihpayid ? ` · PayU ID ${d.mihpayid}` : ""}`;
+      : `Paid online via ${d.gateway === "easebuzz" ? "Easebuzz" : "PayU"} · Transaction ${d.txnid}${d.mihpayid ? ` · Payment ID ${d.mihpayid}` : ""}`;
     text(pay, L + 14, y + 25, { size: 9, width: CW - 28 });
     text(`Wallet credit of ${money(d.credit)} added to the ${d.store} Growpefy wallet.`, L + 14, y + 39, { size: 9, color: C.soft, width: CW - 28 });
 
