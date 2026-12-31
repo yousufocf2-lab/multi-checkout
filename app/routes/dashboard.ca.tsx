@@ -7,7 +7,7 @@ import { and, asc, eq, sql } from "drizzle-orm";
 import { useState } from "react";
 import { Notice, PageHeader, PasswordInput, SubmitButton } from "~/components/ui";
 import { db, stores, teamMembers, users } from "~/db.server";
-import { hashPassword, loginTaken, requireSuperAdmin, teamLogin } from "~/lib/auth.server";
+import { hashPassword, setMemberPassword, loginTaken, requireSuperAdmin, teamLogin } from "~/lib/auth.server";
 
 export const meta: MetaFunction = () => [{ title: "CA logins · Growpefy" }];
 
@@ -73,7 +73,7 @@ export async function action({ request }: ActionFunctionArgs) {
   if (intent === "password") {
     const password = String(fd.get("password") ?? "");
     if (password.length < 8) return json<Res>({ error: "Use a password of at least 8 characters." }, { status: 400 });
-    await db.update(teamMembers).set({ passwordHash: await hashPassword(password) }).where(eq(teamMembers.id, m.id));
+    await setMemberPassword(m.id, password);
     return json<Res>({ ok: `New password set for ${m.name}.`, created: { login: m.login.includes("@") ? m.login : `+91 ${m.login}`, password } });
   }
   if (intent === "delete") {

@@ -86,6 +86,7 @@ export const teamMembers = pgTable(
     joinedOn: date("joined_on", { mode: "string" }), // salary counts from this day
     shiftStart: text("shift_start"), // "10:00": coming in later than this (+10 min) shows a late warning (pay is never cut)
     lastLoginAt: timestamp("last_login_at", { withTimezone: true }),
+    sessionsFrom: timestamp("sessions_from", { withTimezone: true }), // logins started before this are over (new password set by the owner)
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [index("team_members_owner_idx").on(t.scope, t.ownerId)],

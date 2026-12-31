@@ -9,7 +9,7 @@ import { Icon } from "~/components/Icons";
 import { Card, Dialog, Field } from "~/components/settings-ui";
 import { CopyField, Notice, SubmitButton } from "~/components/ui";
 import { collaboratorRequests, db, stores, teamMembers, users } from "~/db.server";
-import { hashPassword, isPrincipal, loginTaken, ownerContact, requireViewer, teamLogin, type Viewer } from "~/lib/auth.server";
+import { hashPassword, setMemberPassword, isPrincipal, loginTaken, ownerContact, requireViewer, teamLogin, type Viewer } from "~/lib/auth.server";
 import { collabCode, newCollabCode, requestsFor } from "~/lib/collaborators.server";
 import { env } from "~/lib/env.server";
 import { cleanPerms, OWNER_PERMS, permsFor, roleLabel, rolesFor, type Scope } from "~/lib/team";
@@ -182,9 +182,9 @@ export async function action({ request }: ActionFunctionArgs) {
   if (intent === "reset") {
     const password = String(fd.get("password") ?? "");
     if (password.length < 8) return json<Res>({ errors: { [`pw${m.id}`]: "Use at least 8 characters" } }, { status: 400 });
-    await db.update(teamMembers).set({ passwordHash: await hashPassword(password) }).where(eq(teamMembers.id, m.id));
+    await setMemberPassword(m.id, password);
     await logTeam(scope, ownerId, actor, "Set a new password", m.name);
-    return json<Res>({ ok: `New password set for ${m.name}.`, created: { login: m.login.includes("@") ? m.login : `+91 ${m.login}`, password } });
+    return json<Res>({ ok: `New password set for ${m.name}. They are logged out on every device.`, created: { login: m.login.includes("@") ? m.login : `+91 ${m.login}`, password } });
   }
   if (intent === "delete") {
     await db.delete(teamMembers).where(eq(teamMembers.id, m.id));

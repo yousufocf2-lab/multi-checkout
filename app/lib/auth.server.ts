@@ -4,7 +4,7 @@ type Unlocks = Awaited<ReturnType<typeof readUnlocks>>;
 import { and, asc, eq, inArray } from "drizzle-orm";
 import crypto from "node:crypto";
 import { promisify } from "node:util";
-import { db, stores, teamMembers, users, type SignupProfile, type Store, type TeamMember, type User } from "~/db.server";
+import { db, passkeys, pushTokens, stores, teamMembers, users, type SignupProfile, type Store, type TeamMember, type User } from "~/db.server";
 import { env } from "./env.server";
 import type { Attribution } from "./attribution";
 import { kycIncomplete } from "./kyc";
@@ -159,7 +159,7 @@ export async function getViewer(request: Request): Promise<Viewer | null> {
   if (isIdle(s.get("seen"))) return null;
   if (s.get("admin")) return { role: "admin", name: "Super admin", email: adminEmail() };
   const tid = s.get("tid");
-  if (tid) return memberViewer(tid, request);
+  if (tid) return memberViewer(tid, request, Number(s.get("at")) || 0);
   const uid = s.get("uid");
   if (!uid) return null;
   const [u] = await db.select().from(users).where(eq(users.id, uid)).limit(1);
@@ -167,9 +167,10 @@ export async function getViewer(request: Request): Promise<Viewer | null> {
   return { role: "owner", name: u.name, email: ownerContact(u), userId: u.id, kycStatus: u.kycStatus, kycDone: !kycIncomplete(u) };
 }
 
-async function memberViewer(tid: number, request?: Request): Promise<Viewer | null> {
+async function memberViewer(tid: number, request?: Request, startedAt = Date.now()): Promise<Viewer | null> {
   const [m] = await db.select().from(teamMembers).where(eq(teamMembers.id, tid)).limit(1);
   if (!m || !m.active || (m.expiresAt && m.expiresAt.getTime() < Date.now())) return null;
+  if (m.sessionsFrom && startedAt < m.sessionsFrom.getTime()) return null; // the owner set a new password since
   const contact = m.login.includes("@") ? m.login : `+91 ${m.login}`;
   if (m.scope === "platform") return { role: "admin", name: m.name, email: contact, staff: { id: m.id, name: m.name, perms: m.perms } };
   if (m.anyOwner) {
@@ -402,6 +403,14 @@ export async function startSession(request: Request, who: LoginResult, next = "/
   // KYC no longer blocks the dashboard (it is asked when going live, adding payment keys or recharging the wallet)
   const safeNext = next.startsWith("/dashboard") || next.startsWith("/store/") || next.startsWith("/onboarding") ? next : "/dashboard";
   return redirect(safeNext, { headers: { "Set-Cookie": await st.commitSession(s, keepFor(request)) } });
+}
+
+/** The owner sets a new password for a team login: every device logged in with the old one is out at once, saved
+ *  Face ID / fingerprint logins stop working and its phones get no more notifications. */
+export async function setMemberPassword(memberId: number, password: string) {
+  await db.update(teamMembers).set({ passwordHash: await hashPassword(password), sessionsFrom: new Date() }).where(eq(teamMembers.id, memberId));
+  await db.delete(passkeys).where(and(eq(passkeys.kind, "member"), eq(passkeys.refId, memberId)));
+  await db.delete(pushTokens).where(eq(pushTokens.memberId, memberId));
 }
 
 /** Identifies the current login (changes every time someone logs in). */
