@@ -7,6 +7,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Icon } from "~/components/Icons";
 import { EmptyState } from "~/components/ui";
 import { RangePicker } from "~/components/Overview";
+import { SlideConfirm, useMinutesLeft } from "~/components/SlideConfirm";
 import { ItemsEditor } from "~/components/ItemsEditor";
 import { usePincodeFormFill } from "~/components/pincode-fill";
 import type { CallTab } from "~/lib/calls.server";
@@ -16,7 +17,7 @@ import type { loader } from "~/routes/store.$id.calls";
 
 export type D = Extract<ReturnType<typeof useLoaderData<typeof loader>>, { mode: "orders" }>;
 type O = D["board"]["orders"][number];
-export type Res = { ok: string | null; error: string | null; phone?: string;
+export type Res = { ok: string | null; error: string | null; phone?: string; undo?: string;
   info?: { status: string; seconds: number | null; recording: string | null } };
 
 const ago = (iso: string) => {
@@ -47,7 +48,7 @@ export function OrdersPage({ d }: { d: D }) {
     const t = setInterval(() => { if (document.visibilityState === "visible" && revalidator.state === "idle") revalidator.revalidate(); }, d.manager ? 5_000 : 30_000);
     return () => clearInterval(t);
   }, [revalidator, d.manager]);
-  useEffect(() => { if (!toast) return; const t = setTimeout(() => setToast(null), 3500); return () => clearTimeout(t); }, [toast]);
+  useEffect(() => { if (!toast) return; const t = setTimeout(() => setToast(null), toast.undo ? 10_000 : 3500); return () => clearTimeout(t); }, [toast]);
 
   const c = d.board.counts;
   const tabs: { id: CallTab | "team"; label: string; n: number | null; tone: string }[] = [
@@ -176,7 +177,7 @@ export function OrdersPage({ d }: { d: D }) {
         cancelled: "Counted on the day it was cancelled, not the day the order came in.",
         shipped: "Counted on the day it shipped, not the day the order came in.",
       }[d.tab]}</p>}
-      {d.tab !== "team" && d.rule.mode === "confirmed" && d.rule.by !== "whatsapp" && <p className="px-1 text-[12px] text-ink-faint">Orders you confirm go to the courier automatically{d.rule.prepaidNow ? "; prepaid orders ship without a call" : ""}.</p>}
+      {d.tab !== "team" && d.rule.mode === "confirmed" && d.rule.by !== "whatsapp" && <p className="px-1 text-[12px] text-ink-faint">Orders you confirm go to the courier automatically after 30 minutes. Until then you can undo a confirmation made by mistake{d.rule.prepaidNow ? "; prepaid orders ship without a call" : ""}.</p>}
 
       {d.tab === "confirmed" && !d.capped && <ShipAll />}
 
@@ -203,10 +204,17 @@ export function OrdersPage({ d }: { d: D }) {
       {openId && d.tab !== "team" && <Sheet key={openId} d={d} startId={openId} onClose={() => setOpenId(null)} onDone={setToast} onSkip={openFromList} />}
 
       {toast && (toast.ok || toast.error) && (
-        <div className={`cl-pop fixed bottom-5 left-1/2 z-[80] max-w-[90vw] -translate-x-1/2 rounded-lg px-3.5 py-2 text-[13px] font-medium text-white shadow-lg ${toast.error ? "bg-[#b42318]" : "bg-[#1a1a1a]"}`} role="status">{toast.error ?? toast.ok}</div>
+        <div className={`cl-pop fixed bottom-5 left-1/2 z-[80] flex w-max max-w-[90vw] -translate-x-1/2 items-center rounded-lg px-3.5 py-2 text-[13px] font-medium text-white shadow-lg ${toast.error ? "bg-[#b42318]" : "bg-[#1a1a1a]"}`} role="status">{toast.error ?? toast.ok}{toast.undo && !toast.error && <UndoToast key={toast.undo} id={toast.undo} onDone={setToast} />}</div>
       )}
     </div>
   );
+}
+
+/** "Undo" in the message right after confirming (the order card keeps it for 30 minutes, under Confirmed). */
+function UndoToast({ id, onDone }: { id: string; onDone: (r: Res) => void }) {
+  const f = useFetcher<Res>();
+  useEffect(() => { if (f.state === "idle" && f.data) onDone(f.data); }, [f.state, f.data]); // eslint-disable-line react-hooks/exhaustive-deps
+  return <button type="button" disabled={f.state !== "idle"} onClick={() => f.submit({ intent: "undo-confirm", orderId: id }, { method: "post" })} className="ml-3 rounded-md bg-white px-2.5 py-1 text-[12.5px] font-semibold text-ink">{f.state !== "idle" ? "…" : "Undo"}</button>;
 }
 
 function QueueMetric({ label, value, note, alert = false }: { label: string; value: number; note?: string; alert?: boolean }) {
@@ -278,7 +286,7 @@ function CallList({ d, onOpen, onDone }: { d: D; onOpen: (id: string) => void; o
         const due = o.tab === "follow_up" && o.followUpAt && Date.parse(o.followUpAt) <= now;
         const status = TAB_STYLE[o.tab] ?? [o.tab, "bg-paper text-ink-soft"];
         const meta = o.followUpAt && o.tab === "follow_up" ? (due ? "Call now" : at(o.followUpAt))
-          : o.tab === "to_call" ? `Placed ${ago(o.at)}` : via(o);
+          : o.tab === "to_call" ? `Placed ${ago(o.at)}` : o.undoUntil ? `${via(o)} · can undo` : via(o);
         const payment = o.method === "prepaid" ? "Prepaid" : o.method === "partial" ? "Partial COD" : "COD";
         return <li key={o.id} className={d.manager ? `flex items-stretch ${sel.has(o.id) ? "bg-pine-tint/40" : ""}` : undefined}>
           {d.manager && <label className="flex shrink-0 cursor-pointer items-center pl-4 pr-1">
@@ -408,13 +416,17 @@ function CallRecord({ entry }: { entry: NonNullable<D["activity"]["calls"][numbe
 
 function OrderCall({ o, d, onDone, onNext }: { o: O; d: D; onDone: (r: Res, outcome: boolean) => void; onNext?: () => void }) {
   const f = useFetcher<Res>();
+  const undoLeft = useMinutesLeft(o.undoUntil);
   const [panel, setPanel] = useState<null | "follow" | "cancel" | "address" | "notes" | "future" | "noanswer" | "ask">(null);
   const [note, setNote] = useState("");
   const thenNext = useRef(false);
   const outcome = useRef(false);
   const busy = f.state !== "idle";
+  const handled = useRef<Res | null>(null);
   useEffect(() => {
-    if (f.state !== "idle" || !f.data) return;
+    // As soon as the answer is here: the list refreshes right after it, and a confirmed order (with this card) leaves the list
+    if (f.state === "submitting" || !f.data || handled.current === f.data) return;
+    handled.current = f.data;
     onDone(f.data, outcome.current);
     outcome.current = false;
     if (f.data.ok) { setPanel(null); if (thenNext.current && onNext) onNext(); }
@@ -422,7 +434,7 @@ function OrderCall({ o, d, onDone, onNext }: { o: O; d: D; onDone: (r: Res, outc
   }, [f.state, f.data]); // eslint-disable-line react-hooks/exhaustive-deps
   const c = o.customer;
   const send = (intent: string, extra: Record<string, string> = {}) => {
-    outcome.current = ["confirmed", "follow_up", "cancelled", "no_answer"].includes(intent);
+    outcome.current = ["confirmed", "undo-confirm", "follow_up", "cancelled", "no_answer"].includes(intent);
     f.submit({ intent, orderId: o.id, note, ...extra }, { method: "post" });
   };
   const dial = useFetcher<Res>();
@@ -591,13 +603,20 @@ function OrderCall({ o, d, onDone, onNext }: { o: O; d: D; onDone: (r: Res, outc
       </div>
 
       {o.status !== "cancelled" && (
-        <div className="grid grid-cols-[1.3fr_1fr_1fr_1fr_auto] gap-1.5 border-t border-rule bg-[#fafafa] p-2">
-          <button type="button" disabled={busy || o.call === "confirmed"} onClick={() => send("confirmed")} className="flex h-10 items-center justify-center gap-1.5 rounded-xl bg-[#1f8f5f] text-[13px] font-semibold text-white active:scale-[.98] disabled:opacity-60"><Icon name="check" className="h-4 w-4" />{o.call === "confirmed" ? "Confirmed ✓" : "Confirmed"}</button>
-          <button type="button" disabled={busy} onClick={() => setPanel(panel === "follow" ? null : "follow")} aria-expanded={panel === "follow"} className={`flex h-10 items-center justify-center gap-1 rounded-xl text-[13px] font-semibold ${panel === "follow" ? "bg-[#5b6cf0] text-white" : "bg-white text-[#3442b8] shadow-[inset_0_0_0_1px_#d5d9fb]"}`}><Icon name="clock" className="h-4 w-4" />Follow-up</button>
-          <button type="button" disabled={busy || o.call === "confirmed" || o.call === "wai"} onClick={() => setPanel(panel === "noanswer" ? null : "noanswer")} aria-expanded={panel === "noanswer"} className={`flex h-10 items-center justify-center gap-1 rounded-xl text-[13px] font-semibold disabled:opacity-50 ${panel === "noanswer" ? "bg-[#0e7490] text-white" : "bg-white text-[#0e7490] shadow-[inset_0_0_0_1px_#a7d8d4]"}`}><Icon name="phone" className="h-4 w-4" />No answer</button>
-          <button type="button" disabled={busy} onClick={() => setPanel(panel === "cancel" ? null : "cancel")} aria-expanded={panel === "cancel"} className={`flex h-10 items-center justify-center gap-1 rounded-xl text-[13px] font-semibold ${panel === "cancel" ? "bg-[#c5280c] text-white" : "bg-white text-[#b42318] shadow-[inset_0_0_0_1px_#f3c7c2]"}`}><Icon name="close" className="h-4 w-4" />Cancel</button>
-          <button type="button" onClick={() => setPanel(panel === "ask" ? null : "ask")} aria-label="Ask Wai" title="Ask Wai what to tell the customer" className={`col-start-5 row-start-2 flex h-10 w-10 items-center justify-center rounded-xl text-[12px] font-bold ${panel === "ask" ? "bg-[#0e7490] text-white" : "bg-white text-[#0e7490] shadow-[inset_0_0_0_1px_#a7d8d4]"}`}>Wai</button>
+        <div className="space-y-1.5 border-t border-rule bg-[#fafafa] p-2">
+          {o.call !== "confirmed" ? <SlideConfirm disabled={busy} onConfirm={() => send("confirmed")} /> : (
+            <div className="flex h-12 items-center gap-2 rounded-xl bg-[#e3f1ea] px-3 text-[13px] font-semibold text-[#1f6f4a]">
+              <Icon name="check" className="h-4 w-4" />Confirmed
+              {undoLeft > 0 && <button type="button" disabled={busy} onClick={() => send("undo-confirm")} className="ml-auto h-9 rounded-lg bg-white px-3 text-[13px] font-semibold text-[#b42318] shadow-[inset_0_0_0_1px_#f3c7c2] disabled:opacity-60">Undo · {undoLeft} min left</button>}
+            </div>
+          )}
+          <div className="grid grid-cols-[1fr_1fr_1fr_auto_auto] gap-1.5">
+          <button type="button" disabled={busy} onClick={() => setPanel(panel === "follow" ? null : "follow")} aria-expanded={panel === "follow"} className={`flex h-10 items-center justify-center gap-1 whitespace-nowrap rounded-xl text-[13px] font-semibold ${panel === "follow" ? "bg-[#5b6cf0] text-white" : "bg-white text-[#3442b8] shadow-[inset_0_0_0_1px_#d5d9fb]"}`}><Icon name="clock" className="hidden h-4 w-4 sm:block" />Follow-up</button>
+          <button type="button" disabled={busy || o.call === "confirmed" || o.call === "wai"} onClick={() => setPanel(panel === "noanswer" ? null : "noanswer")} aria-expanded={panel === "noanswer"} className={`flex h-10 items-center justify-center gap-1 whitespace-nowrap rounded-xl text-[13px] font-semibold disabled:opacity-50 ${panel === "noanswer" ? "bg-[#0e7490] text-white" : "bg-white text-[#0e7490] shadow-[inset_0_0_0_1px_#a7d8d4]"}`}><Icon name="phone" className="hidden h-4 w-4 sm:block" />No answer</button>
+          <button type="button" disabled={busy} onClick={() => setPanel(panel === "cancel" ? null : "cancel")} aria-expanded={panel === "cancel"} className={`flex h-10 items-center justify-center gap-1 whitespace-nowrap rounded-xl text-[13px] font-semibold ${panel === "cancel" ? "bg-[#c5280c] text-white" : "bg-white text-[#b42318] shadow-[inset_0_0_0_1px_#f3c7c2]"}`}><Icon name="close" className="hidden h-4 w-4 sm:block" />Cancel</button>
+          <button type="button" onClick={() => setPanel(panel === "ask" ? null : "ask")} aria-label="Ask Wai" title="Ask Wai what to tell the customer" className={`flex h-10 w-10 items-center justify-center rounded-xl text-[12px] font-bold ${panel === "ask" ? "bg-[#0e7490] text-white" : "bg-white text-[#0e7490] shadow-[inset_0_0_0_1px_#a7d8d4]"}`}>Wai</button>
           <button type="button" onClick={() => setPanel(panel === "notes" ? null : "notes")} aria-label="Notes" className={`flex h-10 w-10 items-center justify-center rounded-xl ${panel === "notes" ? "bg-ink text-white" : "bg-white text-ink-soft shadow-[inset_0_0_0_1px_#e3e3e3]"}`}><Icon name="book" className="h-4 w-4" /></button>
+          </div>
         </div>
       )}
     </li>
@@ -792,7 +811,7 @@ function ShipAll() {
       <div className="flex flex-wrap items-center gap-3">
         <div className="min-w-0 flex-1">
           <p className="text-[13.5px] font-semibold">Ship all confirmed orders now</p>
-          <p className="text-[12px] text-ink-faint">Books every confirmed order that has no tracking number yet, without waiting for the next automatic try.</p>
+          <p className="text-[12px] text-ink-faint">Books every confirmed order that has no tracking number yet, without waiting for the next automatic try. Orders confirmed in the last 30 minutes go too, and can't be undone after that.</p>
         </div>
         <f.Form method="post">
           <input type="hidden" name="intent" value="ship-all" />

@@ -158,7 +158,7 @@ export async function assignCalls(store: Store) {
 
 const istStart = () => { const d = new Date(Date.now() + 5.5 * 3600_000); d.setUTCHours(0, 0, 0, 0); return new Date(d.getTime() - 5.5 * 3600_000); };
 
-type Mine = Pick<Order, "id" | "shopifyOrderName" | "createdAt" | "paymentMethod" | "status" | "total" | "subtotal" | "shipping" | "advance" | "amountPaid" | "items" | "customer" | "confirmStatus" | "callStatus" | "followUpAt" | "staffNote" | "customerNote" | "callAt" | "callBy" | "assignedTo" | "timeline" | "awb" | "courier" | "shipStatus" | "manualTags" | "deliverOn" | "callBrief" | "waiCall" | "tracking">;
+type Mine = Pick<Order, "id" | "shopifyOrderName" | "createdAt" | "paymentMethod" | "status" | "total" | "subtotal" | "shipping" | "advance" | "amountPaid" | "items" | "customer" | "confirmStatus" | "callStatus" | "followUpAt" | "staffNote" | "customerNote" | "callAt" | "callBy" | "assignedTo" | "timeline" | "awb" | "courier" | "courierRef" | "undoUntil" | "shipStatus" | "manualTags" | "deliverOn" | "callBrief" | "waiCall" | "tracking">;
 
 export const CALL_TABS = ["to_call", "follow_up", "wai", "confirmed", "cancelled", "shipped", "all"] as const;
 export type CallTab = (typeof CALL_TABS)[number];
@@ -210,7 +210,7 @@ export async function callBoard(store: Store, me: number | null, tab: CallTab, s
     id: orders.id, shopifyOrderName: orders.shopifyOrderName, createdAt: orders.createdAt, paymentMethod: orders.paymentMethod, status: orders.status, manualTags: orders.manualTags,
     total: orders.total, subtotal: orders.subtotal, shipping: orders.shipping, advance: orders.advance, amountPaid: orders.amountPaid, items: orders.items, customer: orders.customer, confirmStatus: orders.confirmStatus,
     callStatus: orders.callStatus, followUpAt: orders.followUpAt, staffNote: orders.staffNote, customerNote: orders.customerNote, deliverOn: orders.deliverOn,
-    callAt: orders.callAt, callBy: orders.callBy, assignedTo: orders.assignedTo, timeline: orders.timeline, awb: orders.awb, courier: orders.courier, shipStatus: orders.shipStatus,
+    callAt: orders.callAt, callBy: orders.callBy, assignedTo: orders.assignedTo, timeline: orders.timeline, awb: orders.awb, courier: orders.courier, courierRef: orders.courierRef, undoUntil: orders.undoUntil, shipStatus: orders.shipStatus,
     callBrief: orders.callBrief, waiCall: orders.waiCall, storeId: orders.storeId, tracking: orders.tracking,
   };
   const term = query.replace(/[\\%_]/g, "\\$&");
@@ -297,6 +297,7 @@ export async function callBoard(store: Store, me: number | null, tab: CallTab, s
     subtotal: o.subtotal, shippingPaise: o.shipping,
     customer: { ...o.customer, phone: "" }, wa: o.confirmStatus, call: o.callStatus, tab: o.tab, followUpAt: o.followUpAt?.toISOString() ?? null,
     staffNote: o.staffNote ?? "", customerNote: o.customerNote ?? "", callAt: o.callAt?.toISOString() ?? null, callBy: o.callBy,
+    undoUntil: o.callStatus === "confirmed" && !o.awb && !o.courierRef && o.undoUntil && o.undoUntil > new Date() ? o.undoUntil.toISOString() : null,
     deliverOn: o.deliverOn ?? null,
     shipped: o.awb ? { awb: o.awb, courier: o.courier, status: o.shipStatus ? SHIP_STATUS_LABELS[o.shipStatus] ?? o.shipStatus : "Shipped", tone: o.shipStatus === "delivered" ? "green" : o.shipStatus && ["rto", "returned", "rto_transit"].includes(o.shipStatus) ? "red" : "blue" } : null,
     assignee: o.assignedTo != null ? nameOf.get(o.assignedTo) ?? "Former member" : null,
@@ -332,6 +333,29 @@ export async function teammateOrders(store: Store, memberId: number, hidePhones:
 
 const stamp = (by: string, text: string): OrderEvent => ({ at: new Date().toISOString(), by, text });
 
+/** A confirmation made by mistake can be undone for this long; the courier gets the order only after it. */
+export const UNDO_MINUTES = 30;
+
+/** Confirmed by mistake: back to To call, if it hasn't gone to the courier yet. Only within the undo time. */
+export async function undoConfirm(store: Store, orderId: string, me: number | null, by: string) {
+  return db.transaction(async (tx) => {
+    const [o] = await tx.select().from(orders).where(and(eq(orders.id, orderId), eq(orders.storeId, store.id))).for("update");
+    if (!o) return { error: "Order not found." };
+    if (me !== null && o.assignedTo !== me) return { error: "This order is assigned to someone else." };
+    if (o.callStatus !== "confirmed" || !["paid", "cod_placed"].includes(o.status)) return { error: "This order isn't confirmed any more." };
+    const now = new Date();
+    if (!o.undoUntil || o.undoUntil <= now) return { error: `The ${UNDO_MINUTES} minutes to undo are over.` };
+    // Sent by hand meanwhile (Ship all / booked from the order), or being booked right now
+    const booking = o.shipBookAt && o.callAt && o.shipBookAt > o.callAt && o.shipBookAt <= now && now.getTime() - o.shipBookAt.getTime() < 3 * 60_000;
+    if (o.awb || o.courierRef || booking) return { error: "This order has already gone to the courier. Tell your manager." };
+    await tx.update(orders).set({
+      callStatus: null, callAt: null, callBy: null, followUpAt: null, undoUntil: null, updatedAt: now,
+      timeline: sql`${orders.timeline} || ${JSON.stringify([stamp(by, "Confirmation undone: back to To call")])}::jsonb`,
+    }).where(eq(orders.id, o.id));
+    return { ok: "Undone. The order is back in To call." };
+  });
+}
+
 /** Confirm / follow-up / cancel from a call. A caller may only act on their own orders. */
 export async function recordCall(store: Store, orderId: string, me: number | null, by: string, act: { kind: "confirmed" | "follow_up" | "cancelled"; followUpAt?: Date | null; note?: string; reason?: string }) {
   const note = (act.note ?? "").trim().slice(0, 300);
@@ -347,6 +371,7 @@ export async function recordCall(store: Store, orderId: string, me: number | nul
     const now = new Date();
     await tx.update(orders).set({
       callStatus: act.kind, callAt: now, callBy: by.slice(0, 120), updatedAt: now,
+      undoUntil: act.kind !== "confirmed" ? null : order.callStatus === "confirmed" ? order.undoUntil : order.awb || order.courierRef ? null : new Date(now.getTime() + UNDO_MINUTES * 60_000),
       followUpAt: act.kind === "follow_up" ? act.followUpAt ?? new Date(now.getTime() + 3600_000) : null,
       ...(note ? { staffNote: order.staffNote ? `${order.staffNote}\n${note}` : note } : {}),
       timeline: sql`${orders.timeline} || ${JSON.stringify([stamp(by, note ? `${text} (${note})` : text)])}::jsonb`,
@@ -369,8 +394,7 @@ export async function recordCall(store: Store, orderId: string, me: number | nul
   }
   // Wrong number: Wai asks once on WhatsApp whether they placed it (a reply brings it back to the caller; no reply, nothing more)
   if (act.kind === "cancelled" && /wrong number/i.test(act.reason ?? "")) await import("./wai-calls.server").then((w) => w.wrongNumberCheck(store, o.id, by)).catch((e) => console.error("[calls] wrong number", e instanceof Error ? e.message : e));
-  // Confirmed on the call: send it to the courier straight away (the store's shipping rule still decides)
-  if (act.kind === "confirmed") void import("./auto-ship.server").then((m) => m.shipNowIfReady(store.id, o.id)).catch((e) => console.error("[auto-ship] now", e));
+  // Confirmed on the call: the booking timer sends it to the courier once the undo time is over (the store's shipping rule still decides)
   return { ok: act.kind === "confirmed" ? "Order confirmed." : act.kind === "follow_up" ? "Moved to follow-up." : o.paymentMethod === "cod" ? "Order cancelled." : "Marked cancelled. The owner will cancel and refund this paid order." };
 }
 

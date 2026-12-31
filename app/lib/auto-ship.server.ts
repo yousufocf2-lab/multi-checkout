@@ -31,7 +31,12 @@ export function heldForLater(o: Pick<Order, "deliverOn" | "customer">) {
   return today < shipDayFor(o.deliverOn, o.customer);
 }
 
+/** Just confirmed on a call: the caller can still undo it, so it isn't booked yet. */
+const undoOpen = (o: Pick<Order, "undoUntil">) => Boolean(o.undoUntil && o.undoUntil > new Date());
+const undoOver = () => or(isNull(orders.undoUntil), lt(orders.undoUntil, new Date()));
+
 function readyToBook(store: Store, o: Order) {
+  if (undoOpen(o)) return false;
   if (shipsNothing(o)) return false;
   if (heldForLater(o)) return false;
   if (o.standInFor && o.callStatus !== "confirmed" && o.confirmStatus !== "confirmed") return false; // routing stand-in: only once confirmed
@@ -136,6 +141,7 @@ export async function runAutoShip() {
       or(isNull(orders.confirmStatus), ne(orders.confirmStatus, "cancelled"), eq(orders.callStatus, "confirmed")),
       or(isNull(orders.shipBookAt), lt(orders.shipBookAt, new Date(Date.now() - RETRY_MS))),
       lt(orders.createdAt, new Date(Date.now() - WAIT_MS)),
+      undoOver(),
       // Future-delivery orders only once their ship day can have come (longest delivery time is 10 days + 1)
       or(isNull(orders.deliverOn), sql`${orders.deliverOn} <= (now() at time zone 'Asia/Kolkata')::date + 11`),
       cleared(shipRuleOf(ruleStore)),
@@ -163,6 +169,7 @@ async function bookWithCouriers(store: Store, o: Order, couriers: CourierAccount
   const claimed = await db.update(orders).set({ shipBookAt: new Date() }).where(and(
     eq(orders.id, o.id), isNull(orders.awb), isNull(orders.courierRef),
     or(isNull(orders.shipBookAt), lt(orders.shipBookAt, new Date(Date.now() - RETRY_MS))),
+    undoOver(), sql`${orders.callStatus} is not distinct from ${o.callStatus}`, // confirmed or undone a moment ago
   )).returning({ id: orders.id });
   if (!claimed.length) return { ok: false, error: "already being booked" };
   let r: { ok: boolean; error?: string } = { ok: false };
@@ -199,6 +206,7 @@ export async function shipNowIfReady(storeId: number, orderId: string) {
   const [o] = await db.select().from(orders).where(and(eq(orders.id, orderId), eq(orders.storeId, store.id))).limit(1);
   if (!o || !["paid", "cod_placed"].includes(o.status) || !o.shopifyOrderId?.startsWith("gp:") || o.awb || o.courierRef) return;
   if (o.shipBookAt && o.shipBookAt.getTime() > Date.now() - RETRY_MS) return; // being booked or waiting to retry
+  if (undoOpen(o)) return;
   if (shipsNothing(o) || heldForLater(o) || !shipTimeReached(shipRuleOf(ruleStore)) || !ruleAllows(shipRuleOf(ruleStore), o)) return; // confirmed orders don't wait the 10 minutes (but do wait for the store's shipping time)
   if (o.standInFor && o.callStatus !== "confirmed" && o.confirmStatus !== "confirmed") return;
   const couriers = (await db.select().from(courierAccounts).where(and(eq(courierAccounts.storeId, ruleStore.id), inArray(courierAccounts.courier, BOOKS), eq(courierAccounts.status, "connected"), eq(courierAccounts.autoShip, true)))
@@ -374,7 +382,7 @@ export async function shipAllConfirmed(store: Store) {
     const name = o.shopifyOrderName ?? `#${o.id.slice(-6).toUpperCase()}`;
     if (!s || !couriers.length) { results.push({ id: o.id, name, ok: false, message: "No courier connected" }); continue; }
     // Claim it (skips one the timer is booking this very second)
-    const claimed = await db.update(orders).set({ shipBookAt: new Date() }).where(and(eq(orders.id, o.id), isNull(orders.awb), isNull(orders.courierRef))).returning({ id: orders.id });
+    const claimed = await db.update(orders).set({ shipBookAt: new Date() }).where(and(eq(orders.id, o.id), isNull(orders.awb), isNull(orders.courierRef), eq(orders.callStatus, "confirmed"))).returning({ id: orders.id });
     if (!claimed.length) continue;
     const errors: string[] = [];
     let done: { ok: boolean; awb?: string } = { ok: false };

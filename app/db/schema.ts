@@ -1070,6 +1070,7 @@ export const orders = pgTable(
     // WhatsApp order confirmation: sent | confirmed | cancelled
     confirmStatus: text("confirm_status"),
     shipError: text("ship_error"), // last automatic shipment booking error (website orders)
+    undoUntil: timestamp("undo_until", { withTimezone: true }), // confirmed on a call: the caller can undo until then, and it isn't booked before
     shipBookAt: timestamp("ship_book_at", { withTimezone: true }), // last automatic booking attempt
     shippedAt: timestamp("shipped_at", { withTimezone: true }), // first got an AWB / courier order (set by a DB trigger)
     // Out for delivery / NDR (from courier scans) and the delivery-day call

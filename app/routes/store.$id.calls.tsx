@@ -12,7 +12,7 @@ import { Icon } from "~/components/Icons";
 import { EmptyState } from "~/components/ui";
 import { db, orders } from "~/db.server";
 import { can, isPrincipal, requireStore, requireViewer, type Viewer } from "~/lib/auth.server";
-import { callersFor, moveOpenOrders, moveOrders, reassign, recordCall, type CallTab } from "~/lib/calls.server";
+import { callersFor, moveOpenOrders, moveOrders, reassign, recordCall, undoConfirm, type CallTab } from "~/lib/calls.server";
 import { ordersPayload, providerFor } from "~/lib/calls-orders.server";
 import { resolveRange } from "~/lib/dates";
 import { RangePicker } from "~/components/Overview";
@@ -267,6 +267,10 @@ export async function action({ request, params }: ActionFunctionArgs) {
       kind: intent, note: String(fd.get("note") ?? ""), reason: String(fd.get("reason") ?? ""),
       followUpAt: intent === "follow_up" ? (mins === -1 ? tomorrow10() : new Date(Date.now() + Math.min(mins, 7 * 1440) * 60_000)) : null,
     });
+    return json("error" in r ? { ok: null, error: r.error } : { ok: r.ok, error: null, undo: intent === "confirmed" ? id : undefined });
+  }
+  if (intent === "undo-confirm") {
+    const r = await undoConfirm(ostore, id, me, by);
     return json("error" in r ? { ok: null, error: r.error } : { ok: r.ok, error: null });
   }
   if (intent === "address") {
