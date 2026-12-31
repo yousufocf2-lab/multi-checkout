@@ -4,8 +4,8 @@
 // for delivery, and they ship on the host's courier account. The orders stay on the client store: they never show in the
 // host's Orders or P&L. The client's P&L carries the cost: shipping at the courier's rate + a fee per shipment
 // (forward and RTO), and the host team's pay per shipped order (the month so far: host team salaries ÷ shipped orders).
-import { and, eq, gte, inArray, isNotNull, lt, sql } from "drizzle-orm";
-import { db, orders, platformSettings, stores, type Store } from "~/db.server";
+import { and, asc, eq, gte, inArray, isNotNull, lt, sql } from "drizzle-orm";
+import { catalogVariants, db, orders, platformSettings, stockLinks, stores, type Store } from "~/db.server";
 import type { ServeLink } from "~/db/schema";
 
 export type { ServeLink };
@@ -136,4 +136,37 @@ export async function prefixClientOrders(clientId: number, prefixIn: string) {
   const r = await db.update(orders).set({ shopifyOrderName: sql`'#' || ${prefix} || regexp_replace(${orders.shopifyOrderName}, '^#', '')` })
     .where(and(eq(orders.storeId, clientId), isNotNull(orders.shopifyOrderName), sql`${orders.shopifyOrderName} not like ${`#${prefix}%`}`)).returning({ id: orders.id });
   return r.length;
+}
+
+/**
+ * Product costs of a store: a client store ships its host's own stock, so its orders cost what they cost the host
+ * (the client's own price only for a product the host doesn't have).
+ */
+export async function costBookFor(storeId: number) {
+  const { orderProductCost, productCosts } = await import("./costs.server");
+  const own = await productCosts(storeId);
+  const link = await hostLinkOf(storeId);
+  const host = link ? await productCosts(link.host) : null;
+  // Client product → the host's product that is the same stock piece (for a product with another name)
+  const same = new Map<number, number>();
+  if (link) {
+    const rows = await db.select({ store: stockLinks.storeId, item: stockLinks.itemId, cat: stockLinks.catalogItemId, vid: catalogVariants.id }).from(stockLinks)
+      .innerJoin(catalogVariants, eq(catalogVariants.itemId, stockLinks.catalogItemId)).where(inArray(stockLinks.storeId, [storeId, link.host])).orderBy(asc(catalogVariants.id));
+    for (const c of rows.filter((r) => r.store === storeId)) {
+      const h = rows.find((r) => r.store === link.host && r.item === c.item);
+      if (h && !same.has(c.cat)) same.set(c.cat, h.vid);
+    }
+  }
+  const price = (lines: Parameters<typeof orderProductCost>[0], day: string) => {
+    if (!host) return orderProductCost(lines, day, own);
+    let paise = 0, missing = 0;
+    for (const l of lines) {
+      const v = own.resolve(l), cat = v != null ? own.itemOf(v) : null, twin = cat != null ? same.get(cat) : undefined;
+      const h = orderProductCost([twin ? { ...l, variantId: `gp:${twin}` } : l], day, host);
+      const x = h.missing ? orderProductCost([l], day, own) : h;
+      paise += x.paise; missing += x.missing;
+    }
+    return { paise, missing };
+  };
+  return { own, price };
 }

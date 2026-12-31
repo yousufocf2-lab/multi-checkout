@@ -75,13 +75,13 @@ async function storeBatch(store: Store, member: { id: number; name: string }, mo
   const from = new Date(`${mi.since}T00:00:00+05:30`), to = endOfDay(mi.until);
   const name = member.name.trim().toLowerCase();
   const mine = or(eq(orders.assignedTo, member.id), sql`lower(trim(coalesce(${orders.callBy}, ''))) = ${name}`);
-  const [rows, cost, spend, placed, gp] = await Promise.all([
+  const [rows, book2, spend, placed, gp] = await Promise.all([
     db.select({
       id: orders.id, name: orders.shopifyOrderName, items: orders.items, total: orders.total, method: orders.paymentMethod, paid: orders.amountPaid,
       ship: orders.shipStatus, shipAt: orders.shipStatusAt, deliveredAt: orders.deliveredAt, shipCost: orders.shipCostPaise, rtoCost: orders.rtoCostPaise,
       awb: orders.awb, shippedAt: orders.shippedAt, created: orders.createdAt, callAt: orders.callAt, customer: orders.customer, status: orders.status,
     }).from(orders).where(and(eq(orders.storeId, store.id), eq(orders.callStatus, "confirmed"), gte(orders.callAt, from), lt(orders.callAt, to), mine)).orderBy(asc(orders.callAt)).limit(5000),
-    productCosts(store.id),
+    import("./served.server").then((m) => m.costBookFor(store.id)), // a served store: at its host's cost
     store.metaAdAccountId ? fetchSpend(store, { since: addDays(mi.since, -3), until: mi.until }, "day").catch(() => null) : Promise.resolve(null),
     // Orders placed each day (ads are shared by these)
     db.select({ day: sql<string>`to_char(${orders.createdAt} at time zone 'Asia/Kolkata', 'YYYY-MM-DD')`, n: sql<number>`count(*)::int` }).from(orders)
@@ -89,6 +89,7 @@ async function storeBatch(store: Store, member: { id: number; name: string }, mo
       .groupBy(sql`1`),
     growpefyCosts(store, from, to, mi.days).catch(() => ({ total: 0 })),
   ]);
+  const cost = book2.own;
   const perDay = new Map(placed.map((p) => [p.day, p.n]));
   const fee = await (await import("./served.server")).shipFeeOf(store.id); // served store: fee per shipment (again on RTO)
   const monthOrders = placed.filter((p) => p.day >= mi.since && p.day <= mi.until).reduce((a, p) => a + p.n, 0);
@@ -100,7 +101,7 @@ async function storeBatch(store: Store, member: { id: number; name: string }, mo
     const shipped = Boolean(o.awb && o.shippedAt && o.shippedAt < asOf && o.ship !== "cancelled");
     const day = istDay(o.created);
     const ads = spend?.series?.[day] ? Math.round((spend.series[day] * 100 * (1 + adsGstPct(store) / 100)) / Math.max(1, perDay.get(day) ?? 1)) : 0;
-    const pc = delivered ? orderProductCost(o.items, day, cost).paise : 0;
+    const pc = delivered ? book2.price(o.items, day).paise : 0;
     const shipping = !shipped ? 0 : rto ? (o.rtoCost ?? o.shipCost ?? 0) + 2 * fee : (o.shipCost ?? 0) + fee;
     let packing = 0;
     if (shipped) {

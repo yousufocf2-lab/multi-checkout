@@ -204,7 +204,9 @@ export async function syncCatalogStock(ownerId: number) {
     .from(stockLinks).innerJoin(stockItems, eq(stockItems.id, stockLinks.itemId)).where(eq(stockItems.ownerId, ownerId));
   if (!links.length) return;
   const hand = await inHandByItem(ownerId);
+  const own = new Set((await db.select({ id: stores.id }).from(stores).where(eq(stores.ownerId, ownerId))).map((r) => r.id));
   for (const l of links) {
+    if (!own.has(l.storeId)) continue; // a store this team serves (A One Market): its product page stays as its owner set it
     const n = hand.get(l.itemId) ?? 0;
     await db.update(catalogVariants).set({ stock: n }).where(and(eq(catalogVariants.storeId, l.storeId), eq(catalogVariants.itemId, l.cat), sql`${catalogVariants.stock} is distinct from ${n}`));
     await db.update(catalogItems).set({ extra: sql`coalesce(${catalogItems.extra}, '{}'::jsonb) || '{"continueSelling": true}'::jsonb` })
@@ -214,7 +216,9 @@ export async function syncCatalogStock(ownerId: number) {
 
 /** Which catalog products of a store take their quantity from Stock (an order must not lower it). */
 export async function stockLinkedProducts(storeId: number) {
-  return new Set((await db.select({ cat: stockLinks.catalogItemId }).from(stockLinks).where(eq(stockLinks.storeId, storeId))).map((r) => r.cat));
+  // Only its own owner's stock: a served store's products keep their own quantity
+  return new Set((await db.select({ cat: stockLinks.catalogItemId }).from(stockLinks).innerJoin(stockItems, eq(stockItems.id, stockLinks.itemId)).innerJoin(stores, eq(stores.id, stockLinks.storeId))
+    .where(and(eq(stockLinks.storeId, storeId), eq(stores.ownerId, stockItems.ownerId)))).map((r) => r.cat));
 }
 
 const STOCK_EVERY_MS = 5 * 60_000;
@@ -316,6 +320,7 @@ export function startStockWatcher() {
   if (globalThis.__stockWatcher) return;
   setTimeout(() => { void fixPackingDec17().catch((e) => console.error("[stock] packing fix", e)); }, 25_000);
   setTimeout(() => { void openingStockDec21().catch((e) => console.error("[stock] opening stock", e)); }, 20_000);
+  setTimeout(() => { void linkServedProducts().catch((e) => console.error("[stock] served products", e)); }, 45_000);
   setTimeout(() => { void zavliStockDec31().catch((e) => console.error("[stock] Zavli opening stock", e)); }, 30_000);
   const run = async () => {
     const owners = await db.selectDistinct({ id: stockItems.ownerId }).from(stockItems);
@@ -479,6 +484,8 @@ export async function setLinks(ownerId: number, itemId: number, picks: { storeId
   const [it] = await db.select().from(stockItems).where(and(eq(stockItems.id, itemId), eq(stockItems.ownerId, ownerId))).limit(1);
   if (!it) return;
   const own = new Set((await db.select({ id: stores.id }).from(stores).where(eq(stores.ownerId, ownerId))).map((s) => s.id));
+  const { clientsOf } = await import("./served.server");
+  for (const id of [...own]) for (const l of await clientsOf(id).catch(() => [])) own.add(l.client); // stores this team serves ship the same pieces
   await db.delete(stockLinks).where(eq(stockLinks.itemId, itemId));
   for (const p of picks.filter((p) => own.has(p.storeId))) {
     await db.insert(stockLinks).values({ itemId, storeId: p.storeId, catalogItemId: p.catalogItemId })
@@ -774,10 +781,44 @@ export async function stockPage(ownerId: number) {
   };
 }
 
-/** Store products to link (all the owner's stores). */
+/** One-time (31 Dec 2026, told on chat): A One Market ships Fusion's own stock, so its CiberModa product takes pieces from
+ *  that stock (and its P&L gets their real cost). Safe to repeat: a product already linked is left alone. */
+export async function linkServedProducts() {
+  const { serveLinks } = await import("./served.server");
+  for (const l of await serveLinks(true)) {
+    const [host] = await db.select({ ownerId: stores.ownerId }).from(stores).where(eq(stores.id, l.host)).limit(1);
+    if (!host?.ownerId) continue;
+    const hostLinks = await db.select({ itemId: stockLinks.itemId, title: catalogItems.title }).from(stockLinks).innerJoin(stockItems, eq(stockItems.id, stockLinks.itemId))
+      .innerJoin(catalogItems, eq(catalogItems.id, stockLinks.catalogItemId)).where(and(eq(stockItems.ownerId, host.ownerId), eq(stockLinks.storeId, l.host)));
+    const already = await db.select({ cat: stockLinks.catalogItemId }).from(stockLinks).where(eq(stockLinks.storeId, l.client));
+    if (!hostLinks.length || already.length) continue;
+    const code = (t: string) => /\(([a-z0-9]+(?:-[a-z0-9]+)+)\)/i.exec(t)?.[1]?.toLowerCase() ?? null;
+    const name = (t: string) => t.split("|")[0].toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+    const items = await db.select({ id: catalogItems.id, title: catalogItems.title }).from(catalogItems).where(eq(catalogItems.storeId, l.client)).limit(3000);
+    // Same model code (HW-512) or same name; a CiberModa watch under another title counts too, when the host has one stock product
+    const single = new Set(hostLinks.map((h) => h.itemId)).size === 1;
+    for (const it of items) {
+      const h = hostLinks.find((x) => (code(x.title) && code(x.title) === code(it.title)) || name(x.title) === name(it.title)) ?? (single && /ciber\s*moda/i.test(it.title) ? hostLinks[0] : undefined);
+      if (!h) continue;
+      await db.insert(stockLinks).values({ itemId: h.itemId, storeId: l.client, catalogItemId: it.id }).onConflictDoNothing();
+      console.log(`[stock] store ${l.client} product ${it.id} "${it.title.slice(0, 60)}" now uses store ${l.host}'s stock`);
+    }
+    const before = [...(await inHandByItem(host.ownerId)).values()].reduce((a, n) => a + n, 0);
+    await allocate(host.ownerId, true);
+    await autoCheckInReturns(host.ownerId).catch((e) => console.error("[stock] served returns", e));
+    const [mv] = await db.select({ n: sql<number>`count(*) filter (where ${stockMoves.source} in ('lot','return'))::int`, short: sql<number>`count(*) filter (where ${stockMoves.source} = 'short')::int`, old: sql<number>`count(*) filter (where ${stockMoves.source} = 'legacy')::int`, cost: sql<number>`round(avg(${stockMoves.productPaise}))::int` })
+      .from(stockMoves).where(eq(stockMoves.storeId, l.client));
+    console.log(`[stock] store ${l.client}: ${mv?.n ?? 0} piece(s) taken, ${mv?.short ?? 0} without stock, ${mv?.old ?? 0} sent before stock began, average cost ₹${Math.round((mv?.cost ?? 0) / 100)} · host in hand ${before} → ${[...(await inHandByItem(host.ownerId)).values()].reduce((a, n) => a + n, 0)}`);
+  }
+}
+
+/** Store products to link (all the owner's stores, and the stores their team serves). */
 export async function linkableProducts(ownerId: number) {
   const own = await db.select({ id: stores.id, name: stores.name }).from(stores).where(eq(stores.ownerId, ownerId));
   if (!own.length) return [];
+  const { clientsOf } = await import("./served.server");
+  const clients = (await Promise.all(own.map((s) => clientsOf(s.id).catch(() => [])))).flat().map((l) => l.client).filter((id) => !own.some((s) => s.id === id));
+  if (clients.length) own.push(...await db.select({ id: stores.id, name: stores.name }).from(stores).where(inArray(stores.id, clients)));
   const rows = await db.select({ id: catalogItems.id, storeId: catalogItems.storeId, title: catalogItems.title, status: catalogItems.status })
     .from(catalogItems).where(and(inArray(catalogItems.storeId, own.map((s) => s.id)), sql`${catalogItems.status} <> 'archived'`)).orderBy(asc(catalogItems.title)).limit(3000);
   const name = new Map(own.map((s) => [s.id, s.name]));

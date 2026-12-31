@@ -18,7 +18,7 @@ import { stockCostsFor } from "./stock.server";
 import { addDays, type Range } from "./dates";
 import { fetchSpend } from "./meta.server";
 import { codAmount } from "./store-fulfil.server";
-import { tagsFor } from "./served.server";
+import { costBookFor, tagsFor } from "./served.server";
 
 const RTO = new Set(["rto", "rto_transit", "returned"]);
 const daysIn = (r: Range) => Math.max(1, Math.round((new Date(`${addDays(r.until, 1)}T00:00:00Z`).getTime() - new Date(`${r.since}T00:00:00Z`).getTime()) / 86400_000));
@@ -129,20 +129,22 @@ export async function pnl(store: Store, range: Range, opts: { all?: boolean; exc
   const from = new Date(`${range.since}T00:00:00+05:30`);
   const to = new Date(`${addDays(range.until, 1)}T00:00:00+05:30`);
   const days = daysIn(range);
-  const [shipped, spend, team, cost, inc, back, rules, gp] = await Promise.all([
+  const [shipped, spend, team, costs2, inc, back, rules, gp] = await Promise.all([
+    // (costs2: a served store's products at its host's cost)
     db.select({
       id: orders.id, name: orders.shopifyOrderName, method: orders.paymentMethod, total: orders.total, advance: orders.advance, amountPaid: orders.amountPaid, items: orders.items,
       ship: orders.shipStatus, awb: orders.awb, courier: orders.courier, deliveredAt: orders.deliveredAt, shipCost: orders.shipCostPaise, rtoCost: orders.rtoCostPaise, costError: orders.shipCostError, shippedAt: orders.shippedAt, createdAt: orders.createdAt, customer: orders.customer,
     }).from(orders).where(and(eq(orders.storeId, store.id), isNotNull(orders.awb), gte(orders.shippedAt, from), lt(orders.shippedAt, to), sql`coalesce(${orders.shipStatus}, '') <> 'cancelled'`)).limit(20000),
     store.metaAdAccountId ? fetchSpend(store, { since: range.since, until: range.until }, "day").catch(() => null) : Promise.resolve(null),
     storeTeam(store),
-    productCosts(store.id),
+    costBookFor(store.id),
     incentives(store, range).catch(() => new Map<number, { paise: number; lines: { rule: string; orders: number; paise: number }[] }>()),
     // RTO parcels back at the warehouse in the range: their stock goes out again in a re-pack
     db.select({ items: orders.items, at: orders.shipStatusAt }).from(orders).where(and(eq(orders.storeId, store.id), inArray(orders.shipStatus, ["rto", "returned"]), gte(orders.shipStatusAt, from), lt(orders.shipStatusAt, to))).limit(20000),
     db.select().from(incentiveRules).where(eq(incentiveRules.storeId, store.id)),
     growpefyCosts(store, from, to, days).catch(() => ({ saleFees: 0, otp: 0, whatsapp: 0, hosting: 0, subscription: 0, monthly: 0, total: 0 })),
   ]);
+  const cost = costs2.own;
   const n = shipped.length;
   // Meta's API gives spend before GST; India bills add GST on top, which the store actually pays
   const adsGst = adsGstPct(store);
@@ -207,7 +209,9 @@ export async function pnl(store: Store, range: Range, opts: { all?: boolean; exc
   const packOf = (id: string) => { const o = orderPack.get(id); if (!o) return 0; const p = o.set ? perSet.get(o.set) : undefined; return Math.max(0, o.full - (p && p.n ? p.saving / p.n : 0)); };
   // Stock: orders whose pieces came from the stock book use those pieces' real cost and packing; stolen / damaged
   // RTO pieces marked in the range are a loss
-  const stock = await stockCostsFor(store.id, store.ownerId ?? null, shipped.map((o) => o.id), from, to).catch((e) => { console.error("[pnl] stock", e); return null; });
+  // A served store ships its host's pieces: their cost and packing come from the host's stock book
+  const stockOwner = serveLink ? await db.select({ o: stores.ownerId }).from(stores).where(eq(stores.id, serveLink.host)).limit(1).then(([h]) => h?.o ?? null).catch(() => null) : store.ownerId ?? null;
+  const stock = await stockCostsFor(store.id, stockOwner, shipped.map((o) => o.id), from, to).catch((e) => { console.error("[pnl] stock", e); return null; });
   // Money the courier paid back for lost / stolen parcels, on the day it came
   const claims = await claimsReceived(store.id, from, to).catch(() => ({ paise: 0, count: 0 }));
   // The store's own other expenses (rent, electricity …) on their days
@@ -233,7 +237,7 @@ export async function pnl(store: Store, range: Range, opts: { all?: boolean; exc
     const ship = base == null ? null : base + (shipFee ? (isRto ? 2 * shipFee : shipFee) : 0);
     // Product cost only once it's delivered (RTO stock comes back), at the cost on the order's date
     const sx = stock?.per.get(o.id);
-    const pc = !isDel && !isLost ? { paise: 0, missing: 0 } : sx && sx.product != null ? { paise: sx.product, missing: 0 } : orderProductCost(o.items, istDay(o.createdAt), cost);
+    const pc = !isDel && !isLost ? { paise: 0, missing: 0 } : sx && sx.product != null ? { paise: sx.product, missing: 0 } : costs2.price(o.items, istDay(o.createdAt));
     if (ship == null) missing++;
     if (pc.missing) noCost++;
     revenue += value; shipping += ship ?? 0; productPaise += pc.paise;
