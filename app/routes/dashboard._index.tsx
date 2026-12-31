@@ -22,7 +22,8 @@ import type { Store } from "~/db.server";
 import type { Range } from "~/lib/dates";
 import { resolveRange } from "~/lib/dates";
 import { dashboardScope } from "~/lib/selection.server";
-import { earliestDate, loadLeaderboard, loadOverview } from "~/lib/stats.server";
+import { earliestDate, loadLeaderboard, loadOverview, orderCounts } from "~/lib/stats.server";
+import { onlyOrderCount } from "~/lib/team";
 import { storePath } from "~/lib/store-code";
 
 const greet = () => {
@@ -91,6 +92,10 @@ export async function loader({ request }: LoaderFunctionArgs) {
     return json({ admin: await adminHome(request, viewer, all) } as const);
   }
   if (openStore) await requireStore(viewer, openStore); // a store with a super admin PIN asks for it first
+  // "Order count only": just the numbers, nothing else is even sent to the browser
+  if (viewer.role === "owner" && viewer.member && onlyOrderCount(viewer.member.perms)) {
+    return json({ admin: null, counts: await orderCounts(all.map((s) => s.id)), greeting: greet(), viewerName: viewer.member.name.split(" ")[0] } as const);
+  }
   // A store employee without access to orders starts on the first page they can use
   if (viewer.role === "owner" && viewer.member && !can(viewer, "orders")) {
     const first = ([["inbox", "/dashboard/stores?next=inbox"], ["ads", "/dashboard/ads"], ["offers", "/dashboard/stores?next=promotions"], ["rto", "/dashboard/stores?next=shipping"], ["finance", "/dashboard/stores?next=remittance"],
@@ -125,7 +130,33 @@ export async function loader({ request }: LoaderFunctionArgs) {
 export default function DashboardHome() {
   const data = useLoaderData<typeof loader>();
   if (data.admin) return <AdminOverview d={data.admin as AdminData} />;
+  if ("counts" in data && data.counts) return <CountHome counts={data.counts} greeting={data.greeting} name={data.viewerName} />;
   return <StoreHome />;
+}
+
+/** Home of an "Order count only" login. */
+function CountHome({ counts, greeting, name }: { counts: { today: number; yesterday: number; week: number; month: number }; greeting: string; name: string }) {
+  const rest = [["Yesterday", counts.yesterday], ["Last 7 days", counts.week], ["This month", counts.month]] as const;
+  return (
+    <div className="max-w-[720px] space-y-3">
+      <div>
+        <p className="text-xs font-medium text-ink-soft">{greeting}, {name}</p>
+        <h1 className="mt-0.5 text-2xl font-semibold tracking-tight">Orders received</h1>
+      </div>
+      <section className="panel p-5">
+        <p className="text-[13px] font-medium text-ink-soft">Today</p>
+        <p className="num mt-1 text-[44px] font-semibold leading-none tracking-tight">{counts.today.toLocaleString("en-IN")}</p>
+      </section>
+      <div className="grid grid-cols-3 gap-3">
+        {rest.map(([label, n]) => (
+          <section key={label} className="panel p-4">
+            <p className="text-[12.5px] font-medium text-ink-soft">{label}</p>
+            <p className="num mt-1 text-[24px] font-semibold">{n.toLocaleString("en-IN")}</p>
+          </section>
+        ))}
+      </div>
+    </div>
+  );
 }
 
 type HomeAlert = { text: string; tone: string; kind?: "whatsapp"; url?: string };
@@ -169,7 +200,7 @@ function StockPopup() {
 }
 
 function StoreHome() {
-  const { overview, leaders, stores, picked, locked, single, greeting, viewerName, tasks, setup } = useLoaderData<typeof loader>() as Extract<ReturnType<typeof useLoaderData<typeof loader>>, { admin: null }>;
+  const { overview, leaders, stores, picked, locked, single, greeting, viewerName, tasks, setup } = useLoaderData<typeof loader>() as Extract<ReturnType<typeof useLoaderData<typeof loader>>, { overview: unknown }>;
 
   if (stores.length === 0) {
     return (

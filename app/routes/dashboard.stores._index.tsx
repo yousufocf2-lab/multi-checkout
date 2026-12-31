@@ -7,6 +7,7 @@ import { Icon } from "~/components/Icons";
 import { inArray, sql } from "drizzle-orm";
 import { EmptyState, Notice, PageHeader, StatusBadge } from "~/components/ui";
 import { courierAccounts, db, orders, platformSettings, stores as storesTable, users } from "~/db.server";
+import { onlyOrderCount } from "~/lib/team";
 import { requireSuperAdmin, requireViewer, viewerStores } from "~/lib/auth.server";
 import { eq } from "drizzle-orm";
 import { storePath } from "~/lib/store-code";
@@ -33,13 +34,14 @@ export async function loader({ request }: LoaderFunctionArgs) {
   const courierBy = new Map(couriers.map((c) => [c.storeId, c.n]));
   const by = new Map(stats.map((s) => [s.storeId, s]));
   const ownerName = new Map(owners.map((o) => [o.id, o.name]));
+  const hideMoney = viewer.role === "owner" && !!viewer.member && onlyOrderCount(viewer.member.perms);
   return json({
-    isAdmin, superAdmin: isAdmin && !viewer.staff,
+    isAdmin, hideMoney, superAdmin: isAdmin && !viewer.staff,
     stores: list.map((s) => ({
       id: s.id, name: s.name, domain: s.platform === "woocommerce" ? s.shopDomain : (s.storefrontDomain || `${s.slug}.growpefy.com`), active: s.active, logoUrl: s.logoUrl,
       connect: null as string | null,
       shopifyReady: s.platform === "woocommerce" ? Boolean(s.wooSecret) : true, platform: s.platform === "woocommerce" ? "WooCommerce" : "Growpefy Store", payuReady: Boolean(s.payuKey && s.payuSalt), adsReady: Boolean((s.metaAdAccountId && s.metaAccessToken) || (s.googleRefreshToken && s.googleAdsCustomerId)),
-      orders: by.get(s.id)?.count ?? 0, revenue: Number(by.get(s.id)?.revenue ?? 0) / 100,
+      orders: by.get(s.id)?.count ?? 0, revenue: hideMoney ? 0 : Number(by.get(s.id)?.revenue ?? 0) / 100,
       owner: s.ownerId ? ownerName.get(s.ownerId) ?? null : null,
       // Super admin list: what is set up
       siteDomain: s.storefrontDomain ?? null, domainLive: Boolean(s.storefrontDomain && s.storefrontDomainStatus === "live"),
@@ -87,7 +89,7 @@ const SECTIONS: Record<string, string> = {
 };
 
 export default function StoresList() {
-  const { stores, isAdmin, superAdmin } = useLoaderData<typeof loader>();
+  const { hideMoney, stores, isAdmin, superAdmin } = useLoaderData<typeof loader>();
   const [params] = useSearchParams();
   const next = params.get("next") ?? "";
   const picking = Boolean(SECTIONS[next]);
@@ -120,7 +122,7 @@ export default function StoresList() {
               </div>
               <dl className="num mt-4 grid grid-cols-2 gap-3 border-t border-rule pt-3 text-sm">
                 <div><dt className="text-xs text-ink-faint">Orders</dt><dd className="font-semibold">{s.orders.toLocaleString("en-IN")}</dd></div>
-                <div><dt className="text-xs text-ink-faint">Revenue</dt><dd className="font-semibold">₹{Math.round(s.revenue).toLocaleString("en-IN")}</dd></div>
+                {!hideMoney && <div><dt className="text-xs text-ink-faint">Revenue</dt><dd className="font-semibold">₹{Math.round(s.revenue).toLocaleString("en-IN")}</dd></div>}
               </dl>
               {isAdmin && <p className="mt-2 text-xs text-ink-faint">Owner: {s.owner ?? "You"}</p>}
               <div className="mt-4 flex gap-2">

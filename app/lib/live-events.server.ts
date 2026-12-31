@@ -6,7 +6,7 @@ import { adminAlertStores } from "./admin-alerts.server";
 import { db, orders, stores } from "~/db.server";
 import type { Viewer } from "./auth.server";
 import { stateName } from "./states";
-import { seesAllDeliveries } from "./team";
+import { onlyOrderCount, seesAllDeliveries } from "./team";
 
 export type LiveEvent = { key: string; kind: "order" | "delivered"; at: string; store: string; name: string; customer: string; amount: number; items: string; mine: boolean; place: string; pay: string };
 
@@ -60,7 +60,9 @@ async function eventsFor(who: { key: string; ownerIds: number[]; storeIds?: numb
     place: [o.customer?.city, o.customer?.state ? stateName(o.customer.state) : ""].filter(Boolean).join(", "), pay: o.paymentMethod === "cod" ? "COD" : "Prepaid",
     mine: !!mem && (allDel || o.assignedTo === mem.id || (o.callBy ?? "").toLowerCase() === mem.name.toLowerCase()),
   });
-  const v = [...placed.map((o) => ev(o, "order")), ...delivered.map((o) => ev(o, "delivered"))].sort((a, b) => a.at.localeCompare(b.at));
+  // "Order count only" logins: no pop-ups saying which orders came
+  const hidePlaced = !!mem && onlyOrderCount(mem.perms ?? []);
+  const v = [...(hidePlaced ? [] : placed).map((o) => ev(o, "order")), ...delivered.map((o) => ev(o, "delivered"))].sort((a, b) => a.at.localeCompare(b.at));
   cache.set(ck, { at: Date.now(), v });
   if (cache.size > 500) cache.clear();
   return v;

@@ -74,6 +74,20 @@ export async function earliestDate(storeList: Store[]) {
   return row?.d && row.d < created ? row.d : created;
 }
 
+/** How many orders came: today, yesterday, last 7 days and this month (India time). Only numbers leave the server. */
+export async function orderCounts(storeIds: number[]) {
+  const day = sql`(${orders.createdAt} at time zone 'Asia/Kolkata')::date`;
+  const today = sql`(now() at time zone 'Asia/Kolkata')::date`;
+  const since = new Date(Date.now() - 33 * 86400_000);
+  const [r] = await db.select({
+    today: sql<number>`count(*) filter (where ${day} = ${today})::int`,
+    yesterday: sql<number>`count(*) filter (where ${day} = ${today} - 1)::int`,
+    week: sql<number>`count(*) filter (where ${day} > ${today} - 7)::int`,
+    month: sql<number>`count(*) filter (where date_trunc('month', ${day}::timestamp) = date_trunc('month', ${today}::timestamp))::int`,
+  }).from(orders).where(and(inArray(orders.storeId, storeIds.length ? storeIds : [-1]), inArray(orders.status, PLACED), gte(orders.createdAt, since)));
+  return { today: r?.today ?? 0, yesterday: r?.yesterday ?? 0, week: r?.week ?? 0, month: r?.month ?? 0 };
+}
+
 export async function loadOverview(storeList: Store[], range: Range): Promise<Overview> {
   const granularity = granularityFor(range);
   const ids = storeList.map((s) => s.id);

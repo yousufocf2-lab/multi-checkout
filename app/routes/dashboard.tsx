@@ -189,7 +189,7 @@ export default function DashboardLayout() {
 
   // ---- main menu (store tools) ----
   const storeMain: NavNode[] = [
-    { label: "Home", to: "/dashboard", icon: "home", end: true, show: may("orders") },
+    { label: "Home", to: "/dashboard", icon: "home", end: true, show: may("orders") || may("order_count") },
     { label: "Orders", to: "/dashboard/orders", icon: "bag", match: /^\/dashboard\/orders|\/to-ship$|next=to-ship|\/drafts(\/|$)|next=drafts/, show: may("orders"), children: [
       { label: "Manual orders", to: storeHref("drafts"), match: /\/drafts(\/|$)|next=drafts/, show: Boolean(focus) || !isAdmin },
       { label: "Recover checkouts", to: "/dashboard/orders/abandoned", show: true },

@@ -20,6 +20,7 @@ export const PLATFORM_PERMS: Perm[] = [
 /** A store owner's employees and collaborators. Grouped for the role editor. No point-of-sale access: Growpefy has no POS. */
 export const OWNER_PERMS: (Perm & { group: "Sell" | "Grow" | "Manage" })[] = [
   { id: "orders", label: "Orders", description: "Orders, draft orders, abandoned checkouts and orders to ship.", group: "Sell" },
+  { id: "order_count", label: "Order count only", description: "Home shows only how many orders came. No order list, customer names, amounts or ad costs. Leave Orders off for this.", group: "Sell" },
   { id: "products", label: "Products", description: "Products, collections, inventory and media.", group: "Sell" },
   { id: "inbox", label: "WhatsApp inbox", description: "Read and reply to customers on WhatsApp.", group: "Sell" },
   { id: "confirm", label: "Order confirmation (calling)", description: "Gets new orders in turn to call the customer: confirm, follow up or cancel, fix the address and add notes. Sees mobile numbers only of their own orders.", group: "Sell" },
@@ -82,6 +83,9 @@ export const permsFor = (scope: Scope) => (scope === "platform" ? PLATFORM_PERMS
 export const rolesFor = (scope: Scope) => (scope === "platform" ? PLATFORM_ROLES : OWNER_ROLES);
 export const cleanPerms = (scope: Scope, list: string[]) => permsFor(scope).map((p) => p.id).filter((id) => list.includes(id));
 export const roleLabel = (scope: Scope, id: string) => rolesFor(scope).find((r) => r.id === id)?.label ?? "Custom";
+
+/** Sees only the number of orders: never which ones, their value or the ad costs. */
+export const onlyOrderCount = (perms: string[]) => perms.includes("order_count") && !perms.includes("orders");
 
 /** "open" = any member, a permission id = needs it, null = not for team members. */
 type Need = "open" | string | null;
