@@ -6,7 +6,7 @@ import { EmptyState, Notice, PageHeader, RowAction, Section, StatusBadge, Submit
 import { db, kycDocuments, users } from "~/db.server";
 import { DOC_KINDS, gstVerified, kycIncomplete, type DocKind } from "~/lib/kyc";
 import { VerifiedBadge } from "~/components/VerifiedBadge";
-import { adminEmail, createUser, hashPassword, requireAdmin, signupOpen } from "~/lib/auth.server";
+import { adminEmail, createUser, endOwnerDevices, hashPassword, requireAdmin, signupOpen } from "~/lib/auth.server";
 
 export async function loader({ request }: LoaderFunctionArgs) {
   await requireAdmin(request);
@@ -58,7 +58,8 @@ export async function action({ request }: ActionFunctionArgs) {
   if (intent === "reset") {
     const password = String(fd.get("password") ?? "");
     if (password.length < 8) return json({ ok: null, errors: { [`reset${id}`]: "Use at least 8 characters" } }, { status: 400 });
-    await db.update(users).set({ passwordHash: await hashPassword(password) }).where(eq(users.id, id));
+    await db.update(users).set({ passwordHash: await hashPassword(password), sessionsFrom: new Date() }).where(eq(users.id, id));
+    await endOwnerDevices(id);
     return json({ ok: "Password updated", errors: null });
   }
   return json({ ok: null, errors: null });

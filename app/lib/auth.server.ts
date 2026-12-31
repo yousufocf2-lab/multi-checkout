@@ -1,7 +1,7 @@
 import { createCookieSessionStorage, redirect } from "@remix-run/node";
 import { clearUnlocksHeader, guardStore, readUnlocks } from "~/lib/store-pin.server";
 type Unlocks = Awaited<ReturnType<typeof readUnlocks>>;
-import { and, asc, eq, inArray } from "drizzle-orm";
+import { and, asc, eq, inArray, isNull } from "drizzle-orm";
 import crypto from "node:crypto";
 import { promisify } from "node:util";
 import { db, passkeys, pushTokens, stores, teamMembers, users, type SignupProfile, type Store, type TeamMember, type User } from "~/db.server";
@@ -164,6 +164,7 @@ export async function getViewer(request: Request): Promise<Viewer | null> {
   if (!uid) return null;
   const [u] = await db.select().from(users).where(eq(users.id, uid)).limit(1);
   if (!u || !u.active) return null;
+  if (u.sessionsFrom && (Number(s.get("at")) || 0) < u.sessionsFrom.getTime()) return null; // password changed since
   return { role: "owner", name: u.name, email: ownerContact(u), userId: u.id, kycStatus: u.kycStatus, kycDone: !kycIncomplete(u) };
 }
 
@@ -332,7 +333,8 @@ export async function userFromResetTicket(ticket: string) {
 }
 
 export async function setPassword(userId: number, password: string) {
-  await db.update(users).set({ passwordHash: await hashPassword(password) }).where(eq(users.id, userId));
+  await db.update(users).set({ passwordHash: await hashPassword(password), sessionsFrom: new Date() }).where(eq(users.id, userId));
+  await endOwnerDevices(userId);
 }
 
 /** Finds an owner by the mobile number or email they log in with. */
@@ -403,6 +405,12 @@ export async function startSession(request: Request, who: LoginResult, next = "/
   // KYC no longer blocks the dashboard (it is asked when going live, adding payment keys or recharging the wallet)
   const safeNext = next.startsWith("/dashboard") || next.startsWith("/store/") || next.startsWith("/onboarding") ? next : "/dashboard";
   return redirect(safeNext, { headers: { "Set-Cookie": await st.commitSession(s, keepFor(request)) } });
+}
+
+/** After an owner's password change: saved Face ID / fingerprint logins and app notifications of the old devices end too. */
+export async function endOwnerDevices(userId: number) {
+  await db.delete(passkeys).where(and(eq(passkeys.kind, "user"), eq(passkeys.refId, userId)));
+  await db.delete(pushTokens).where(and(eq(pushTokens.userId, userId), isNull(pushTokens.memberId)));
 }
 
 /** The owner sets a new password for a team login: every device logged in with the old one is out at once, saved

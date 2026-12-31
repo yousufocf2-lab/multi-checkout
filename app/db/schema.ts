@@ -31,6 +31,7 @@ export const users = pgTable("users", {
   id: serial("id").primaryKey(),
   email: text("email").unique(), // lowercase; null when the owner signed up with a mobile number
   phone: text("phone").unique(), // 10 digits; null when the owner signed up with email
+  sessionsFrom: timestamp("sessions_from", { withTimezone: true }), // logins started before this are over (password changed)
   signupWith: text("signup_with").notNull().default("email"), // email | phone (that field can't be edited)
   name: text("name").notNull(), // brand name at signup
   passwordHash: text("password_hash"), // null for OTP-only accounts
