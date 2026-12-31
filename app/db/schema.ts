@@ -2150,6 +2150,7 @@ export const teamLeaves = pgTable("team_leaves", {
   status: text("status").$type<"pending" | "approved" | "rejected" | "cancelled">().notNull().default("pending"),
   decidedBy: text("decided_by"),
   decidedAt: timestamp("decided_at", { withTimezone: true }),
+  openEnded: boolean("open_ended").notNull().default(false), // until the owner presses "Back at work" (to_date is then far ahead)
   paidDays: integer("paid_days"), // approved: how many of the days are paid (the rest come off the salary)
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
 }, (t) => [index("team_leaves_owner_idx").on(t.ownerId, t.status), index("team_leaves_member_idx").on(t.memberId, t.fromDate)]);

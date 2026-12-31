@@ -10,7 +10,7 @@ type Data = {
   pay: { month: string; total: number; salary: number; incentive: number; upcoming: Up[]; current: Up; lastSalary: Up | null; nextIncentive: Up; delivered: number } | null;
   late: { shift: string | null; lateMins: number; firstSeen: string | null; lateDaysThisMonth: number } | null;
   onBreak: { kind: string; since: string } | null;
-  leaves: { id: number; from: string; to: string; kind: "full" | "half"; reason: string | null; status: string; decidedBy: string | null; days: number; paidDays: number | null }[];
+  leaves: { id: number; from: string; to: string; kind: "full" | "half"; reason: string | null; status: string; decidedBy: string | null; days: number; open?: boolean; paidDays: number | null }[];
 };
 const KINDS: [string, string][] = [["lunch", "Lunch"], ["namaz", "Namaz"], ["tea", "Tea"], ["personal", "Personal"]];
 const day = (d: string) => new Date(`${d}T12:00:00+05:30`).toLocaleDateString("en-IN", { day: "numeric", month: "short" });
@@ -122,7 +122,7 @@ export function TeamBar() {
           {d.late.lateDaysThisMonth > 1 && <b className="ml-auto whitespace-nowrap">Late {d.late.lateDaysThisMonth} days this month</b>}
         </p>
       )}
-      {next && <p className="border-t border-white/10 bg-black/10 px-4 py-1.5 text-[12px] text-white/85">Leave approved: {day(next.from)}{next.to !== next.from ? ` – ${day(next.to)}` : ""} ({next.kind === "half" ? "half day" : `${next.paidDays ?? next.days} of ${next.days} day${next.days > 1 ? "s" : ""} paid`}). No new orders come to you on full-day leave.</p>}
+      {next && <p className="border-t border-white/10 bg-black/10 px-4 py-1.5 text-[12px] text-white/85">Leave approved: {day(next.from)}{next.open ? " until you are back" : next.to !== next.from ? ` – ${day(next.to)}` : ""} ({next.kind === "half" ? "half day" : next.open ? `${next.paidDays ?? 0} day${next.paidDays === 1 ? "" : "s"} paid` : `${next.paidDays ?? next.days} of ${next.days} day${next.days > 1 ? "s" : ""} paid`}). No new orders come to you on full-day leave.</p>}
 
       {leave && (
         <div className="fixed inset-0 z-[70] flex items-end justify-center bg-black/40 p-3 sm:items-center" onClick={() => setLeave(false)}>
@@ -151,7 +151,7 @@ export function TeamBar() {
                 <ul className="mt-2 divide-y divide-rule text-[13px]">
                   {d.leaves.slice(0, 6).map((l) => (
                     <li key={l.id} className="flex items-center gap-2 py-2">
-                      <span className="flex-1">{day(l.from)}{l.to !== l.from ? ` – ${day(l.to)}` : ""} · {l.kind === "half" ? "Half day" : "Full day"}{l.status === "approved" && l.kind === "full" && l.paidDays != null && l.paidDays < l.days ? ` · ${l.paidDays} of ${l.days} paid` : ""}<span className="block truncate text-[12px] text-ink-faint">{l.reason}</span></span>
+                      <span className="flex-1">{day(l.from)}{l.open ? " – until back" : l.to !== l.from ? ` – ${day(l.to)}` : ""} · {l.kind === "half" ? "Half day" : "Full day"}{l.status === "approved" && l.kind === "full" && l.paidDays != null && l.paidDays < l.days ? ` · ${l.paidDays} of ${l.days} paid` : ""}<span className="block truncate text-[12px] text-ink-faint">{l.reason}</span></span>
                       <span className={`rounded-md px-1.5 py-0.5 text-[11.5px] font-semibold ${l.status === "approved" ? "bg-[#e6f6ee] text-[#0a7a4b]" : l.status === "pending" ? "bg-[#fff6dc] text-[#8a6100]" : "bg-paper text-ink-soft"}`}>{l.status[0].toUpperCase() + l.status.slice(1)}</span>
                       {(l.status === "pending" || (l.status === "approved" && l.from >= today())) && <button type="button" onClick={() => post({ intent: "leave-cancel", id: String(l.id) })} className="text-[12px] text-ink-soft hover:underline">Cancel</button>}
                     </li>

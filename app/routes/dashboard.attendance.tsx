@@ -4,7 +4,7 @@ import { json } from "@remix-run/node";
 import { Form, Link, useLoaderData, useNavigation, useRevalidator } from "@remix-run/react";
 import { useEffect } from "react";
 import { requireViewer } from "~/lib/auth.server";
-import { decideLeave, setPaidDays, teamTime } from "~/lib/team-time.server";
+import { backAtWork, decideLeave, keepOnLeave, setPaidDays, teamTime } from "~/lib/team-time.server";
 
 export const meta: MetaFunction = () => [{ title: "Team attendance · Growpefy" }];
 
@@ -32,6 +32,9 @@ export async function action({ request }: ActionFunctionArgs) {
   const paid = fd.get("paidDays") == null || fd.get("paidDays") === "" ? null : Number(fd.get("paidDays"));
   if (fd.get("intent") === "approve" || fd.get("intent") === "reject") await decideLeave(o.ownerId, id, fd.get("intent") === "approve", o.by, paid);
   if (fd.get("intent") === "paid-days" && paid != null) await setPaidDays(o.ownerId, id, paid);
+  // The owner alone says when someone is away without an end date, and when they are back
+  if (fd.get("intent") === "keep-leave" && o.isOwner) await keepOnLeave(o.ownerId, id);
+  if (fd.get("intent") === "back" && o.isOwner) await backAtWork(o.ownerId, id, String(fd.get("from") ?? ""));
   return json({ ok: true });
 }
 
@@ -53,14 +56,14 @@ export default function Attendance() {
         <p className="text-[13px] text-ink-soft">Breaks don't stop orders coming to a caller in turn. On approved full-day leave a caller gets no new orders, and their open orders go to the others. When you approve leave, pick how many days are paid: unpaid days come off the salary only, never the incentive.</p>
       </div>
 
-      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+      <div className="grid items-start gap-3 sm:grid-cols-2 lg:grid-cols-3">
         {d.members.map((m) => (
-          <div key={m.id} className={`panel flex items-center gap-3 p-4 ${m.onBreak ? "ring-2 ring-[#ffc21a]" : ""}`}>
+          <div key={m.id} className={`panel flex flex-wrap items-center gap-3 p-4 ${m.onBreak ? "ring-2 ring-[#ffc21a]" : ""}`}>
             <span className={`flex h-10 w-10 items-center justify-center rounded-full text-[14px] font-bold ${m.onLeave ? "bg-paper text-ink-faint" : m.onBreak ? "bg-[#fff6dc] text-[#8a6100]" : "bg-pine-tint text-pine"}`}>{m.name.slice(0, 1).toUpperCase()}</span>
             <div className="min-w-0 flex-1">
               <p className="truncate font-semibold">{m.name}</p>
               <p className="text-[12.5px] text-ink-soft">
-                {m.onLeave ? `On leave today (${m.onLeave === "half" ? "half day" : "full day"})` : m.onBreak ? `On ${KIND[m.onBreak.kind] ?? "a"} break since ${new Date(m.onBreak.since).toLocaleTimeString("en-IN", { hour: "numeric", minute: "2-digit" })}` : "Working"}
+                {m.onLeave ? (m.leaveOpen && m.leaveFrom ? `On leave since ${day(m.leaveFrom)}, until back` : `On leave today (${m.onLeave === "half" ? "half day" : "full day"})`) : m.onBreak ? `On ${KIND[m.onBreak.kind] ?? "a"} break since ${new Date(m.onBreak.since).toLocaleTimeString("en-IN", { hour: "numeric", minute: "2-digit" })}` : "Working"}
                 {" · "}{m.breakMins} min break today
               </p>
               <p className="text-[12px] text-ink-faint">
@@ -69,6 +72,14 @@ export default function Attendance() {
               </p>
             </div>
             {d.isOwner && <Link to={`/dashboard/my-pay?member=${m.id}`} className="text-[12.5px] font-medium text-pine hover:underline">Pay</Link>}
+            {d.isOwner && m.onLeave === "full" && (
+              <Form method="post" className="flex w-full flex-wrap items-center gap-2 border-t border-rule pt-3">
+                <input type="hidden" name="id" value={m.id} /><input type="hidden" name="intent" value="back" />
+                <label className="flex items-center gap-1.5 text-[12.5px] text-ink-soft">From <input type="date" name="from" defaultValue={d.today} min={m.leaveFrom ?? undefined} max={d.today} className="input h-9 w-[140px] px-2" /></label>
+                <button disabled={busy} className="btn-primary h-9 flex-1 whitespace-nowrap">Back at work</button>
+                <p className="w-full text-[12px] text-ink-faint">Orders and salary start again from this day.</p>
+              </Form>
+            )}
           </div>
         ))}
         {d.members.length === 0 && <p className="text-[13px] text-ink-soft">No team members yet.</p>}
@@ -108,13 +119,16 @@ export default function Attendance() {
         {upcoming.length === 0 ? <p className="mt-2 text-[13px] text-ink-soft">No approved leave ahead.</p> : (
           <ul className="mt-3 divide-y divide-rule text-[13.5px]">
             {upcoming.map((l) => (
-              <li key={l.id} className="flex items-center gap-3 py-2.5">
+              <li key={l.id} className="flex flex-wrap items-center gap-3 py-2.5">
                 <b className="w-32 truncate">{l.member}</b>
-                <span className="flex-1">{day(l.from)}{l.to !== l.from ? ` – ${day(l.to)}` : ""} · {l.kind === "half" ? "Half day" : "Full day"}</span>
+                <span className="min-w-[180px] flex-1">{day(l.from)}{l.open ? " – until back" : l.to !== l.from ? ` – ${day(l.to)}` : ""} · {l.kind === "half" ? "Half day" : "Full day"}</span>
+                {d.isOwner && l.kind === "full" && !l.open && l.to >= d.yesterday && (
+                  <Form method="post"><input type="hidden" name="id" value={l.id} /><button name="intent" value="keep-leave" disabled={busy} title="No end date: the leave runs until you press Back at work. The extra days are unpaid." className="btn-secondary h-8 px-2.5 text-[12px]">No return date yet</button></Form>
+                )}
                 {l.kind === "full" && d.isOwner ? (
                   <Form method="post" className="flex items-center gap-1.5 text-[12px] text-ink-soft">
                     <input type="hidden" name="id" value={l.id} /><input type="hidden" name="intent" value="paid-days" />
-                    Paid <input type="number" name="paidDays" min={0} max={l.days} defaultValue={l.paidDays} className="input h-8 w-14 px-2" /> of {l.days}
+                    Paid <input type="number" name="paidDays" min={0} max={l.open ? 366 : l.days} defaultValue={l.paidDays} className="input h-8 w-14 px-2" /> of {l.days}{l.open ? " so far" : ""}
                     <button disabled={busy} className="btn-secondary h-8 px-2.5">Save</button>
                   </Form>
                 ) : <span className="text-[12px] text-ink-faint">{l.kind === "full" ? `${l.paidDays} of ${l.days} days paid` : "Half day"}</span>}

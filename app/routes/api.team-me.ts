@@ -2,7 +2,7 @@
 import { json, type ActionFunctionArgs, type LoaderFunctionArgs } from "@remix-run/node";
 import { requireViewer } from "~/lib/auth.server";
 import { payOverview } from "~/lib/payroll.server";
-import { cancelLeave, currentBreak, endBreak, leaveDays, markSeen, myLeaves, requestLeave, startBreak } from "~/lib/team-time.server";
+import { cancelLeave, currentBreak, endBreak, daysOf, markSeen, myLeaves, requestLeave, startBreak } from "~/lib/team-time.server";
 
 const payCache = new Map<number, { at: number; v: Awaited<ReturnType<typeof payOverview>> }>();
 
@@ -26,7 +26,7 @@ export async function loader({ request }: LoaderFunctionArgs) {
       current: p.current, lastSalary: p.lastSalary, nextIncentive: p.incentive, delivered: p.batches[0].counts.delivered + p.batches[1].counts.delivered } : null,
     late: seen,
     onBreak: b ? { kind: b.kind, since: b.startedAt.toISOString() } : null,
-    leaves: leaves.map((l) => ({ id: l.id, from: l.fromDate, to: l.toDate, kind: l.kind, reason: l.reason, status: l.status, decidedBy: l.decidedBy, days: leaveDays(l.fromDate, l.toDate), paidDays: l.paidDays })),
+    leaves: leaves.map((l) => ({ id: l.id, from: l.fromDate, to: l.toDate, kind: l.kind, reason: l.reason, status: l.status, decidedBy: l.decidedBy, open: l.openEnded, days: daysOf(l), paidDays: l.paidDays })),
   }, { headers: { "Cache-Control": "no-store" } });
 }
 

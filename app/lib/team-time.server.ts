@@ -1,6 +1,7 @@
 // Team breaks and leave. A break doesn't stop a caller getting orders in turn; approved full-day leave does.
 import { and, desc, eq, gt, gte, inArray, isNull, lte, sql } from "drizzle-orm";
 import { db, teamBreaks, teamDays, teamLeaves, teamMembers } from "~/db.server";
+import { addDays } from "./dates";
 import { istDay } from "./costs.server";
 
 export const BREAK_KINDS = { lunch: "Lunch", namaz: "Namaz", tea: "Tea", personal: "Personal", break: "Break" } as const;
@@ -55,6 +56,35 @@ export async function cancelLeave(memberId: number, id: number) {
 /** Days in a leave (both ends included). */
 export const leaveDays = (from: string, to: string) => Math.round((Date.parse(`${to}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`)) / 86400_000) + 1;
 
+/** The end date kept for leave without one ("until they're back"). */
+const OPEN_END = "2099-12-31";
+
+/** Days of a leave so far, for leave without an end date; all its days otherwise. */
+export const daysOf = (l: { fromDate: string; toDate: string; openEnded: boolean }) => {
+  const today = istDay(new Date());
+  return l.openEnded ? Math.max(1, leaveDays(l.fromDate, today)) : leaveDays(l.fromDate, l.toDate);
+};
+
+/** Nobody knows when they'll be back: the leave runs until the owner presses "Back at work". Days not marked paid stay unpaid. */
+export async function keepOnLeave(ownerId: number, id: number) {
+  const [l] = await db.select().from(teamLeaves).where(and(eq(teamLeaves.id, id), eq(teamLeaves.ownerId, ownerId), eq(teamLeaves.status, "approved"), eq(teamLeaves.kind, "full"))).limit(1);
+  if (!l || l.openEnded || l.toDate < addDays(istDay(new Date()), -1)) return;
+  // The paid days stay what they were: the extra days are unpaid
+  await db.update(teamLeaves).set({ openEnded: true, toDate: OPEN_END, paidDays: l.paidDays ?? leaveDays(l.fromDate, l.toDate) }).where(eq(teamLeaves.id, l.id));
+}
+
+/** Back at work from a day (today or earlier): the leave ends the day before; orders and salary start again from that day. */
+export async function backAtWork(ownerId: number, memberId: number, from: string) {
+  const today = istDay(new Date());
+  const day = /^\d{4}-\d{2}-\d{2}$/.test(from) && from <= today ? from : today;
+  const rows = await db.select().from(teamLeaves).where(and(eq(teamLeaves.ownerId, ownerId), eq(teamLeaves.memberId, memberId), eq(teamLeaves.status, "approved"),
+    eq(teamLeaves.kind, "full"), lte(teamLeaves.fromDate, today), gte(teamLeaves.toDate, today)));
+  for (const l of rows) {
+    if (l.fromDate >= day) await db.update(teamLeaves).set({ status: "cancelled", openEnded: false, toDate: l.openEnded ? today : l.toDate }).where(eq(teamLeaves.id, l.id));
+    else await db.update(teamLeaves).set({ openEnded: false, toDate: addDays(day, -1) }).where(eq(teamLeaves.id, l.id));
+  }
+}
+
 /** Approve (with how many of the days are paid; the rest come off the salary, never the incentive) or reject. */
 export async function decideLeave(ownerId: number, id: number, approve: boolean, by: string, paidDays?: number | null) {
   const [l] = await db.select().from(teamLeaves).where(and(eq(teamLeaves.id, id), eq(teamLeaves.ownerId, ownerId))).limit(1);
@@ -69,7 +99,7 @@ export async function decideLeave(ownerId: number, id: number, approve: boolean,
 export async function setPaidDays(ownerId: number, id: number, paidDays: number) {
   const [l] = await db.select().from(teamLeaves).where(and(eq(teamLeaves.id, id), eq(teamLeaves.ownerId, ownerId), eq(teamLeaves.status, "approved"))).limit(1);
   if (!l) return;
-  const total = leaveDays(l.fromDate, l.toDate);
+  const total = l.openEnded ? 366 : leaveDays(l.fromDate, l.toDate);
   await db.update(teamLeaves).set({ paidDays: Math.max(0, Math.min(total, Math.round(paidDays))) }).where(eq(teamLeaves.id, l.id));
 }
 
@@ -101,14 +131,14 @@ export async function teamTime(ownerId: number) {
     lateBook(ids),
   ]);
   return {
-    today,
+    today, yesterday: addDays(today, -1),
     members: members.map((m) => {
       const b = open.find((x) => x.memberId === m.id);
       const away = leaves.find((l) => l.memberId === m.id && l.status === "approved" && l.fromDate <= today && l.toDate >= today);
-      return { id: m.id, name: m.name, breakMins: mins.get(m.id) ?? 0, late: late.get(m.id) ?? { today: null, lateDays: 0 }, onBreak: b ? { kind: b.kind, since: b.startedAt.toISOString() } : null, onLeave: away ? away.kind : null };
+      return { id: m.id, name: m.name, breakMins: mins.get(m.id) ?? 0, late: late.get(m.id) ?? { today: null, lateDays: 0 }, onBreak: b ? { kind: b.kind, since: b.startedAt.toISOString() } : null, onLeave: away ? away.kind : null, leaveFrom: away?.fromDate ?? null, leaveOpen: away?.openEnded ?? false };
     }),
     leaves: leaves.map((l) => ({ id: l.id, member: nameOf.get(l.memberId) ?? "Member", memberId: l.memberId, from: l.fromDate, to: l.toDate, kind: l.kind, reason: l.reason, status: l.status, decidedBy: l.decidedBy,
-      days: leaveDays(l.fromDate, l.toDate), paidDays: l.paidDays ?? leaveDays(l.fromDate, l.toDate) })),
+      open: l.openEnded, days: daysOf(l), paidDays: l.openEnded ? (l.paidDays ?? 0) : Math.min(l.paidDays ?? Infinity, leaveDays(l.fromDate, l.toDate)) })),
   };
 }
 

@@ -166,7 +166,9 @@ async function unpaidLeaveDays(memberIds: number[]) {
   for (const l of rows) {
     const set = out.get(l.memberId) ?? new Set<string>();
     let i = 0;
-    for (let d = l.fromDate; d <= l.toDate; d = addDays(d, 1), i++) if (i >= (l.paidDays ?? Infinity)) set.add(d);
+    // Leave without an end date: counted up to a little ahead of today (this month's salary looks at days to come)
+    const last = l.openEnded ? addDays(istDay(new Date()), 62) : l.toDate;
+    for (let d = l.fromDate; d <= last; d = addDays(d, 1), i++) if (i >= (l.paidDays ?? Infinity)) set.add(d);
     out.set(l.memberId, set);
   }
   return out;
