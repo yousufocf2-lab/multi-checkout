@@ -128,12 +128,13 @@ export default function DashboardHome() {
   return <StoreHome />;
 }
 
-/** A pop-up when packing material or stock is running out (once a day for the same alerts; the ticker keeps them). */
+type HomeAlert = { text: string; tone: string; kind?: "whatsapp"; url?: string };
+/** A pop-up when a store's WhatsApp messages stop, or packing material or stock is running out (once a day for the same alerts; the ticker keeps them). */
 function StockPopup() {
-  const [alerts, setAlerts] = useState<{ text: string; tone: string }[]>([]);
+  const [alerts, setAlerts] = useState<HomeAlert[]>([]);
   useEffect(() => {
     let off = false;
-    fetch("/api/pack-alerts").then((r) => r.json()).then((j: { alerts: { text: string; tone: string }[] }) => {
+    fetch("/api/pack-alerts").then((r) => r.json()).then((j: { alerts: HomeAlert[] }) => {
       if (off || !j.alerts?.length) return;
       const key = `gp-stock-pop:${new Date().toISOString().slice(0, 10)}:${j.alerts.map((a) => a.text).join("|")}`;
       try { if (localStorage.getItem(key)) return; } catch { /* no storage */ }
@@ -143,12 +144,14 @@ function StockPopup() {
     return () => { off = true; };
   }, []);
   if (!alerts.length) return null;
+  const wa = alerts.find((a) => a.kind === "whatsapp");
+  const low = alerts.some((a) => a.kind !== "whatsapp");
   return (
     <div className="fixed inset-0 z-[80] flex items-center justify-center bg-black/40 p-4" onClick={() => setAlerts([])}>
       <div className="w-full max-w-md rounded-2xl bg-white p-5 shadow-2xl" onClick={(e) => e.stopPropagation()}>
         <div className="flex items-center gap-2.5">
-          <span className="flex h-9 w-9 items-center justify-center rounded-full bg-[#fef3f2] text-[18px]" aria-hidden>📦</span>
-          <h2 className="text-[16px] font-bold">Running low</h2>
+          <span className="flex h-9 w-9 items-center justify-center rounded-full bg-[#fef3f2] text-[18px]" aria-hidden>{wa ? "🚨" : "📦"}</span>
+          <h2 className="text-[16px] font-bold">{wa ? "WhatsApp messages have stopped" : "Running low"}</h2>
         </div>
         <ul className="mt-3 space-y-2">
           {alerts.map((a) => (
@@ -156,7 +159,8 @@ function StockPopup() {
           ))}
         </ul>
         <div className="mt-4 flex justify-end gap-2">
-          <Link to="/dashboard/stock?tab=packing" onClick={() => setAlerts([])} className="btn h-9">Open stock</Link>
+          {low && <Link to="/dashboard/stock?tab=packing" onClick={() => setAlerts([])} className="btn h-9">Open stock</Link>}
+          {wa?.url && <a href={wa.url} target="_blank" rel="noreferrer" className="btn h-9">Open Meta billing</a>}
           <button type="button" onClick={() => setAlerts([])} className="btn-primary btn h-9">OK</button>
         </div>
       </div>

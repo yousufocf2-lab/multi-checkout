@@ -126,7 +126,11 @@ export async function ownHealth(w: WaOwn) {
 export async function postOwn(w: WaOwn, body: Record<string, unknown>) {
   const r = await graph(`${w.phoneNumberId}/messages`, unseal(w.token), { method: "POST", body: { messaging_product: "whatsapp", ...body } });
   const id = (r.j.messages as { id: string }[] | undefined)?.[0]?.id ?? null;
-  return id ? { id, error: null } : { id: null, error: r.error ?? "Couldn't send" };
+  if (id) return { id, error: null };
+  // Refused straight away (no webhook comes for these): counts towards "messages are not going out"
+  const code = (r.j.error as { code?: number } | undefined)?.code;
+  if (code != null && w.phoneNumberId) void storeByOwnPhoneId(w.phoneNumberId).then((s) => (s ? import("./wa-down.server").then((m) => m.noteWaFailure(s.id, code, `${code} ${r.error ?? ""}`)) : undefined)).catch((e) => console.error("[wa-down]", e));
+  return { id: null, error: r.error ?? "Couldn't send" };
 }
 
 /** A customer wrote to the store's own number: their conversation in this store's inbox. */
@@ -159,6 +163,7 @@ export async function markWebhookSeen(store: Store) {
 
 /** Once at start: each store's own WhatsApp number health (quality, limit, can it send), in the logs. */
 export async function logOwnHealth() {
+  await import("./wa-down.server").then((m) => m.logAlertReach()).catch((e) => console.error("[wa-down] reach", e));
   const list = await db.select({ id: stores.id, w: stores.waOwn }).from(stores).where(sql`${stores.waOwn}->>'connectedAt' is not null`);
   for (const s of list) {
     const token = unseal(s.w.token);

@@ -1,3 +1,4 @@
+import { noteWaDelivered, noteWaFailure } from "~/lib/wa-down.server";
 import type { ActionFunctionArgs, LoaderFunctionArgs } from "@remix-run/node";
 import { handleCartButton } from "~/lib/cart-whatsapp.server";
 import { handleWhatsappReply } from "~/lib/rto.server";
@@ -61,6 +62,9 @@ export async function action({ request, params }: ActionFunctionArgs) {
         const why = er ? `${er.code ?? ""} ${er.title ?? er.message ?? ""}${er.error_data?.details ? ` · ${er.error_data.details}` : ""}`.trim().slice(0, 300) : null;
         if (st.status === "failed") console.error(`[wa-own] failed to ${String(st.recipient_id ?? "").slice(-4).padStart(10, "•")}: ${why ?? "no reason given"}`);
         try { await updateStatus(st.id, st.status, why); } catch (err) { console.error("[wa-own] status:", err instanceof Error ? err.message : err); }
+        // Several failures in a row for the whole number (e.g. Meta balance over): tell the owner
+        const down = st.status === "failed" ? noteWaFailure(s.id, er?.code, why ?? "") : st.status === "delivered" || st.status === "read" ? noteWaDelivered(s.id, w.downAt, st.id) : null;
+        await down?.catch((err) => console.error("[wa-down]", err));
       }
       for (const msg of c.value?.messages ?? []) {
         const phone = normPhone(msg.from);

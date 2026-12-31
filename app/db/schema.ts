@@ -514,6 +514,8 @@ export type WaOwn = {
   displayPhone?: string; verifiedName?: string; quality?: string; connectedAt?: string; lastWebhookAt?: string;
   followupTemplate?: string; followupLang?: string;
   alerts?: WaAlertConfig;
+  /** Messages failing on this number: since when, last time the owner was told, Meta's code (see wa-down.server.ts) */
+  downAt?: string; downAlertAt?: string; downCode?: number;
 };
 
 export type WaVerifyStatus = "requested" | "submitted" | "approved" | "rejected" | "paused";
