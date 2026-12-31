@@ -244,6 +244,32 @@ async function openingStockDec21() {
   console.log(`[stock] owner ${s.ownerId}: opening stock ${item.name} / ${model.name} (models: ${models.map((m) => m.name).join(", ")}) → ${"ok" in r ? "added 256 @ ₹200 + 61 @ ₹120" : r.error}`);
 }
 
+/** used_move_id of an RTO piece that was back before the owner's own count: it is one of the counted pieces, not one more. */
+const COUNTED = -1;
+
+/** One-time (31 Dec 2026, told on chat): Zavli's CiberModa stock is 110 pieces at ₹200 today. From today a parcel picked up
+ *  takes one and an RTO delivered back adds one. RTO pieces already back before today are part of the 110. */
+async function zavliStockDec31() {
+  const NOTE = "Zavli stock, 31 Dec 2026 (told on chat)", OWNER = 2, DAY = "2026-12-31";
+  const [had] = await db.select({ id: stockPurchases.id }).from(stockPurchases).where(and(eq(stockPurchases.ownerId, OWNER), eq(stockPurchases.note, NOTE))).limit(1);
+  if (had) return;
+  const own = await db.select({ id: stores.id, name: stores.name }).from(stores).where(eq(stores.ownerId, OWNER));
+  if (!own.some((s) => /zavli/i.test(s.name))) return;
+  const items = await db.select().from(stockItems).where(and(eq(stockItems.ownerId, OWNER), sql`${stockItems.name} ilike '%ciber%'`)).orderBy(asc(stockItems.id));
+  const links = items.length ? await db.select().from(stockLinks).where(inArray(stockLinks.itemId, items.map((i) => i.id))) : [];
+  const item = items.find((i) => links.some((l) => l.itemId === i.id)) ?? items[0];
+  const [model] = item ? await db.select().from(stockModels).where(eq(stockModels.itemId, item.id)).orderBy(sql`${stockModels.name} !~* 't500'`, asc(stockModels.id)).limit(1) : [];
+  const before = item ? (await inHandByItem(OWNER)).get(item.id) ?? 0 : 0;
+  const lots = item ? await db.select({ qty: stockLots.qty, used: sql<number>`(select count(*) from stock_moves m where m.lot_id = ${stockLots.id})::int` }).from(stockLots).where(and(eq(stockLots.ownerId, OWNER), eq(stockLots.itemId, item.id))) : [];
+  const oldLeft = lots.reduce((a, l) => a + Math.max(0, l.qty - l.used), 0);
+  console.log(`[stock] Zavli: stores ${own.map((s) => `${s.id} ${s.name}`).join(", ")} · product ${item?.name ?? "none"} / ${model?.name ?? "no model"} · linked ${links.map((l) => `${l.storeId}:${l.catalogItemId}`).join(", ") || "nothing"} · in hand before ${before} (new stock left ${oldLeft})`);
+  if (!item || !model || !links.length || oldLeft > 0) { console.error("[stock] Zavli: opening stock not added, needs a look"); return; }
+  const old = await db.update(stockReturns).set({ usedMoveId: COUNTED }).where(and(eq(stockReturns.ownerId, OWNER), eq(stockReturns.itemId, item.id), isNull(stockReturns.usedMoveId),
+    inArray(stockReturns.condition, ["ok", "outer_damaged", "inner_damaged"]), lt(stockReturns.receivedAt, new Date(`${DAY}T00:00:00+05:30`)))).returning({ id: stockReturns.id });
+  const r = await addPurchase(OWNER, { receivedOn: DAY, courierPaise: 0, note: NOTE, lines: [{ itemId: item.id, modelId: model.id, qty: 110, unitPaise: 20000, state: "raw" }] }, "Growpefy");
+  console.log(`[stock] Zavli: ${"ok" in r ? "added 110 @ ₹200" : r.error} · ${old.length} older RTO piece(s) counted inside it · in hand now ${(await inHandByItem(OWNER)).get(item.id) ?? 0}`);
+}
+
 /** One-time (21 Dec 2026, told on chat): the packing bought on 16–17 Dec, as the owner gave it (incl. GST), with how many
  *  orders each lot covers. Fusion ₹13,532 · Zavli ₹6,747 (Zavli also had 100 printed boxes from before, so 400 boxes). */
 async function fixPackingDec17() {
@@ -290,6 +316,7 @@ export function startStockWatcher() {
   if (globalThis.__stockWatcher) return;
   setTimeout(() => { void fixPackingDec17().catch((e) => console.error("[stock] packing fix", e)); }, 25_000);
   setTimeout(() => { void openingStockDec21().catch((e) => console.error("[stock] opening stock", e)); }, 20_000);
+  setTimeout(() => { void zavliStockDec31().catch((e) => console.error("[stock] Zavli opening stock", e)); }, 30_000);
   const run = async () => {
     const owners = await db.selectDistinct({ id: stockItems.ownerId }).from(stockItems);
     for (const o of owners) {
@@ -343,8 +370,8 @@ export async function pendingReturns(ownerId: number) {
  * The stock manager can still change a piece to damaged / stolen in RTO check-in (recheck).
  */
 const AUTO_BY = "Auto: RTO delivered by courier";
-/** RTOs back before this day were already in the stock count the owner gave (Fusion: stock at home on 21 Dec) */
-const AUTO_FROM: Record<number, string> = { 20: "2026-12-21" };
+/** RTOs back before this day were already in the stock count the owner gave (Fusion: stock at home on 21 Dec; Zavli: 31 Dec) */
+const AUTO_FROM: Record<number, string> = { 20: "2026-12-21", 2: "2026-12-31" };
 
 export async function autoCheckInReturns(ownerId: number) {
   const fromDay = AUTO_FROM[ownerId];
@@ -377,6 +404,9 @@ export async function checkInReturns(ownerId: number, marks: { moveId: number; c
   const moves = await db.select().from(stockMoves).where(and(eq(stockMoves.ownerId, ownerId), inArray(stockMoves.id, marks.map((m) => m.moveId))));
   const pack = await packBook(ownerId);
   const day = istDay(new Date());
+  // Sent before any stock was entered: its cost wasn't known then, so it comes back at the cost of the oldest stock
+  const priced = moves.some((m) => m.productPaise == null) ? await db.select({ itemId: stockLots.itemId, modelId: stockLots.modelId, cost: sql<number>`${stockLots.unitPaise} + ${stockLots.courierEachPaise}` })
+    .from(stockLots).innerJoin(stockPurchases, eq(stockPurchases.id, stockLots.purchaseId)).where(eq(stockLots.ownerId, ownerId)).orderBy(asc(stockPurchases.receivedOn), asc(stockLots.id)) : [];
   let n = 0;
   for (const mk of marks) {
     const m = moves.find((x) => x.id === mk.moveId);
@@ -384,8 +414,9 @@ export async function checkInReturns(ownerId: number, marks: { moveId: number; c
     const style: PackStyle = m.packStyle ?? (mk.style === "panni" ? "panni" : "box"); // sent before stock began: the stock manager says how it was packed
     if (!conditionsFor(style).includes(mk.condition)) continue;
     const re = repackFor(style, mk.condition);
+    const known = m.productPaise == null ? priced.find((x) => x.itemId === m.itemId) : null;
     const res = await db.insert(stockReturns).values({
-      ownerId, moveId: m.id, orderId: m.orderId, storeId: m.storeId, itemId: m.itemId, modelId: m.modelId, productPaise: m.productPaise, packStyle: style,
+      ownerId, moveId: m.id, orderId: m.orderId, storeId: m.storeId, itemId: m.itemId, modelId: m.modelId ?? known?.modelId ?? null, productPaise: m.productPaise ?? known?.cost ?? null, packStyle: style,
       condition: mk.condition, repackStyle: re?.style ?? null, repackPaise: re ? pack.sum(re.keys, day) : 0, receivedBy: by,
     }).onConflictDoNothing().returning({ id: stockReturns.id });
     n += res.length;
@@ -722,7 +753,7 @@ export async function stockPage(ownerId: number) {
       return { order: o?.name ?? null, customer: [c.firstName, c.lastName].filter(Boolean).join(" ") || null, city: c.city ?? null, phone4: (c.phone ?? "").replace(/\D/g, "").slice(-4) || null, awb: o?.awb ?? null }; })(),
     id: r.id, orderId: r.orderId, item: items.find((i) => i.id === r.itemId)?.name ?? "?", model: r.modelId ? modelName.get(r.modelId) ?? null : null,
     style: r.packStyle, condition: r.condition, repackStyle: r.repackStyle, repackPaise: r.repackPaise, productPaise: r.productPaise,
-    at: r.receivedAt.toISOString(), by: r.receivedBy, used: r.usedMoveId != null,
+    at: r.receivedAt.toISOString(), by: r.receivedBy, used: r.usedMoveId != null, counted: r.usedMoveId === COUNTED,
   }));
 
   return {

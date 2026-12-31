@@ -245,7 +245,7 @@ function Recent({ d }: { d: D }) {
                 <td>{r.item}{r.model ? ` · ${r.model}` : ""}<span className="block text-ink-faint">{r.style === "panni" ? "Panni" : "Box"} · {inr(r.productPaise)}</span></td>
                 <td className={r.condition === "stolen" || r.condition === "product_damaged" ? "font-semibold text-[#b42318]" : ""}>{CONDITION_LABEL[r.condition]}</td>
                 <td>{r.repackStyle ? `${r.repackStyle === "panni" ? "Panni" : "Box"} · ${inr(r.repackPaise)}` : "—"}</td>
-                <td>{r.used ? "Sent again" : r.repackStyle ? "Ready" : "Lost"}</td>
+                <td>{r.counted ? "In opening count" : r.used ? "Sent again" : r.repackStyle ? "Ready" : "Lost"}</td>
                 <td className="text-right">
                   {!r.used && (
                     <Form method="post" className="inline-flex gap-1">
