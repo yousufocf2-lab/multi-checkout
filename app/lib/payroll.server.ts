@@ -441,28 +441,3 @@ export async function payMembers(ownerId: number) {
   return wai ? [...team, { id: -ownerId, name: "Wai" }] : team;
 }
 
-
-/** Server log only: does each store's ad spend of a month add up over its callers? (checked after the fix of 1 Jan 2027) */
-export async function auditAdShares(month: string) {
-  const mi = monthInfo(month), from = new Date(`${mi.since}T00:00:00+05:30`), to = endOfDay(mi.until);
-  const people = await db.select().from(teamMembers).where(and(eq(teamMembers.scope, "owner"), eq(teamMembers.active, true), eq(teamMembers.kind, "staff")));
-  for (const s of await db.select().from(stores).where(eq(stores.active, true))) {
-    const shares = [...(await sharesByDay(s.id, from, to)).values()].reduce((a, n) => a + n, 0);
-    if (!shares) continue;
-    const spend = s.metaAdAccountId ? await fetchSpend(s, { since: mi.since, until: mi.until }, "day").catch(() => null) : null;
-    const by = await db.select({ who: sql<string>`coalesce(nullif(trim(${orders.callBy}), ''), '-')`, n: sql<number>`count(*)::int`, other: sql<number>`count(*) filter (where ${orders.assignedTo} is not null and ${orders.callBy} is distinct from (select t.name from team_members t where t.id = ${orders.assignedTo}))::int` })
-      .from(orders).where(and(eq(orders.storeId, s.id), eq(orders.callStatus, "confirmed"), gte(orders.callAt, from), lt(orders.callAt, to))).groupBy(sql`1`);
-    console.log(`[ads-audit] ${month} store ${s.id} ${s.name}: ads ₹${Math.round((spend?.spend ?? 0) * (1 + adsGstPct(s) / 100))} incl. GST${spend?.error ? " (error)" : ""} · shared by ${shares} orders · confirmed ${by.map((b) => `${b.who} ${b.n}${b.other ? ` (${b.other} assigned to someone else)` : ""}`).join(", ") || "none"}`);
-  }
-  const owners = [...new Set(people.map((m) => m.ownerId).filter((x): x is number => x != null))];
-  const wais = (await Promise.all(owners.map(async (o) => ((await payMembers(o)).some((m) => m.id < 0) ? { id: -o, name: "Wai", ownerId: o, perms: [] as string[] } : null)))).filter((x) => x != null);
-  const snaps = await db.select({ m: paySnapshots.memberId, k: paySnapshots.kind, p: paySnapshots.paise }).from(paySnapshots).where(eq(paySnapshots.month, month));
-  if (snaps.length) console.log(`[ads-audit] ${month} locked payouts: ${snaps.map((x) => `member ${x.m} ${x.k} ${inr(x.p)}`).join(", ")}`);
-  const { paidClaims } = await import("./lost-claims.server");
-  for (const s of await db.select({ id: stores.id }).from(stores).where(eq(stores.active, true))) for (const c of await paidClaims(s.id)) console.log(`[ads-audit] paid claim store ${s.id} order ${c.orderId} ${c.kind} on ${c.on} value ${c.value} ship ${c.ship} created ${istDay(c.created)}`);
-  for (const m of [...people, ...wais]) {
-    const b = await memberBatch(m.id, month, new Date(), false, undefined, "owner").catch((e) => { console.error("[ads-audit]", m.id, e); return null; });
-    if (b?.orders.length) console.log(`[ads-audit] ${month} member ${m.id} ${m.name} (owner ${m.ownerId}, ${m.perms.join("+")})${b.allOrders ? " all orders" : ""}: ${b.stores.map((x) => `${x.name} ${x.shipped} orders, ads ${inr(x.totals.ads)}`).join("; ")} · growpefy ${inr(b.totals.growpefy)} · profit ${inr(b.totals.profit)} · incentive ${inr(b.incentive)} [${b.parts.map((p) => `${p.label}: ads ${inr(p.totals.ads)}, profit ${inr(p.totals.profit)}, incentive ${inr(p.incentive)}`).join(" | ")}]`);
-    else console.log(`[ads-audit] ${month} member ${m.id} ${m.name} (owner ${m.ownerId}, ${m.perms.join("+")}): nothing`);
-  }
-}

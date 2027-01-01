@@ -320,7 +320,6 @@ export function startStockWatcher() {
   if (globalThis.__stockWatcher) return;
   setTimeout(() => { void fixPackingDec17().catch((e) => console.error("[stock] packing fix", e)); }, 25_000);
   setTimeout(() => { void openingStockDec21().catch((e) => console.error("[stock] opening stock", e)); }, 20_000);
-  setTimeout(() => { void import("./payroll.server").then(async (m) => { await m.auditAdShares("2026-11"); await m.auditAdShares("2026-12"); }).catch((e) => console.error("[ads-audit]", e)); }, 60_000);
   setTimeout(() => { void linkServedProducts().catch((e) => console.error("[stock] served products", e)); }, 45_000);
   setTimeout(() => { void zavliStockDec31().catch((e) => console.error("[stock] Zavli opening stock", e)); }, 30_000);
   const run = async () => {
