@@ -14,11 +14,11 @@ export async function loader({ request }: LoaderFunctionArgs) {
   const viewer = await requireViewer(request);
   const sp = new URL(request.url).searchParams;
   const { memberId, members } = await payAccess(viewer, Number(sp.get("member")) || null, Number(sp.get("owner")) || null);
-  const ov = await payOverview(memberId);
+  const ov = await payOverview(memberId, Boolean(members));
   if (!ov) throw new Response("Not found", { status: 404 });
   const month = /^\d{4}-\d{2}$/.test(sp.get("month") ?? "") ? sp.get("month")! : ov.batches[0].month.month;
   const known = ov.batches.find((b) => b.month.month === month);
-  const batch = known ?? (await memberBatch(memberId, month));
+  const batch = known ?? (await memberBatch(memberId, month, new Date(), false, undefined, Boolean(members)));
   if (!batch) throw new Response("Not found", { status: 404 });
   const months = Array.from({ length: 6 }, (_, i) => { const d = new Date(`${ov.today.slice(0, 7)}-15T00:00:00Z`); d.setUTCMonth(d.getUTCMonth() - i); return d.toISOString().slice(0, 7); });
   return json({ ov, batch, members, memberId, month, months: months.map((m) => ({ m, label: monthInfo(m).label })), locked: ov.locked[month] ?? null });
@@ -36,10 +36,10 @@ export default function MyPay() {
   const t = b.totals;
   const costLines: [string, number, string][] = [
     ["Product cost", t.product, "purchase cost of delivered orders"],
-    ["Ads", t.ads, b.allOrders ? "the month's whole ad spend" : "that day's ad spend ÷ orders that day"],
+    ["Ads", t.ads, b.allOrders ? "the month's whole ad spend" : b.wholeAds ? "each batch's whole ad spend ÷ all orders confirmed in it" : "that day's ad spend ÷ orders that day"],
     ["Shipping", t.shipping, "courier charges, RTO both ways"],
     ["Packing", t.packing, "boxes and labels"],
-    ["OTP, WhatsApp, Wai, server", t.growpefy, b.allOrders ? "the month's Growpefy costs" : "the month's Growpefy costs ÷ orders"],
+    ["OTP, WhatsApp, Wai, server", t.growpefy, b.allOrders ? "the month's Growpefy costs" : b.wholeAds ? "the month's Growpefy costs ÷ all confirmed orders" : "the month's Growpefy costs ÷ orders"],
     b.allOrders ? ["Team pay", t.salary, `the team's salaries and the others' incentives for ${b.month.label}. ${b.member.name}'s own incentive is not in it (it comes from this profit)`] : ["Salary", t.salary, `${b.member.name}'s salary for ${b.month.label}`],
   ];
   const tiles: [string, number, string][] = b.allOrders

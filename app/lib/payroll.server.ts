@@ -54,6 +54,20 @@ export function batchesOf(month: string): BatchPart[] {
     no: i + 1, since: `${month}-${String(a).padStart(2, "0")}`, until: `${month}-${String(b).padStart(2, "0")}`, label: `${a}–${b} ${mon}`,
   }));
 }
+/**
+ * From December 2026 the store's whole ad spend and Growpefy costs are borne by the orders that were confirmed (or
+ * shipped without a call): each batch's spend ÷ those orders, so the callers' shares add up to the store's real spend.
+ * Before, a day's spend was divided by every order placed, and the share of cancelled and never-confirmed orders was
+ * in nobody's batch. Earlier months keep that sum (they are paid).
+ */
+async function sharesByDay(storeId: number, from: Date, to: Date) {
+  const sent = sql`(${orders.awb} is not null and ${orders.shippedAt} is not null and coalesce(${orders.shipStatus}, '') <> 'cancelled')`;
+  const at = sql`case when ${orders.callStatus} = 'confirmed' and ${orders.callAt} is not null then ${orders.callAt} when ${sent} then ${orders.shippedAt} end`;
+  const a = from.toISOString(), b = to.toISOString();
+  const rows = await db.select({ day: sql<string>`to_char((${at}) at time zone 'Asia/Kolkata', 'YYYY-MM-DD')`, n: sql<number>`count(*)::int` }).from(orders)
+    .where(and(eq(orders.storeId, storeId), sql`(${at}) >= ${a}::timestamptz`, sql`(${at}) < ${b}::timestamptz`)).groupBy(sql`1`);
+  return new Map(rows.map((r) => [r.day, r.n]));
+}
 const daysBetween = (a: string, b: string) => Math.round((Date.parse(`${b}T00:00:00Z`) - Date.parse(`${a}T00:00:00Z`)) / 86400_000) + 1;
 const endOfDay = (day: string) => new Date(`${addDays(day, 1)}T00:00:00+05:30`);
 const prevMonth = (month: string) => { const [y, m] = month.split("-").map(Number); return m === 1 ? `${y - 1}-12` : `${y}-${String(m - 1).padStart(2, "0")}`; };
@@ -75,7 +89,8 @@ async function storeBatch(store: Store, member: { id: number; name: string }, mo
   const from = new Date(`${mi.since}T00:00:00+05:30`), to = endOfDay(mi.until);
   const name = member.name.trim().toLowerCase();
   const mine = or(eq(orders.assignedTo, member.id), sql`lower(trim(coalesce(${orders.callBy}, ''))) = ${name}`);
-  const [rows, book2, spend, placed, gp] = await Promise.all([
+  const whole = month >= BATCHES_FROM;
+  const [rows, book2, spend, placed, gp, shares] = await Promise.all([
     db.select({
       id: orders.id, name: orders.shopifyOrderName, items: orders.items, total: orders.total, method: orders.paymentMethod, paid: orders.amountPaid,
       ship: orders.shipStatus, shipAt: orders.shipStatusAt, deliveredAt: orders.deliveredAt, shipCost: orders.shipCostPaise, rtoCost: orders.rtoCostPaise,
@@ -88,11 +103,19 @@ async function storeBatch(store: Store, member: { id: number; name: string }, mo
       .where(and(eq(orders.storeId, store.id), gte(orders.createdAt, new Date(from.getTime() - 3 * 86400_000)), lt(orders.createdAt, to), inArray(orders.status, ["paid", "cod_placed", "cancelled"])))
       .groupBy(sql`1`),
     growpefyCosts(store, from, to, mi.days).catch(() => ({ total: 0 })),
+    whole ? sharesByDay(store.id, from, to) : Promise.resolve(new Map<string, number>()),
   ]);
   const cost = book2.own;
   const perDay = new Map(placed.map((p) => [p.day, p.n]));
   const fee = await (await import("./served.server")).shipFeeOf(store.id); // served store: fee per shipment (again on RTO)
-  const monthOrders = placed.filter((p) => p.day >= mi.since && p.day <= mi.until).reduce((a, p) => a + p.n, 0);
+  const monthOrders = whole ? [...shares.values()].reduce((a, n) => a + n, 0) : placed.filter((p) => p.day >= mi.since && p.day <= mi.until).reduce((a, p) => a + p.n, 0);
+  // Ads of each batch ÷ the orders confirmed in it (by anyone on the store)
+  const adsOfBatch = batchesOf(month).map((p) => {
+    const inIt = (d: string) => d >= p.since && d <= p.until;
+    const spent = Object.entries(spend?.series ?? {}).filter(([d]) => inIt(d)).reduce((a, [, v]) => a + v, 0) * 100 * (1 + adsGstPct(store) / 100);
+    const n = [...shares].filter(([d]) => inIt(d)).reduce((a, [, x]) => a + x, 0);
+    return { inIt, each: n ? spent / n : 0 };
+  });
   const gpEach = monthOrders ? gp.total / monthOrders : 0;
   const sets = packSets(store);
   const list: BatchOrder[] = rows.map((o) => {
@@ -100,7 +123,7 @@ async function storeBatch(store: Store, member: { id: number; name: string }, mo
     const rto = RTO.has(o.ship ?? "") && Boolean(!o.shipAt || o.shipAt < asOf);
     const shipped = Boolean(o.awb && o.shippedAt && o.shippedAt < asOf && o.ship !== "cancelled");
     const day = istDay(o.created);
-    const ads = spend?.series?.[day] ? Math.round((spend.series[day] * 100 * (1 + adsGstPct(store) / 100)) / Math.max(1, perDay.get(day) ?? 1)) : 0;
+    const ads = whole ? Math.round(adsOfBatch.find((x) => x.inIt(istDay(o.callAt!)))?.each ?? 0) : spend?.series?.[day] ? Math.round((spend.series[day] * 100 * (1 + adsGstPct(store) / 100)) / Math.max(1, perDay.get(day) ?? 1)) : 0;
     const pc = delivered ? book2.price(o.items, day).paise : 0;
     const shipping = !shipped ? 0 : rto ? (o.rtoCost ?? o.shipCost ?? 0) + 2 * fee : (o.shipCost ?? 0) + fee;
     let packing = 0;
@@ -221,7 +244,7 @@ function incentiveOf(b: StoreBatch, cost?: Awaited<ReturnType<typeof productCost
  * Everything about one member's month, batch by batch, as of a moment.
  * only: just one store and the batches touching these days (the P&L page needs no more).
  */
-export async function memberBatch(memberId: number, month: string, asOf = new Date(), inner = false, only?: { storeId: number; since: string; until: string }) {
+export async function memberBatch(memberId: number, month: string, asOf = new Date(), inner = false, only?: { storeId: number; since: string; until: string }, storeView = false) {
   const [m] = await db.select().from(teamMembers).where(eq(teamMembers.id, memberId)).limit(1);
   if (!m || !m.ownerId) return null;
   const mi = monthInfo(month);
@@ -249,6 +272,12 @@ export async function memberBatch(memberId: number, month: string, asOf = new Da
       return out;
     }
     const whole = await storeBatch(s, { id: m.id, name: m.name }, month, asOf, rs, book, sh);
+    // A delivery manager without an incentive rule yet: the owner sees the store's whole P&L on them, like one with a rule
+    if (storeView && !rs.length && !rateOf && m.perms.includes("ofd_calls") && (!m.perms.includes("confirm") || !whole.orders.length)) {
+      const out: StoreBatch[] = [];
+      for (const p of parts) out.push(await storeBatchFromPnl(s, { id: m.id, name: m.name }, p, [], inner));
+      return out;
+    }
     const rate = rateOf ? await rateOf() : 0;
     return parts.map((p) => {
       const b = partOf({ ...whole, rules: rulesFor(rs, p) }, p, own(p, sh));
@@ -298,6 +327,7 @@ export async function memberBatch(memberId: number, month: string, asOf = new Da
     member: { id: m.id, name: m.name }, month: mi, asOf: asOf.toISOString(), salary, unpaidLeave, totals: { ...t, salary: salaryCost, costs, profit: t.revenue - costs },
     counts: countsOf(all),
     incentive: lines.reduce((a, l) => a + l.paise, 0), lines, hasRules: rules.length > 0, orders: all,
+    wholeAds: month >= BATCHES_FROM,
     allOrders, // counts every order of the store (delivery manager), not only theirs: the batch is the store's P&L
     // Each batch of the month on its own (empty before December 2026: the month was one batch)
     parts: parts.filter((p) => p.no).map((p) => {
@@ -364,7 +394,7 @@ async function locked(memberId: number, month: string, kind: "main" | "carry", d
  * What a member earns and when: this month so far, next salary (10th), next incentive (25th) with carry forward from
  * the month before, and the last few months' statements.
  */
-export async function payOverview(memberId: number) {
+export async function payOverview(memberId: number, storeView = false) {
   const today = istDay(new Date());
   const cur = monthOf(today), last = prevMonth(cur), before = prevMonth(last);
   const [m] = await db.select().from(teamMembers).where(eq(teamMembers.id, memberId)).limit(1);
@@ -372,7 +402,7 @@ export async function payOverview(memberId: number) {
   const book = await salaryBook(m.ownerId);
   const ci = monthInfo(cur);
   const salaryToDate = salaryFor(book, memberId, ci.since, today);
-  const [now, prev] = await Promise.all([memberBatch(memberId, cur), memberBatch(memberId, last)]);
+  const [now, prev] = await Promise.all([memberBatch(memberId, cur, new Date(), false, undefined, storeView), memberBatch(memberId, last, new Date(), false, undefined, storeView)]);
   if (!now || !prev) return null;
   const li = monthInfo(last), bi = monthInfo(before);
   // Last month's batch: before its 25th it's live; after, it's locked and the rest carries to the next 25th
@@ -406,3 +436,22 @@ export async function payMembers(ownerId: number) {
     .where(and(eq(teamMembers.scope, "owner"), eq(teamMembers.ownerId, ownerId), eq(teamMembers.kind, "staff"), eq(teamMembers.active, true))).orderBy(asc(teamMembers.name));
 }
 
+
+/** Server log only: does each store's ad spend of a month add up over its callers? (checked after the fix of 1 Jan 2027) */
+export async function auditAdShares(month: string) {
+  const mi = monthInfo(month), from = new Date(`${mi.since}T00:00:00+05:30`), to = endOfDay(mi.until);
+  const people = await db.select().from(teamMembers).where(and(eq(teamMembers.scope, "owner"), eq(teamMembers.active, true), eq(teamMembers.kind, "staff")));
+  for (const s of await db.select().from(stores).where(eq(stores.active, true))) {
+    const shares = [...(await sharesByDay(s.id, from, to)).values()].reduce((a, n) => a + n, 0);
+    if (!shares) continue;
+    const spend = s.metaAdAccountId ? await fetchSpend(s, { since: mi.since, until: mi.until }, "day").catch(() => null) : null;
+    const by = await db.select({ who: sql<string>`coalesce(nullif(trim(${orders.callBy}), ''), '-')`, n: sql<number>`count(*)::int`, other: sql<number>`count(*) filter (where ${orders.assignedTo} is not null and ${orders.callBy} is distinct from (select t.name from team_members t where t.id = ${orders.assignedTo}))::int` })
+      .from(orders).where(and(eq(orders.storeId, s.id), eq(orders.callStatus, "confirmed"), gte(orders.callAt, from), lt(orders.callAt, to))).groupBy(sql`1`);
+    console.log(`[ads-audit] ${month} store ${s.id} ${s.name}: ads ₹${Math.round((spend?.spend ?? 0) * (1 + adsGstPct(s) / 100))} incl. GST${spend?.error ? " (error)" : ""} · shared by ${shares} orders · confirmed ${by.map((b) => `${b.who} ${b.n}${b.other ? ` (${b.other} assigned to someone else)` : ""}`).join(", ") || "none"}`);
+  }
+  for (const m of people) {
+    const b = await memberBatch(m.id, month, new Date(), false, undefined, true).catch((e) => { console.error("[ads-audit]", m.id, e); return null; });
+    if (b?.orders.length) console.log(`[ads-audit] ${month} member ${m.id} ${m.name} (owner ${m.ownerId}, ${m.perms.join("+")})${b.allOrders ? " all orders" : ""}: ${b.stores.map((x) => `${x.name} ${x.shipped} orders, ads ${inr(x.totals.ads)}`).join("; ")} · growpefy ${inr(b.totals.growpefy)} · profit ${inr(b.totals.profit)} · incentive ${inr(b.incentive)} [${b.parts.map((p) => `${p.label}: ads ${inr(p.totals.ads)}, profit ${inr(p.totals.profit)}, incentive ${inr(p.incentive)}`).join(" | ")}]`);
+    else console.log(`[ads-audit] ${month} member ${m.id} ${m.name} (owner ${m.ownerId}, ${m.perms.join("+")}): nothing`);
+  }
+}

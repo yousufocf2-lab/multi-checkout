@@ -10,9 +10,9 @@ const rs = (p: number) => (p / 100).toFixed(2);
 export async function loader({ request }: LoaderFunctionArgs) {
   const viewer = await requireViewer(request);
   const sp = new URL(request.url).searchParams;
-  const { memberId } = await payAccess(viewer, Number(sp.get("member")) || null, Number(sp.get("owner")) || null);
+  const { memberId, members } = await payAccess(viewer, Number(sp.get("member")) || null, Number(sp.get("owner")) || null);
   const month = /^\d{4}-\d{2}$/.test(sp.get("month") ?? "") ? sp.get("month")! : new Date().toISOString().slice(0, 7);
-  const b = await memberBatch(memberId, month);
+  const b = await memberBatch(memberId, month, new Date(), false, undefined, Boolean(members));
   if (!b) throw new Response("Not found", { status: 404 });
   const t = b.totals;
   const rows: unknown[][] = [
