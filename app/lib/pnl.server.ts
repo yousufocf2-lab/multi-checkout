@@ -5,7 +5,7 @@
 //   Product  – purchase cost on the order's date, for delivered orders (RTO stock comes back)
 //   Salaries – each member's salary on each day of the range (from their salary history) + incentives earned
 //   Revenue  – delivered orders only (RTO / in-transit earn nothing yet)
-import { claimsReceived } from "./lost-claims.server";
+import { claimsReceived, paidClaims } from "./lost-claims.server";
 import { expensesIn } from "./expenses.server";
 import { codPayoutDay } from "./cod-payout";
 import { and, eq, gte, inArray, isNotNull, lt, sql } from "drizzle-orm";
@@ -214,6 +214,10 @@ export async function pnl(store: Store, range: Range, opts: { all?: boolean; exc
   const stock = await stockCostsFor(store.id, stockOwner, shipped.map((o) => o.id), from, to).catch((e) => { console.error("[pnl] stock", e); return null; });
   // Money the courier paid back for lost / stolen parcels, on the day it came
   const claims = await claimsReceived(store.id, from, to).catch(() => ({ paise: 0, count: 0 }));
+  // A parcel the courier has paid for: its piece's cost is counted on the day the money came (not when it was shipped or
+  // checked in), so the claim never looks like pure profit
+  const paid = await paidClaims(store.id).catch((e) => { console.error("[pnl] paid claims", e); return []; });
+  const paidIds = new Set(paid.map((c) => c.orderId));
   // The store's own other expenses (rent, electricity …) on their days
   const other = await expensesIn(store.id, range.since, range.until).catch(() => ({ total: 0, count: 0, byCategory: [] as { category: string; paise: number; count: number }[] }));
   // Parcels the courier lost on the way: the product never comes back, so its cost counts like a delivered one
@@ -230,7 +234,7 @@ export async function pnl(store: Store, range: Range, opts: { all?: boolean; exc
   const list = shipped.map((o) => {
     const isRto = RTO.has(o.ship ?? "");
     const isDel = o.ship === "delivered";
-    const isLost = !isDel && !isRto && lostIds.has(o.id);
+    const isLost = !isDel && !isRto && lostIds.has(o.id) && !paidIds.has(o.id);
     const value = isDel ? (o.method === "prepaid" ? (o.amountPaid ?? o.total) : o.total) : 0; // COD: cash at the door + any advance paid online
     const base = isRto ? o.rtoCost : o.shipCost;
     // Served store: the fee on the shipment, and again on the way back for an RTO
@@ -254,7 +258,23 @@ export async function pnl(store: Store, range: Range, opts: { all?: boolean; exc
       at: o.shippedAt?.toISOString() ?? null,
     };
   }).sort((a, b) => (b.at ?? "").localeCompare(a.at ?? ""));
-  const stockLoss = stock?.loss ?? 0;
+  // Stolen / damaged RTO pieces of these days; one with no cost in the stock book costs what the product costs
+  const losses = (stock?.losses ?? []).filter((l) => !(l.condition === "stolen" && paidIds.has(l.orderId)));
+  const unpriced = losses.filter((l) => l.paise == null).map((l) => l.orderId);
+  const lossOrders = unpriced.length ? new Map((await db.select({ id: orders.id, items: orders.items, created: orders.createdAt }).from(orders).where(inArray(orders.id, unpriced))).map((o) => [o.id, o])) : new Map();
+  const pieceCost = (items: (typeof orders.$inferSelect)["items"], created: Date) => costs2.price(items, istDay(created)).paise;
+  let stockLoss = losses.reduce((a, l) => {
+    if (l.paise != null) return a + l.paise;
+    const o = lossOrders.get(l.orderId); // one row is one piece
+    return a + (o ? Math.round(pieceCost(o.items, o.created) / Math.max(1, o.items.reduce((x: number, i: { free?: boolean; quantity: number }) => x + (i.free ? 0 : i.quantity), 0))) : 0);
+  }, 0);
+  let lossPieces = losses.length;
+  for (const c of paid) {
+    if (!c.on || c.on < range.since || c.on > range.until || c.ship === "delivered") continue; // delivered: already in the product cost
+    const v = c.value || pieceCost(c.items, c.created);
+    if (!v) noCost++;
+    if (c.kind === "lost") { lostCount++; lostProduct += v; productPaise += v; } else { lossPieces++; stockLoss += v; }
+  }
   productPaise += stockLoss;
   const costs = adsPaise + shipping + pack.total + salaryPaise + servedPaise + incentivePaise + productPaise + gp.total + other.total;
   // The serving team shows as one team-pay line (salaries: what this store pays for team work)
@@ -265,8 +285,8 @@ export async function pnl(store: Store, range: Range, opts: { all?: boolean; exc
     revenue, ads: adsPaise, shipping, rtoLoss, growpefy: gp, packing: pack.total, salaries: salaryPaise + servedPaise, incentives: incentivePaise, product: productPaise, profit: revenue + claims.paise - costs, teamPay,
     claims: claims.paise, claimsCount: claims.count,
     other: other.total, otherCount: other.count, otherBy: other.byCategory,
-    stockLoss, stockLossPieces: stock?.lossPieces ?? 0,
-    productSplit: { delivered: { count: delivered, paise: deliveredProduct }, lost: { count: lostCount, paise: lostProduct }, stolen: { count: stock?.lossPieces ?? 0, paise: stockLoss } },
+    stockLoss, stockLossPieces: lossPieces,
+    productSplit: { delivered: { count: delivered, paise: deliveredProduct }, lost: { count: lostCount, paise: lostProduct }, stolen: { count: lossPieces, paise: stockLoss } },
     perShipped: { ads: Math.round(adsEach), salary: Math.round(salaryEach), packing: Math.round(packEach), shipping: n ? Math.round(shipping / n) : 0 },
     pack: { ...pack, sets },
     adsError: store.metaAdAccountId ? spend?.error ?? null : "Connect Meta ads to include ad spend.", adsGst,

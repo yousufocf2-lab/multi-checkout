@@ -8,6 +8,7 @@ export async function payAccess(viewer: Viewer, wanted: number | null, ownerPara
   let ownerId: number;
   if (viewer.role === "admin" && !viewer.staff) {
     let o = ownerParam ?? null;
+    if (!o && wanted && wanted < 0) o = -wanted; // Wai
     if (!o && wanted) o = (await db.select({ o: teamMembers.ownerId }).from(teamMembers).where(eq(teamMembers.id, wanted)).limit(1))[0]?.o ?? null;
     if (!o) throw new Response("Pick an owner (?owner=)", { status: 404 });
     ownerId = o;

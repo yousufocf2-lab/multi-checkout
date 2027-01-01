@@ -55,10 +55,9 @@ export function batchesOf(month: string): BatchPart[] {
   }));
 }
 /**
- * From December 2026 the store's whole ad spend and Growpefy costs are borne by the orders that were confirmed (or
- * shipped without a call): each batch's spend ÷ those orders, so the callers' shares add up to the store's real spend.
- * Before, a day's spend was divided by every order placed, and the share of cancelled and never-confirmed orders was
- * in nobody's batch. Earlier months keep that sum (they are paid).
+ * The store's whole ad spend and Growpefy costs are borne by the orders that were confirmed (or shipped without a
+ * call): each batch's spend ÷ those orders, so everyone's shares add up to the store's real spend. Every month and
+ * store alike. Payouts already locked stay as they were paid.
  */
 async function sharesByDay(storeId: number, from: Date, to: Date) {
   const sent = sql`(${orders.awb} is not null and ${orders.shippedAt} is not null and coalesce(${orders.shipStatus}, '') <> 'cancelled')`;
@@ -89,26 +88,20 @@ async function storeBatch(store: Store, member: { id: number; name: string }, mo
   const from = new Date(`${mi.since}T00:00:00+05:30`), to = endOfDay(mi.until);
   const name = member.name.trim().toLowerCase();
   const mine = or(eq(orders.assignedTo, member.id), sql`lower(trim(coalesce(${orders.callBy}, ''))) = ${name}`);
-  const whole = month >= BATCHES_FROM;
-  const [rows, book2, spend, placed, gp, shares] = await Promise.all([
+  const [rows, book2, spend, gp, shares] = await Promise.all([
     db.select({
       id: orders.id, name: orders.shopifyOrderName, items: orders.items, total: orders.total, method: orders.paymentMethod, paid: orders.amountPaid,
       ship: orders.shipStatus, shipAt: orders.shipStatusAt, deliveredAt: orders.deliveredAt, shipCost: orders.shipCostPaise, rtoCost: orders.rtoCostPaise,
       awb: orders.awb, shippedAt: orders.shippedAt, created: orders.createdAt, callAt: orders.callAt, customer: orders.customer, status: orders.status,
     }).from(orders).where(and(eq(orders.storeId, store.id), eq(orders.callStatus, "confirmed"), gte(orders.callAt, from), lt(orders.callAt, to), mine)).orderBy(asc(orders.callAt)).limit(5000),
     import("./served.server").then((m) => m.costBookFor(store.id)), // a served store: at its host's cost
-    store.metaAdAccountId ? fetchSpend(store, { since: addDays(mi.since, -3), until: mi.until }, "day").catch(() => null) : Promise.resolve(null),
-    // Orders placed each day (ads are shared by these)
-    db.select({ day: sql<string>`to_char(${orders.createdAt} at time zone 'Asia/Kolkata', 'YYYY-MM-DD')`, n: sql<number>`count(*)::int` }).from(orders)
-      .where(and(eq(orders.storeId, store.id), gte(orders.createdAt, new Date(from.getTime() - 3 * 86400_000)), lt(orders.createdAt, to), inArray(orders.status, ["paid", "cod_placed", "cancelled"])))
-      .groupBy(sql`1`),
+    store.metaAdAccountId ? fetchSpend(store, { since: mi.since, until: mi.until }, "day").catch(() => null) : Promise.resolve(null),
     growpefyCosts(store, from, to, mi.days).catch(() => ({ total: 0 })),
-    whole ? sharesByDay(store.id, from, to) : Promise.resolve(new Map<string, number>()),
+    sharesByDay(store.id, from, to),
   ]);
   const cost = book2.own;
-  const perDay = new Map(placed.map((p) => [p.day, p.n]));
   const fee = await (await import("./served.server")).shipFeeOf(store.id); // served store: fee per shipment (again on RTO)
-  const monthOrders = whole ? [...shares.values()].reduce((a, n) => a + n, 0) : placed.filter((p) => p.day >= mi.since && p.day <= mi.until).reduce((a, p) => a + p.n, 0);
+  const monthOrders = [...shares.values()].reduce((a, n) => a + n, 0);
   // Ads of each batch ÷ the orders confirmed in it (by anyone on the store)
   const adsOfBatch = batchesOf(month).map((p) => {
     const inIt = (d: string) => d >= p.since && d <= p.until;
@@ -123,7 +116,7 @@ async function storeBatch(store: Store, member: { id: number; name: string }, mo
     const rto = RTO.has(o.ship ?? "") && Boolean(!o.shipAt || o.shipAt < asOf);
     const shipped = Boolean(o.awb && o.shippedAt && o.shippedAt < asOf && o.ship !== "cancelled");
     const day = istDay(o.created);
-    const ads = whole ? Math.round(adsOfBatch.find((x) => x.inIt(istDay(o.callAt!)))?.each ?? 0) : spend?.series?.[day] ? Math.round((spend.series[day] * 100 * (1 + adsGstPct(store) / 100)) / Math.max(1, perDay.get(day) ?? 1)) : 0;
+    const ads = Math.round(adsOfBatch.find((x) => x.inIt(istDay(o.callAt!)))?.each ?? 0);
     const pc = delivered ? book2.price(o.items, day).paise : 0;
     const shipping = !shipped ? 0 : rto ? (o.rtoCost ?? o.shipCost ?? 0) + 2 * fee : (o.shipCost ?? 0) + fee;
     let packing = 0;
@@ -244,8 +237,16 @@ function incentiveOf(b: StoreBatch, cost?: Awaited<ReturnType<typeof productCost
  * Everything about one member's month, batch by batch, as of a moment.
  * only: just one store and the batches touching these days (the P&L page needs no more).
  */
-export async function memberBatch(memberId: number, month: string, asOf = new Date(), inner = false, only?: { storeId: number; since: string; until: string }, storeView = false) {
-  const [m] = await db.select().from(teamMembers).where(eq(teamMembers.id, memberId)).limit(1);
+/** Who looks: the owner (or super admin), the member themselves, or the system (rules only). */
+export type PayView = "owner" | "self" | null;
+/** Wai as a team member on My pay (no salary, no incentive): id = −owner id. */
+type Payee = Pick<typeof teamMembers.$inferSelect, "id" | "ownerId" | "name" | "storeIds" | "perms">;
+async function payee(memberId: number): Promise<Payee | null> {
+  if (memberId < 0) return { id: memberId, ownerId: -memberId, name: "Wai", storeIds: null, perms: ["confirm"] };
+  return (await db.select().from(teamMembers).where(eq(teamMembers.id, memberId)).limit(1))[0] ?? null;
+}
+export async function memberBatch(memberId: number, month: string, asOf = new Date(), inner = false, only?: { storeId: number; since: string; until: string }, view: PayView = null) {
+  const m = await payee(memberId);
   if (!m || !m.ownerId) return null;
   const mi = monthInfo(month);
   const [book, owned] = await Promise.all([
@@ -272,8 +273,8 @@ export async function memberBatch(memberId: number, month: string, asOf = new Da
       return out;
     }
     const whole = await storeBatch(s, { id: m.id, name: m.name }, month, asOf, rs, book, sh);
-    // A delivery manager or administrator (not a caller, CA or stock login) without an incentive rule yet: the owner sees the store's whole P&L on them, like one with a rule
-    if (storeView && !rs.length && !rateOf && (m.perms.includes("ofd_calls") || m.perms.includes("orders")) && !m.perms.includes("confirm") && !whole.orders.length) {
+    // A delivery manager or administrator (not a caller, CA or stock login) without an incentive rule yet: the owner sees the store's whole P&L on them, like one with a rule. On their own page only an administrator (who may open the P&L anyway) sees it
+    if ((view === "owner" ? m.perms.includes("ofd_calls") || m.perms.includes("orders") : view === "self" && m.perms.includes("team")) && !rs.length && !rateOf && !m.perms.includes("confirm") && !whole.orders.length) {
       const out: StoreBatch[] = [];
       for (const p of parts) out.push(await storeBatchFromPnl(s, { id: m.id, name: m.name }, p, [], inner));
       return out;
@@ -327,7 +328,6 @@ export async function memberBatch(memberId: number, month: string, asOf = new Da
     member: { id: m.id, name: m.name }, month: mi, asOf: asOf.toISOString(), salary, unpaidLeave, totals: { ...t, salary: salaryCost, costs, profit: t.revenue - costs },
     counts: countsOf(all),
     incentive: lines.reduce((a, l) => a + l.paise, 0), lines, hasRules: rules.length > 0, orders: all,
-    wholeAds: month >= BATCHES_FROM,
     allOrders, // counts every order of the store (delivery manager), not only theirs: the batch is the store's P&L
     // Each batch of the month on its own (empty before December 2026: the month was one batch)
     parts: parts.filter((p) => p.no).map((p) => {
@@ -378,6 +378,7 @@ export async function batchIncentiveForRange(store: Store, memberId: number, sin
 
 /** The locked amount of a payout; locks it the first time it's asked for after the payout day. */
 async function locked(memberId: number, month: string, kind: "main" | "carry", day: string) {
+  if (memberId < 0) return 0; // Wai: never paid
   const [s] = await db.select().from(paySnapshots).where(and(eq(paySnapshots.memberId, memberId), eq(paySnapshots.month, month), eq(paySnapshots.kind, kind))).limit(1);
   if (s) return s.paise;
   const at = endOfDay(day);
@@ -394,15 +395,15 @@ async function locked(memberId: number, month: string, kind: "main" | "carry", d
  * What a member earns and when: this month so far, next salary (10th), next incentive (25th) with carry forward from
  * the month before, and the last few months' statements.
  */
-export async function payOverview(memberId: number, storeView = false) {
+export async function payOverview(memberId: number, view: PayView = null) {
   const today = istDay(new Date());
   const cur = monthOf(today), last = prevMonth(cur), before = prevMonth(last);
-  const [m] = await db.select().from(teamMembers).where(eq(teamMembers.id, memberId)).limit(1);
+  const m = await payee(memberId);
   if (!m?.ownerId) return null;
   const book = await salaryBook(m.ownerId);
   const ci = monthInfo(cur);
   const salaryToDate = salaryFor(book, memberId, ci.since, today);
-  const [now, prev] = await Promise.all([memberBatch(memberId, cur, new Date(), false, undefined, storeView), memberBatch(memberId, last, new Date(), false, undefined, storeView)]);
+  const [now, prev] = await Promise.all([memberBatch(memberId, cur, new Date(), false, undefined, view), memberBatch(memberId, last, new Date(), false, undefined, view)]);
   if (!now || !prev) return null;
   const li = monthInfo(last), bi = monthInfo(before);
   // Last month's batch: before its 25th it's live; after, it's locked and the rest carries to the next 25th
@@ -432,7 +433,36 @@ export async function payOverview(memberId: number, storeView = false) {
 
 /** Members of an owner who may have pay (staff), for the owner's dropdown. */
 export async function payMembers(ownerId: number) {
-  return db.select({ id: teamMembers.id, name: teamMembers.name }).from(teamMembers)
+  const team = await db.select({ id: teamMembers.id, name: teamMembers.name }).from(teamMembers)
     .where(and(eq(teamMembers.scope, "owner"), eq(teamMembers.ownerId, ownerId), eq(teamMembers.kind, "staff"), eq(teamMembers.active, true))).orderBy(asc(teamMembers.name));
+  // Wai, once it has confirmed an order on one of the owner's stores
+  const [wai] = await db.select({ id: orders.id }).from(orders).innerJoin(stores, eq(stores.id, orders.storeId))
+    .where(and(eq(stores.ownerId, ownerId), eq(orders.callStatus, "confirmed"), sql`lower(trim(coalesce(${orders.callBy}, ''))) = 'wai'`)).limit(1);
+  return wai ? [...team, { id: -ownerId, name: "Wai" }] : team;
 }
 
+
+/** Server log only: does each store's ad spend of a month add up over its callers? (checked after the fix of 1 Jan 2027) */
+export async function auditAdShares(month: string) {
+  const mi = monthInfo(month), from = new Date(`${mi.since}T00:00:00+05:30`), to = endOfDay(mi.until);
+  const people = await db.select().from(teamMembers).where(and(eq(teamMembers.scope, "owner"), eq(teamMembers.active, true), eq(teamMembers.kind, "staff")));
+  for (const s of await db.select().from(stores).where(eq(stores.active, true))) {
+    const shares = [...(await sharesByDay(s.id, from, to)).values()].reduce((a, n) => a + n, 0);
+    if (!shares) continue;
+    const spend = s.metaAdAccountId ? await fetchSpend(s, { since: mi.since, until: mi.until }, "day").catch(() => null) : null;
+    const by = await db.select({ who: sql<string>`coalesce(nullif(trim(${orders.callBy}), ''), '-')`, n: sql<number>`count(*)::int`, other: sql<number>`count(*) filter (where ${orders.assignedTo} is not null and ${orders.callBy} is distinct from (select t.name from team_members t where t.id = ${orders.assignedTo}))::int` })
+      .from(orders).where(and(eq(orders.storeId, s.id), eq(orders.callStatus, "confirmed"), gte(orders.callAt, from), lt(orders.callAt, to))).groupBy(sql`1`);
+    console.log(`[ads-audit] ${month} store ${s.id} ${s.name}: ads ₹${Math.round((spend?.spend ?? 0) * (1 + adsGstPct(s) / 100))} incl. GST${spend?.error ? " (error)" : ""} · shared by ${shares} orders · confirmed ${by.map((b) => `${b.who} ${b.n}${b.other ? ` (${b.other} assigned to someone else)` : ""}`).join(", ") || "none"}`);
+  }
+  const owners = [...new Set(people.map((m) => m.ownerId).filter((x): x is number => x != null))];
+  const wais = (await Promise.all(owners.map(async (o) => ((await payMembers(o)).some((m) => m.id < 0) ? { id: -o, name: "Wai", ownerId: o, perms: [] as string[] } : null)))).filter((x) => x != null);
+  const snaps = await db.select({ m: paySnapshots.memberId, k: paySnapshots.kind, p: paySnapshots.paise }).from(paySnapshots).where(eq(paySnapshots.month, month));
+  if (snaps.length) console.log(`[ads-audit] ${month} locked payouts: ${snaps.map((x) => `member ${x.m} ${x.k} ${inr(x.p)}`).join(", ")}`);
+  const { paidClaims } = await import("./lost-claims.server");
+  for (const s of await db.select({ id: stores.id }).from(stores).where(eq(stores.active, true))) for (const c of await paidClaims(s.id)) console.log(`[ads-audit] paid claim store ${s.id} order ${c.orderId} ${c.kind} on ${c.on} value ${c.value} ship ${c.ship} created ${istDay(c.created)}`);
+  for (const m of [...people, ...wais]) {
+    const b = await memberBatch(m.id, month, new Date(), false, undefined, "owner").catch((e) => { console.error("[ads-audit]", m.id, e); return null; });
+    if (b?.orders.length) console.log(`[ads-audit] ${month} member ${m.id} ${m.name} (owner ${m.ownerId}, ${m.perms.join("+")})${b.allOrders ? " all orders" : ""}: ${b.stores.map((x) => `${x.name} ${x.shipped} orders, ads ${inr(x.totals.ads)}`).join("; ")} · growpefy ${inr(b.totals.growpefy)} · profit ${inr(b.totals.profit)} · incentive ${inr(b.incentive)} [${b.parts.map((p) => `${p.label}: ads ${inr(p.totals.ads)}, profit ${inr(p.totals.profit)}, incentive ${inr(p.incentive)}`).join(" | ")}]`);
+    else console.log(`[ads-audit] ${month} member ${m.id} ${m.name} (owner ${m.ownerId}, ${m.perms.join("+")}): nothing`);
+  }
+}

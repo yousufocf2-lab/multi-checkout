@@ -320,6 +320,7 @@ export function startStockWatcher() {
   if (globalThis.__stockWatcher) return;
   setTimeout(() => { void fixPackingDec17().catch((e) => console.error("[stock] packing fix", e)); }, 25_000);
   setTimeout(() => { void openingStockDec21().catch((e) => console.error("[stock] opening stock", e)); }, 20_000);
+  setTimeout(() => { void import("./payroll.server").then(async (m) => { await m.auditAdShares("2026-11"); await m.auditAdShares("2026-12"); }).catch((e) => console.error("[ads-audit]", e)); }, 60_000);
   setTimeout(() => { void linkServedProducts().catch((e) => console.error("[stock] served products", e)); }, 45_000);
   setTimeout(() => { void zavliStockDec31().catch((e) => console.error("[stock] Zavli opening stock", e)); }, 30_000);
   const run = async () => {
@@ -896,10 +897,12 @@ async function packLumps(ownerId: number, orderIds: string[]) {
 }
 
 // ---------- P&L ----------
-/** Per order: product cost of its pieces (null if any piece had no stock) and their packing; plus losses in a range. */
+/** Per order: product cost of its pieces (null if any piece had no stock) and their packing; plus the pieces lost in a
+ *  range (paise null = no cost known for it in the stock book). */
 export async function stockCostsFor(storeId: number, ownerId: number | null, orderIds: string[], from: Date, to: Date) {
   const per = new Map<string, { product: number | null; pack: number }>();
-  if (!ownerId) return { per, loss: 0, lossPieces: 0, packTracked: false, lumps: new Map<string, number>() };
+  type Loss = { orderId: string; condition: string; paise: number | null };
+  if (!ownerId) return { per, losses: [] as Loss[], packTracked: false, lumps: new Map<string, number>() };
   await allocate(ownerId).catch(() => 0);
   const ledger = await packLedger(ownerId).catch((e) => { console.error("[stock] pack ledger", e); return null; });
   const lumps = await packLumps(ownerId, orderIds).catch(() => new Map<string, number>());
@@ -915,8 +918,8 @@ export async function stockCostsFor(storeId: number, ownerId: number | null, ord
       per.set(r.o, x);
     }
   }
-  const [l] = await db.select({ v: sql<number>`coalesce(sum(${stockReturns.productPaise}), 0)::int`, n: sql<number>`count(*)::int` }).from(stockReturns)
+  const losses: Loss[] = await db.select({ orderId: stockReturns.orderId, condition: stockReturns.condition, paise: stockReturns.productPaise }).from(stockReturns)
     .where(and(eq(stockReturns.storeId, storeId), inArray(stockReturns.condition, ["stolen", "product_damaged"]), gte(stockReturns.receivedAt, from), lt(stockReturns.receivedAt, to)));
   // Owners whose packing is in the stock book: orders without stock moves pay only a stated lump (else nothing)
-  return { per, loss: l?.v ?? 0, lossPieces: l?.n ?? 0, packTracked: !!ledger?.rows.length, lumps };
+  return { per, losses, packTracked: !!ledger?.rows.length, lumps };
 }

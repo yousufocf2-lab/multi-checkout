@@ -66,6 +66,12 @@ export async function updateClaim(storeIds: number[], id: number, input: { statu
   return done.length ? { ok: input.status === "received" ? "Saved. The money is added to the P&L." : "Saved." } : { error: "Claim not found." };
 }
 
+/** Claims the courier has paid: the piece's cost goes into the P&L on the day the money came, next to it. */
+export async function paidClaims(storeId: number) {
+  return db.select({ orderId: lostClaims.orderId, kind: lostClaims.kind, on: lostClaims.receivedOn, value: lostClaims.valuePaise, items: orders.items, created: orders.createdAt, ship: orders.shipStatus })
+    .from(lostClaims).innerJoin(orders, eq(orders.id, lostClaims.orderId)).where(and(eq(lostClaims.storeId, storeId), eq(lostClaims.status, "received")));
+}
+
 /** Claim money received in a date range (IST days), for the P&L. */
 export async function claimsReceived(storeId: number, from: Date, to: Date) {
   const day = (d: Date) => new Date(d.getTime() + 5.5 * 3600_000).toISOString().slice(0, 10);
